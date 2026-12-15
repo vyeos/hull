@@ -57,7 +57,10 @@ try {
     }
 
     Write-Host "Installing Hull..."
-    $setup = Start-Process $Installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait -PassThru
+    $setup = Start-Process $Installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -PassThru
+    # Not -Wait: that would also wait for the Hull an update starts again.
+    $null = $setup.Handle # without it, ExitCode stays empty
+    $setup.WaitForExit()
     if ($setup.ExitCode -ne 0) { throw "The Hull installer failed (exit code $($setup.ExitCode))." }
 
     Write-Host ""
