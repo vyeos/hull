@@ -1,0 +1,87 @@
+# The README's pictures.
+include apps.film
+front 0
+media Night Drive | The Sample Band
+wait 40
+# 40: the desktop
+wait 20
+control
+wait 40
+# 100: control centre
+wait 10
+control
+wait 20
+open re
+wait 20
+# 150: search
+wait 10
+close
+run overview
+wait 20
+# 180: task view
+wait 10
+run overview
+list Calendar | Design review in 10 minutes | Today at 10:20 · Studio
+list Mail | Build passed | Every check is green on main.
+list Still | Export finished | dusk.jpg was saved to Pictures.
+run notifications
+wait 30
+# 220: notifications
+wait 10
+run notifications
+wait 20
+settings layout
+wait 20
+# 270: settings, layout
+wait 10
+settings look
+wait 20
+# 300: settings, look
+wait 10
+close
+theme harbour
+control
+wait 30
+# 340
+control
+wait 20
+theme ember
+control
+wait 30
+# 390
+control
+wait 20
+theme phosphor
+control
+wait 30
+# 440
+control
+wait 20
+theme broadsheet
+control
+wait 30
+# 490
+control
+wait 20
+theme nocturne
+control
+wait 30
+# 540
+control
+wait 20
+theme sorbet
+control
+wait 30
+# 590
+control
+wait 20
+theme studio
+run calendar
+wait 20
+# 630
+run calendar
+set dock.edge left
+set topbar.style bar
+wait 20
+# 650
+wait 10

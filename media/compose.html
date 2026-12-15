@@ -1,0 +1,187 @@
+<!doctype html>
+<!-- Puts the windows Hull drew (out/<film>/frames.jsonl, see film.py) over a desktop, with a camera, words and a pointer.
+     Every frame is worked out from its number alone. -->
+<meta charset="utf-8">
+<title>Hull film</title>
+<style>body{margin:0;background:#000}canvas{width:960px}</style>
+<canvas id="c"></canvas>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const film = q.get('film');
+const W = 1920, H = 1080, SW = 2880, SH = 1620;
+const canvas = document.getElementById('c');
+[canvas.width, canvas.height] = [W, H];
+const g = canvas.getContext('2d', { willReadFrequently: true });
+const say = t => fetch('/log', { method: 'POST', body: String(t) });
+window.onerror = (m, u, l, c, e) => say('error: ' + m + ' at ' + u + ':' + l + ' ' + (e?.stack ?? e));
+window.onunhandledrejection = e => say('error: ' + (e.reason?.stack || e.reason));
+
+/** A request that may fail once in a while. */
+async function get(url, how) {
+  for (let i = 0; ; i++) try { return await fetch(url, how); } catch (e) { if (i > 8) throw e; await new Promise(r => setTimeout(r, 200)); }
+}
+
+// ------------------------------------------------------------------------------------------------------------- helpers
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const mix = (a, b, t) => a + (b - a) * t;
+function bez(x1, y1, x2, y2) {
+  const f = (a, b, t) => 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3;
+  return x => { x = clamp(x); let lo = 0, hi = 1; for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; f(x1, x2, m) < x ? lo = m : hi = m; } return f(y1, y2, (lo + hi) / 2); };
+}
+const out = bez(.16, 1, .3, 1), inOut = bez(.7, 0, .2, 1), inn = bez(.6, 0, .9, .3);
+/** 0 → 1 from frame a over n frames. */
+const at = (f, a, n, e = out) => e((f - a) / n);
+function layer(w = SW, h = SH) { const c = new OffscreenCanvas(w, h); return [c, c.getContext('2d')]; }
+const cache = new Map();
+async function image(src) {
+  if (cache.has(src)) return cache.get(src);
+  const b = await createImageBitmap(await (await get(src)).blob());
+  cache.set(src, b);
+  // Only the film's own pictures come and go; the wallpaper, the logo and the apps stay.
+  if (cache.size > 60) { const k = [...cache.keys()].find(k => k.includes('out/') && k !== src); if (k) { cache.get(k).close(); cache.delete(k); } }
+  return b;
+}
+function rng(s) { return () => (s = Math.imul(s ^ s >>> 15, 2246822519) + 0x9e3779b9 | 0, ((s ^ s >>> 13) >>> 0) / 2 ** 32); }
+
+// ------------------------------------------------------------------------------------------------- the wallpaper, our own
+function wallpaper() {
+  const [c, x] = layer();
+  const sky = x.createLinearGradient(0, 0, 0, SH);
+  for (const [p, k] of [[0, '#0d1230'], [.28, '#27245c'], [.47, '#6b3a78'], [.6, '#d8686a'], [.69, '#ffb07a'], [.76, '#ffd9a6']]) sky.addColorStop(p, k);
+  x.fillStyle = sky; x.fillRect(0, 0, SW, SH);
+  const r = rng(7);
+  for (let i = 0; i < 420; i++) { const y = r() * SH * .42; x.fillStyle = `rgba(255,255,255,${(1 - y / (SH * .42)) * r() * .75})`; const s = r() < .06 ? 3 : 1.6; x.beginPath(); x.arc(r() * SW, y, s, 0, 7); x.fill(); }
+  const sun = x.createRadialGradient(1960, 1040, 0, 1960, 1040, 1150);
+  for (const [p, k] of [[0, 'rgba(255,240,210,.95)'], [.055, 'rgba(255,226,180,.9)'], [.075, 'rgba(255,200,150,.42)'], [.4, 'rgba(255,150,120,.13)'], [1, 'rgba(255,120,120,0)']]) sun.addColorStop(p, k);
+  x.fillStyle = sun; x.fillRect(0, 0, SW, SH);
+  // Ridges, the far ones lost in the light.
+  const ridges = [[1080, 90, '#c5697f', '#e58f82'], [1150, 120, '#8f4a7b', '#bf6680'], [1235, 140, '#5c3470', '#8a4878'], [1330, 150, '#35255c', '#5a3269'], [1440, 130, '#1b1a44', '#33245a'], [1540, 90, '#0c0e2a', '#1a1840']];
+  ridges.forEach(([base, amp, lo, hi], i) => {
+    const R = rng(31 + i * 17), o = [...Array(9)].map((_, k) => [R() * 7, (k + 1) * (.8 + R() * .8) * 1.35, amp / (k + 1) ** 1.15]);
+    const y = t => base + o.reduce((s, [p, f, a]) => s + Math.sin(t * f * 2.1 + p) * a * .62, 0) * (.55 + .25 * i / 5) - (i < 3 ? 60 * Math.exp(-(((t - .25) * 4) ** 2)) : 0);
+    x.beginPath(); x.moveTo(0, SH);
+    for (let k = 0; k <= 720; k++) x.lineTo(k / 720 * SW, y(k / 720));
+    x.lineTo(SW, SH); x.closePath();
+    const gr = x.createLinearGradient(0, base - amp, 0, base + amp * 2.2); gr.addColorStop(0, hi); gr.addColorStop(1, lo);
+    x.fillStyle = gr; x.fill();
+    x.save(); x.clip(); x.globalAlpha = .16 * (1 - i / 7);
+    const l = x.createRadialGradient(1960, base - 60, 0, 1960, base - 60, 1000); l.addColorStop(0, '#ffd9a6'); l.addColorStop(1, 'rgba(255,217,166,0)');
+    x.fillStyle = l; x.fillRect(0, 0, SW, SH); x.restore();
+  });
+  // A little grain keeps the sky from banding.
+  const [n, nx] = layer(512, 512), d = nx.createImageData(512, 512), R = rng(3);
+  for (let i = 0; i < d.data.length; i += 4) { d.data[i] = d.data[i + 1] = d.data[i + 2] = R() * 255; d.data[i + 3] = 12; }
+  nx.putImageData(d, 0, 0); x.globalCompositeOperation = 'overlay'; x.fillStyle = x.createPattern(n, 'repeat'); x.fillRect(0, 0, SW, SH);
+  return c;
+}
+function blurred(src, px, light = 1) {
+  const [c, x] = layer(SW / 4, SH / 4);
+  x.filter = `blur(${px / 4}px) saturate(1.25)`;
+  // Larger than it is, so the edges do not fade.
+  x.drawImage(src, -24, -14, SW / 4 + 48, SH / 4 + 28);
+  return c;
+}
+
+// ------------------------------------------------------------------------------------------------------------- the desktop
+const apps = [['still', 'apps/viewing.png'], ['leaf', 'apps/reading.png'], ['reel', 'apps/playing.png'], ['hush', 'apps/find-dark.png']].map(a => a[1]);
+/** An app's window: its picture with Windows 11's corners and shadow. */
+function win(x, img, r, o = 1, shadow = 1, radius = 16) {
+  x.save(); x.globalAlpha = o;
+  if (shadow) { x.save(); x.shadowColor = `rgba(0,0,0,${.55 * shadow})`; x.shadowBlur = 70; x.shadowOffsetY = 26; x.fillStyle = '#15181e'; x.beginPath(); x.roundRect(...r, radius); x.fill(); x.restore(); }
+  x.beginPath(); x.roundRect(...r, radius); x.clip(); x.drawImage(img, ...r); x.restore();
+  x.save(); x.globalAlpha = o * .22; x.strokeStyle = '#fff'; x.lineWidth = 1.5; x.beginPath(); x.roundRect(...r, radius); x.stroke(); x.restore();
+}
+const lines = (await (await get(`out/${film}/frames.jsonl`)).text()).trim().split('\n').map(l => JSON.parse(l));
+const T0 = performance.now(), tick = t => q.has('log') && say(t + ' ' + Math.round(performance.now() - T0));
+const paper = wallpaper(); tick('paper');
+const soft = blurred(paper, 70); tick('soft');
+let stage, softStage;                 // the desktop with its windows, and that blurred
+let stageKey = '';
+async function desktop(key, wins) {   // wins: [app, [x, y, w, h], opacity]
+  if (key === stageKey) return;
+  const [c, x] = stage ? [stage, stage.getContext('2d')] : layer();
+  x.drawImage(paper, 0, 0);
+  for (const [a, r, o = 1] of wins) win(x, await image(apps[a]), r, o);
+  stage = c; softStage = blurred(c, 44); stageKey = key;
+}
+/** What a panel is made of, as Windows' compositor makes it: the picture behind, the theme's lightness, some of its colour. */
+function sheet(x, l, s, frame, a) {
+  const [sx, sy, sw, sh, cr, within] = s;
+  const acrylic = frame.material === 'acrylic';
+  const [c, y] = layer(Math.max(1, Math.ceil(sw)), Math.max(1, Math.ceil(sh)));
+  const src = acrylic ? softStage : soft;
+  y.drawImage(src, -(l.x + sx), -(l.y + sy), SW, SH);
+  const [light, colour] = { 'mica': [1, .8], 'mica-alt': [1, 0], 'acrylic': [.93, .4] }[frame.material] ?? [1, 1];
+  y.globalCompositeOperation = 'luminosity'; y.globalAlpha = light; y.fillStyle = frame.bg; y.fillRect(0, 0, sw, sh);
+  y.globalCompositeOperation = 'color'; y.globalAlpha = colour; y.fillRect(0, 0, sw, sh);
+  x.save(); x.globalAlpha = a;
+  if (within) { x.beginPath(); x.rect(l.x + within[0], l.y + within[1], within[2], within[3]); x.clip(); }
+  x.beginPath(); x.roundRect(l.x + sx, l.y + sy, sw, sh, cr); x.clip(); x.drawImage(c, l.x + sx, l.y + sy); x.restore();
+}
+/** Everything Hull shows in one frame. `shift`: how far a window is from its place. */
+async function hull(x, n, shift = () => [0, 0, 1]) {
+  const frame = lines[clamp(n, 0, lines.length - 1)];
+  for (const l0 of frame.l) {
+    if (l0.w === 'HullFilmApp') continue;
+    const [dx, dy, o] = shift(l0.w);
+    if (o <= 0) continue;
+    const l = { ...l0, x: l0.x + dx, y: l0.y + dy }, a = l0.a * o;
+    if (frame.material !== 'solid') for (const s of l.s) sheet(x, l, s, frame, a);
+    const pic = await image(`out/${film}/${String(l.p).padStart(6, '0')}.png`);
+    x.globalAlpha = a; x.drawImage(pic, l.x, l.y); x.globalAlpha = 1;
+    for (const [i, px, py, pw, ph] of l.v) { x.save(); x.globalAlpha = a; x.beginPath(); x.roundRect(l.x + px, l.y + py, pw, ph, 12); x.clip(); x.drawImage(await image(apps[i]), l.x + px, l.y + py, pw, ph); x.restore(); }
+  }
+  return frame;
+}
+function pointer(x, px, py, down = 0) {
+  x.save(); x.translate(px, py); x.scale(2.5 - down * .3, 2.5 - down * .3); x.shadowColor = 'rgba(0,0,0,.5)'; x.shadowBlur = 10; x.shadowOffsetY = 4;
+  x.beginPath(); for (const [i, [a, b]] of [[0, 0], [0, 17], [4.2, 13.2], [7, 19.4], [9.6, 18.2], [6.9, 12.2], [12.4, 12.2]].entries()) i ? x.lineTo(a, b) : x.moveTo(a, b);
+  x.closePath(); x.fillStyle = '#fff'; x.fill(); x.shadowColor = 'transparent'; x.lineWidth = 1.1; x.strokeStyle = '#111'; x.stroke(); x.restore();
+}
+const face = (px, w = 600) => `${w} ${px}px "Segoe UI Variable Display", "Segoe UI", sans-serif`;
+/** Words that rise into place and go, line by line. Positions are the video's pixels. */
+function words(rows, x0, y0, f, a, b, { size = 84, align = 'left', weight = 650, color = '#fff', gap = 1.12, shade = .55 } = {}) {
+  rows.forEach((row, i) => {
+    const t = at(f, a + i * 4, 26), o = t * (1 - at(f, b - 10, 10, inn));
+    if (o <= 0) return;
+    const [text, c = color, s = size, w = weight] = Array.isArray(row) ? row : [row];
+    g.save(); g.globalAlpha = o; g.font = face(s, w); g.textAlign = align; g.textBaseline = 'alphabetic'; g.letterSpacing = `${-s * .022}px`;
+    g.shadowColor = `rgba(0,0,0,${shade})`; g.shadowBlur = 40; g.fillStyle = c;
+    const y = y0 + rows.slice(0, i).reduce((s, r) => s + (Array.isArray(r) ? r[2] ?? size : size) * gap, 0);
+    g.fillText(text, x0, y + (1 - t) * s * .5 - at(f, b - 10, 10, inn) * 14); g.restore();
+  });
+}
+/** Camera keys: [frame, x, y, zoom, frames it takes to get there]. */
+function camera(keys, f) {
+  let [, x, y, z] = keys[0];
+  for (const [a, nx, ny, nz, n] of keys.slice(1)) { const t = at(f, a, n, inOut); if (t <= 0) break; [x, y, z] = [mix(x, nx, t), mix(y, ny, t), mix(z, nz, t)]; }
+  return [x, y, z];
+}
+const [big, b] = layer();
+function look([cx, cy, z]) {   // the part of the big picture around (cx, cy)
+  const w = SW / z, h = SH / z, x = clamp(cx - w / 2, 0, SW - w), y = clamp(cy - h / 2, 0, SH - h);
+  g.imageSmoothingQuality = 'high'; g.drawImage(big, x, y, w, h, 0, 0, W, H);
+  return (px, py) => [(px - x) * z * W / SW, (py - y) * z * H / SH];
+}
+function dim(o, c = '8,8,12') { if (o > 0) { g.fillStyle = `rgba(${c},${o})`; g.fillRect(0, 0, W, H); } }
+function shade(side, o) {
+  const s = side === 'left' ? g.createLinearGradient(0, 0, W * .62, 0) : side === 'bottom' ? g.createLinearGradient(0, H, 0, H * .45) : g.createLinearGradient(W, 0, W * .38, 0);
+  s.addColorStop(0, `rgba(6,6,14,${.86 * o})`); s.addColorStop(.55, `rgba(6,6,14,${.5 * o})`); s.addColorStop(1, 'rgba(6,6,14,0)'); g.fillStyle = s; g.fillRect(0, 0, W, H);
+}
+const logo = await image('../assets/hull-256.png');
+const api = { g, b, big, W, H, SW, SH, at, out, inOut, inn, mix, clamp, image, win, desktop, stage: () => stage, hull, pointer, words, camera, look, dim, shade, logo, face, paper, soft, lines, apps };
+
+tick('logo');
+const { frames, draw } = await import(`./${film}.js`).then(m => m.default(api)).catch(e => say('error: ' + e.stack));
+tick('film');
+await document.fonts.ready;
+const asked = q.get('frames')?.split(',').map(Number);
+const todo = asked ?? [...Array(frames).keys()].filter(f => f % (+q.get('every') || 1) === 0);
+for (const f of todo) {
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+  const size = await draw(f); tick(f);
+  const [w, h] = size ?? [W, H];
+  await get(`/frame/${f}/${w}/${h}`, { method: 'POST', body: g.getImageData(0, 0, w, h).data });
+}
+await get('/done', { method: 'POST', body: '.' });
+</script>

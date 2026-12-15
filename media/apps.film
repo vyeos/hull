@@ -1,0 +1,12 @@
+# Vyeos's other apps stand in for yours.
+task {apps}\Still\still.exe | Still | 1800 | 1188
+task {apps}\Leaf\leaf.exe | Leaf | 2404 | 1500
+task {apps}\Reel\reel.exe | Reel | 2244 | 1404
+task {apps}\Leaf\leaf.exe | Leaf | 2404 | 1500
+app Still | {apps}\Still\still.exe
+app Leaf | {apps}\Leaf\leaf.exe
+app Reel | {apps}\Reel\reel.exe
+app Hush | {apps}\Hush\hush.exe
+app Notepad | C:\Windows\notepad.exe
+app Registry Editor | C:\Windows\regedit.exe
+set dock.pinned {apps}\Still\still.exe, {apps}\Leaf\leaf.exe, {apps}\Reel\reel.exe, {apps}\Hush\hush.exe, C:\Windows\notepad.exe, Microsoft.WindowsCalculator_8wekyb3d8bbwe!App

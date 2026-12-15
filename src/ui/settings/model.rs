@@ -1,0 +1,737 @@
+//! What Settings shows: its pages, every row with its name, its longer explanation and the words it is found by, how each
+//! setting is read, changed and put back, and the search across all of them.
+
+use crate::ui::material::ALL;
+use super::State;
+use crate::ui::commands::{self, COMMANDS};
+use crate::ui::config::{self, BAR_ITEMS, Config, EDGES};
+use crate::ui::draw::icon;
+use crate::ui::looks::{CORNERS, LOOKS};
+use crate::util;
+
+/// The pages: id (for `hull settings <page>` and the search palette), name, icon.
+pub const PAGES: [(&str, &str, &str); 6] = [
+    ("layout", "Layout", icon::DOCK),
+    ("look", "Look", icon::CONTRAST),
+    ("control", "Control centre", icon::CONTROLS),
+    ("notifications", "Notifications", icon::BELL),
+    ("shortcuts", "Shortcuts", icon::KEYBOARD),
+    ("system", "System", icon::SETTINGS),
+];
+pub const P_LAYOUT: usize = 0;
+pub const P_LOOK: usize = 1;
+pub const P_CONTROL: usize = 2;
+pub const P_NOTES: usize = 3;
+pub const P_KEYS: usize = 4;
+pub const P_SYSTEM: usize = 5;
+
+/// What the pages were called before, still understood: (old id, page, the dock's settings there or the top bar's).
+pub const OLD_PAGES: [(&str, usize, Option<bool>); 5] =
+    [("appearance", P_LOOK, None), ("dock", P_LAYOUT, Some(true)), ("topbar", P_LAYOUT, Some(false)), ("items", P_LAYOUT, None), ("general", P_SYSTEM, None)];
+
+/// A page by its id, or by the one it had.
+pub fn page_of(id: &str) -> Option<(usize, Option<bool>)> {
+    PAGES.iter().position(|p| p.0 == id).map(|i| (i, None)).or_else(|| OLD_PAGES.iter().find(|p| p.0 == id).map(|p| (p.1, p.2)))
+}
+
+/// Where an item can be: nowhere, the bar or the dock; then where on it. The island belongs to the bar.
+pub const HOSTS: [&str; 3] = ["Off", "Top bar", "Dock"];
+const BAR_SPOTS: [&str; 3] = ["Left", "Centre", "Right"];
+const DOCK_SPOTS: [&str; 4] = ["Far left", "Left", "Right", "Far right"];
+/// The zones of `DOCK_SPOTS` (see `Config::zone_of`).
+const DOCK_ZONES: [usize; 4] = [5, 3, 4, 6];
+/// Where an item first goes on the top bar, and on the dock.
+const FIRST_ZONE: [usize; 2] = [2, 4];
+
+pub fn hosts_for(item: &str) -> &'static [&'static str] {
+    if item == "island" { &HOSTS[..2] } else { &HOSTS }
+}
+
+/// Which of `HOSTS` an item in zone `z` is on.
+pub fn host_of(z: Option<usize>) -> usize {
+    match z {
+        None => 0,
+        Some(0..=2) => 1,
+        Some(_) => 2,
+    }
+}
+
+/// The zone a host puts an item in.
+pub fn host_zone(item: &str, host: usize) -> Option<usize> {
+    match host {
+        0 => None,
+        1 if item == "island" => Some(1),
+        h => Some(FIRST_ZONE[(h - 1).min(1)]),
+    }
+}
+
+/// The second choice for an item in zone `z` (none when it is nowhere), and the zone each stands for.
+pub fn spots_for(z: Option<usize>) -> (&'static [&'static str], &'static [usize]) {
+    match z {
+        Some(0..=2) => (&BAR_SPOTS, &[0, 1, 2]),
+        Some(_) => (&DOCK_SPOTS, &DOCK_ZONES),
+        None => (&[], &[]),
+    }
+}
+
+pub fn item_label(id: &str) -> &'static str {
+    BAR_ITEMS.iter().find(|b| b.0 == id).map(|b| b.1).unwrap_or("")
+}
+
+pub const TRAY_OPTS: [&str; 3] = ["Windows' choice", "On the bar", "Behind arrow"];
+const DELAYS: [u32; 4] = [200, 500, 1000, 2000];
+const SIZES: [u32; 4] = [90, 100, 110, 120];
+
+/// What a row is about, for its explanation, its mark and putting it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum What {
+    Setting(&'static str),
+    /// An item of the bar or the dock.
+    Item(&'static str),
+    /// A command's shortcut.
+    Key(usize),
+}
+
+pub enum Kind {
+    Toggle,
+    Seg,
+    /// 0 to 100, dragged.
+    Slider,
+    Colour,
+    Font,
+    /// A choice from a menu.
+    Pick,
+    Button(&'static str),
+    /// Where an item is.
+    Place,
+    /// A program's tray icon.
+    Tray(usize),
+    /// A pinned app.
+    Pin(usize),
+}
+
+pub struct Set {
+    /// Its own name among the rows (a setting's, an item's or a button's).
+    pub key: &'static str,
+    pub title: String,
+    /// The longer explanation, shown while the pointer is on its "i".
+    pub info: String,
+    /// Other words it is found by.
+    pub words: &'static str,
+    pub kind: Kind,
+}
+
+impl Set {
+    /// What its explanation and its mark go by.
+    pub fn what(&self) -> Option<What> {
+        match self.kind {
+            Kind::Place => Some(What::Item(self.key)),
+            Kind::Tray(_) | Kind::Pin(_) => None,
+            _ => Some(What::Setting(self.key)),
+        }
+    }
+}
+
+pub enum Row {
+    Head(&'static str),
+    /// Where the rows below it are from (search): the page, and the dock's part of Layout or the top bar's.
+    From(String, usize, Option<bool>),
+    /// Something that needs attention, with a button that helps: its label and its key.
+    Warn(&'static str, &'static str, &'static str),
+    Note(&'static str),
+    /// Every theme, a card each.
+    Looks,
+    /// The picture of the screen.
+    Screen,
+    /// What is not on the bar or the dock yet.
+    Adder,
+    /// The dock's settings or the top bar's.
+    Tabs,
+    /// The control centre's controls.
+    Controls,
+    Set(Set),
+    /// A command and its shortcut.
+    Key(usize),
+}
+
+fn set(kind: Kind, key: &'static str, title: &str, info: impl Into<String>, words: &'static str) -> Row {
+    Row::Set(Set { key, title: title.into(), info: info.into(), words, kind })
+}
+fn toggle(key: &'static str, title: &str, info: &str, words: &'static str) -> Row {
+    set(Kind::Toggle, key, title, info, words)
+}
+fn seg(key: &'static str, title: &str, info: &str, words: &'static str) -> Row {
+    set(Kind::Seg, key, title, info, words)
+}
+
+// -------------------------------------------------------------------------------------------------------------- settings
+
+pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
+    match key {
+        "clock_24h" => c.clock_24h,
+        "dock_auto_hide" => c.dock_auto_hide,
+        "bar_auto_hide" => c.bar_auto_hide,
+        "dock_reserve" => c.dock_reserve,
+        "dock_previews" => c.dock_previews,
+        "dock_apps" => c.dock_apps,
+        "dock_all_monitors" => c.dock_all_monitors,
+        "bar_all_monitors" => c.bar_all_monitors,
+        "bar_reserve" => c.bar_reserve,
+        "reduce_motion" => c.reduce_motion,
+        "takeover" => c.takeover,
+        "sign_in" => sign_in,
+        "cli_path" => crate::cli::on_path(),
+        "dnd" => c.dnd,
+        "clipboard_history" => c.clipboard_history,
+        "take_alt_tab" => c.take_alt_tab,
+        "take_win_keys" => c.take_win_keys,
+        "take_banners" => c.take_banners,
+        "take_osd" => c.take_osd,
+        _ => false,
+    }
+}
+
+pub fn flip(c: &mut Config, key: &str) {
+    let v = match key {
+        "clock_24h" => &mut c.clock_24h,
+        "dock_auto_hide" => &mut c.dock_auto_hide,
+        "bar_auto_hide" => &mut c.bar_auto_hide,
+        "dock_reserve" => &mut c.dock_reserve,
+        "dock_previews" => &mut c.dock_previews,
+        "dock_apps" => &mut c.dock_apps,
+        "dock_all_monitors" => &mut c.dock_all_monitors,
+        "bar_all_monitors" => &mut c.bar_all_monitors,
+        "bar_reserve" => &mut c.bar_reserve,
+        "reduce_motion" => &mut c.reduce_motion,
+        "takeover" => &mut c.takeover,
+        "dnd" => &mut c.dnd,
+        "clipboard_history" => &mut c.clipboard_history,
+        "take_alt_tab" => &mut c.take_alt_tab,
+        "take_win_keys" => &mut c.take_win_keys,
+        "take_banners" => &mut c.take_banners,
+        "take_osd" => &mut c.take_osd,
+        _ => return,
+    };
+    *v = !*v;
+}
+
+/// The switches that only a new start applies.
+pub fn at_start(c: &Config) -> [bool; 5] {
+    // With take-over off its parts do nothing.
+    let t = c.takeover;
+    [t, t && c.take_alt_tab, t && c.take_win_keys, t && c.take_banners, t && c.take_osd]
+}
+
+pub fn seg_options(key: &str) -> &'static [&'static str] {
+    match key {
+        "material" => &["Mica", "Mica Alt", "Acrylic", "Solid"],
+        "bar_style" | "dock_style" => &["Islands", "One bar"],
+        "bar_edge" | "dock_edge" => &["Top", "Bottom", "Left", "Right"],
+        "dock_align" => &["Start", "Centre", "End"],
+        "corners" => &["Sharp", "Soft", "Round"],
+        "dock_windows" => &["All windows", "This screen's"],
+        "osd_pos" => &["Below the bar", "Above the dock"],
+        "note_pos" => &["From the island", "Top right", "Bottom right"],
+        "dock_delay" | "bar_delay" => &["0.2 s", "0.5 s", "1 s", "2 s"],
+        "dock_size" => &["Small", "Medium", "Large"],
+        "start_button" => &["Windows", "Search", "Hull", "Picture", "None"],
+        "tray" => &["Windows' choice", "All"],
+        "text_size" => &["90%", "100%", "110%", "120%"],
+        _ => &[],
+    }
+}
+
+fn nearest(v: u32, opts: &[u32]) -> usize {
+    opts.iter().enumerate().min_by_key(|(_, o)| o.abs_diff(v)).map(|(i, _)| i).unwrap_or(0)
+}
+
+const NOTE_POS: [&str; 3] = ["top", "top-right", "bottom-right"];
+const ALIGN: [&str; 3] = ["start", "center", "end"];
+const DOCK_SIZE: [&str; 3] = ["small", "medium", "large"];
+const START: [&str; 5] = ["windows", "search", "hull", "image", "none"];
+
+pub fn seg_value(c: &Config, key: &str) -> usize {
+    let of = |v: &str, all: &[&str], d: usize| all.iter().position(|a| *a == v).unwrap_or(d);
+    match key {
+        "material" => ALL.iter().position(|m| *m == c.material).unwrap_or(0),
+        "bar_style" => c.bar_is_bar() as usize,
+        "dock_style" => c.dock_is_bar() as usize,
+        "bar_edge" => EDGES.iter().position(|e| e.0 == c.bar_edge).unwrap_or(0),
+        "dock_edge" => EDGES.iter().position(|e| e.0 == c.dock_edge).unwrap_or(0),
+        "dock_align" => of(&c.dock_align, &ALIGN, 1),
+        "corners" => CORNERS.iter().position(|x| x.0 == c.corners).unwrap_or(1),
+        "dock_windows" => (c.dock_windows == "here") as usize,
+        "osd_pos" => (c.osd_pos == "bottom") as usize,
+        "note_pos" => of(&c.note_pos, &NOTE_POS, 0),
+        "dock_delay" => nearest(c.dock_hide_delay, &DELAYS),
+        "bar_delay" => nearest(c.bar_hide_delay, &DELAYS),
+        "dock_size" => of(&c.dock_size, &DOCK_SIZE, 1),
+        "start_button" => of(&c.start_button, &START, 0),
+        "tray" => (c.tray == "all") as usize,
+        "text_size" => nearest(c.text_size, &SIZES),
+        _ => 0,
+    }
+}
+
+pub fn set_seg(c: &mut Config, key: &str, i: usize) {
+    match key {
+        "material" => c.material = ALL[i.min(3)],
+        "bar_style" => c.bar_style = if i == 1 { "bar" } else { "islands" }.into(),
+        "dock_style" => c.dock_style = if i == 1 { "bar" } else { "islands" }.into(),
+        "bar_edge" => c.set_edge(false, EDGES[i.min(3)].0),
+        "dock_edge" => c.set_edge(true, EDGES[i.min(3)].0),
+        "dock_align" => c.dock_align = ALIGN[i.min(2)].into(),
+        "corners" => c.corners = CORNERS[i.min(2)].0.into(),
+        "dock_windows" => c.dock_windows = if i == 1 { "here" } else { "all" }.into(),
+        "osd_pos" => c.osd_pos = if i == 1 { "bottom" } else { "top" }.into(),
+        "note_pos" => c.note_pos = NOTE_POS[i.min(2)].into(),
+        "dock_delay" => c.dock_hide_delay = DELAYS[i.min(3)],
+        "bar_delay" => c.bar_hide_delay = DELAYS[i.min(3)],
+        "dock_size" => c.dock_size = DOCK_SIZE[i.min(2)].into(),
+        "start_button" => c.start_button = START[i.min(4)].into(),
+        "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
+        "text_size" => c.text_size = SIZES[i.min(3)],
+        _ => {}
+    }
+}
+
+/// A colour setting (the logo's is the accent when it has none of its own).
+pub fn colour_value(c: &Config, key: &str) -> u32 {
+    match key {
+        "accent" => c.accent,
+        "background" => c.background,
+        "foreground" => c.foreground,
+        _ => c.icon_color.unwrap_or(c.accent),
+    }
+}
+
+pub fn set_colour(c: &mut Config, key: &str, v: u32) {
+    match key {
+        "accent" => c.accent = v,
+        "background" => c.background = v,
+        "foreground" => c.foreground = v,
+        _ => c.icon_color = Some(v),
+    }
+}
+
+pub fn field_value(c: &Config, key: &str) -> String {
+    match key {
+        "accent" | "background" | "foreground" | "icon_color" => format!("#{:06x}", colour_value(c, key)),
+        "font" => c.font.clone(),
+        "mono_font" => c.mono_font.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Applies a typed value; false when it is not valid (a colour needs six hex digits).
+pub fn set_field(c: &mut Config, key: &str, v: &str) -> bool {
+    let v = v.trim();
+    match key {
+        "font" => c.font = v.to_string(),
+        "mono_font" => c.mono_font = v.to_string(),
+        "icon_color" if v.is_empty() => c.icon_color = None,
+        "accent" | "background" | "foreground" | "icon_color" => {
+            let h = v.trim_start_matches('#');
+            let Some(n) = (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() else { return false };
+            set_colour(c, key, n);
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub fn slider_value(c: &Config, key: &str) -> u32 {
+    if key == "dock_magnify" { c.dock_magnify } else { 0 }
+}
+
+pub fn set_slider(c: &mut Config, key: &str, v: u32) {
+    if key == "dock_magnify" {
+        c.dock_magnify = v;
+    }
+}
+
+pub fn pick_value(c: &Config, key: &str) -> String {
+    if key == "three_click" { c.three_click.clone() } else { c.four_click.clone() }
+}
+
+/// Puts one thing back as it came. Pure.
+pub fn reset(c: &mut Config, what: What) {
+    let d = Config::default();
+    let key = match what {
+        What::Item(i) => return c.set_zone(i, d.zone_of(i)),
+        What::Key(i) => return c.keys.retain(|k| k.0 != COMMANDS[i].id),
+        What::Setting(k) => k,
+    };
+    match key {
+        "accent" => c.accent = d.accent,
+        "background" => c.background = d.background,
+        "foreground" => c.foreground = d.foreground,
+        "icon_color" => c.icon_color = d.icon_color,
+        "font" => c.font = d.font,
+        "mono_font" => c.mono_font = d.mono_font,
+        "dock_edge" => c.set_edge(true, d.dock_edge),
+        "bar_edge" => c.set_edge(false, d.bar_edge),
+        "dock_magnify" => c.dock_magnify = d.dock_magnify,
+        "three_click" => c.three_click = d.three_click,
+        "four_click" => c.four_click = d.four_click,
+        "dock_delay" => c.dock_hide_delay = d.dock_hide_delay,
+        "bar_delay" => c.bar_hide_delay = d.bar_hide_delay,
+        "material" => c.material = d.material,
+        "text_size" => c.text_size = d.text_size,
+        k if !seg_options(k).is_empty() => set_seg(c, k, seg_value(&d, k)),
+        // The two that are not in the file are never "changed".
+        "sign_in" | "cli_path" => {}
+        k if toggle_value(c, k, false) != toggle_value(&d, k, false) => flip(c, k),
+        _ => {}
+    }
+}
+
+/// Whether it differs from how it came. Pure.
+pub fn changed(c: &Config, what: What) -> bool {
+    match what {
+        What::Item(i) => c.zone_of(i) != Config::default().zone_of(i),
+        What::Key(i) => c.keys.iter().any(|k| k.0 == COMMANDS[i].id),
+        What::Setting(_) => {
+            let mut x = c.clone();
+            reset(&mut x, what);
+            x != *c
+        }
+    }
+}
+
+/// Whether anything on a page differs from how it came (pinned apps do not count). Pure.
+pub fn page_changed(c: &Config, page: usize) -> bool {
+    let mut x = c.clone();
+    config::reset_page(&mut x, PAGES[page].0);
+    x != *c
+}
+
+// ------------------------------------------------------------------------------------------------------------------ rows
+
+fn font_info(fonts: &[String], name: &str, default: &str) -> String {
+    if name.is_empty() {
+        format!("{default}, until you choose another.")
+    } else if fonts.is_empty() || fonts.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+        "Any font that is installed.".into()
+    } else {
+        format!("{name} is not installed, so {default} is used instead.")
+    }
+}
+
+/// The dock's settings on the Layout page. A row that does nothing with the current choices is left out (how long an
+/// auto-hidden dock waits shows only with auto-hide).
+fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
+    let mut v = vec![
+        seg("dock_edge", "Where it sits", "The side of the screen the dock is on. The top bar moves across when it was there.", "edge position placement side"),
+        toggle("dock_auto_hide", "Hide until I touch the edge", "The dock slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
+    ];
+    if c.dock_auto_hide {
+        v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it.", "delay auto-hide"));
+    } else {
+        v.push(toggle("dock_reserve", "Keep windows off it", "Windows stop at the dock. Off: it floats over them.", "take up space reserve float maximised"));
+    }
+    v.push(seg("dock_style", "Shape", "Islands: its parts float on their own. One bar: a single bar along the whole edge.", "style islands bar"));
+    v.push(seg("dock_align", "Apps sit at", "Where the apps are along the dock. Items can go to its far ends.", "align centre middle"));
+    v.push(toggle("dock_all_monitors", "On every screen", "A dock on each screen, not only the main one.", "monitor display multiple"));
+    if c.dock_all_monitors {
+        v.push(seg("dock_windows", "Windows shown", "On each screen's dock: every window, or only those on that screen.", "monitor display"));
+    }
+    v.push(Row::Head("Apps"));
+    v.push(toggle("dock_apps", "Show apps", "Pinned apps and open windows. Off: only the start button and the items.", "tiles taskbar"));
+    v.push(seg("dock_size", "Tile size", "How big the tiles are.", "icons small large"));
+    v.push(set(Kind::Slider, "dock_magnify", "Grow under the pointer", "Tiles grow as the pointer passes and push their neighbours aside. Off at the far left.", "magnification magnify zoom"));
+    v.push(toggle("dock_previews", "Window previews", "Rest on an app's tile to see its window live beside the dock.", "hover thumbnail peek"));
+    v.push(Row::Head("Pinned apps"));
+    if c.dock_pinned.is_empty() {
+        v.push(Row::Note("Nothing is pinned. Right-click an app on the dock and choose Pin to dock."));
+    }
+    for (i, p) in c.dock_pinned.iter().enumerate() {
+        let name = pins.get(i).cloned().unwrap_or_else(|| crate::ui::pins::fallback_name(p));
+        v.push(set(Kind::Pin(i), "", &name, "", "pinned app unpin"));
+    }
+    v.push(Row::Head("Start button"));
+    v.push(seg("start_button", "Start button", "What the first tile shows. It opens the search palette. Hull's logo and a picture fill the whole tile.", "logo windows picture image"));
+    if c.start_button == "image" {
+        let name = if c.start_image.is_empty() { "PNG, JPEG, ICO or BMP.".to_string() } else { util::file_name(&c.start_image).to_string() };
+        v.push(set(Kind::Button("Choose…"), "choose_image", "Its picture", name, "image logo start"));
+    }
+    if c.zone_of("tray").is_some_and(|z| z > 2) {
+        v.extend(tray_rows(st));
+    }
+    v
+}
+
+fn bar_rows(c: &Config, st: &State) -> Vec<Row> {
+    let mut v = vec![
+        seg("bar_edge", "Where it sits", "The side of the screen the top bar is on. The dock moves across when it was there. The island needs the top.", "edge position placement side"),
+        toggle("bar_auto_hide", "Hide until I touch the edge", "The bar slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
+    ];
+    if c.bar_auto_hide {
+        v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it.", "delay auto-hide"));
+    } else {
+        v.push(toggle("bar_reserve", "Keep windows off it", "Windows stop at the bar. Off: it floats over them.", "take up space reserve float maximised"));
+    }
+    v.push(seg("bar_style", "Shape", "Islands: each part floats on its own. One bar: a single bar across, and volume and notifications drop down from it.", "style islands bar"));
+    v.push(toggle("bar_all_monitors", "On every screen", "A bar on each screen. The island and its notifications stay on the main one.", "monitor display multiple"));
+    if c.zone_of("tray").is_some_and(|z| z <= 2) {
+        v.extend(tray_rows(st));
+    }
+    v
+}
+
+fn tray_rows(st: &State) -> Vec<Row> {
+    let mut v = vec![Row::Head("Tray icons"), seg("tray", "Icons shown", "Which tray icons are out; the rest are behind the arrow.", "tray notification area hidden overflow")];
+    for (i, p) in st.tray_programs.iter().enumerate() {
+        v.push(set(Kind::Tray(i), "", &pretty_program(p), "", "tray icon program"));
+    }
+    v
+}
+
+/// A page's rows. `dock`: the dock's settings on the Layout page, else the top bar's.
+pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
+    match page {
+        P_LAYOUT => {
+            let mut v = Vec::new();
+            if config::empty() == (true, true) {
+                v.push(Row::Warn("The dock and the top bar are both empty, so both are hidden.", "Show apps", "show_apps"));
+            }
+            v.push(Row::Screen);
+            if let Some(id) = st.selected.filter(|i| c.zone_of(i).is_some()) {
+                v.push(set(Kind::Place, id, item_label(id), "Drag it in the picture to change its order.", ""));
+            }
+            v.push(Row::Adder);
+            v.push(Row::Tabs);
+            v.extend(if dock { dock_rows(c, st, pins) } else { bar_rows(c, st) });
+            v
+        }
+        P_LOOK => vec![
+            Row::Looks,
+            Row::Head("Colours"),
+            set(Kind::Colour, "accent", "Accent", "Used only for what is on, selected or where you are.", "colour color highlight hex"),
+            set(Kind::Colour, "background", "Background", "Panels and bars. Greys and borders are mixed from it and the text.", "colour color dark light backdrop hex"),
+            set(Kind::Colour, "foreground", "Text and icons", "Every label and icon in Hull.", "colour color foreground hex"),
+            set(Kind::Colour, "icon_color", "Hull's logo", "The logo in the dock, Alt+Tab and the search palette. The program file keeps the colour it came with.", "colour color icon app start hex"),
+            Row::Head("Text"),
+            set(Kind::Font, "font", "Font", font_info(&st.fonts, &c.font, "Segoe UI Variable"), "typeface family"),
+            set(Kind::Font, "mono_font", "Font for numbers and keys", font_info(&st.fonts, &c.mono_font, "Cascadia Mono"), "typeface monospace"),
+            seg("text_size", "Text size", "Every label in Hull.", "bigger smaller scale zoom"),
+            toggle("clock_24h", "24-hour clock", "14:30 rather than 2:30 PM.", "time am pm"),
+            Row::Head("Shape and motion"),
+            seg("corners", "Corners", "How round panels, tiles, switches and buttons are.", "radius round square sharp"),
+            seg("material", "Material", "What the dock, the top bar and every panel are made of. Mica takes a little colour from your wallpaper, Mica Alt more. Acrylic blurs what is behind. Solid shows nothing through, as all do while Windows' transparency effects are off or the energy saver is on.", "glass transparency transparent opacity see-through background mica alt acrylic solid blur wallpaper"),
+            toggle("reduce_motion", "Reduce motion", "Nothing slides or grows; things fade. Also on when Windows' animation effects are off.", "animation animations"),
+        ],
+        P_CONTROL => vec![
+            Row::Controls,
+            set(Kind::Button("Arrange"), "edit_controls", "Sizes, order and pages", "Opens the control centre to move and resize them. Drag one out onto the bar or the dock to keep it there too.", "controls edit resize move quick settings"),
+            set(Kind::Place, "status", "Its button", "Where the button that opens the control centre is.", "control centre quick settings"),
+        ],
+        P_NOTES => vec![
+            toggle("dnd", "Do not disturb", "Notifications arrive quietly: no banner and no card. They still wait in the panel, and their app has a dot on the dock.", "quiet silence focus mute"),
+            seg("note_pos", "Notifications appear", "From the island: joined to the bar. A corner: a card of its own.", "position corner banner toast"),
+            seg("osd_pos", "Volume and brightness appear", "The small pop-up that also says what Hull has just done.", "osd position pill popup pop-up"),
+            set(Kind::Button("Send three"), "test_notes", "Try it", "Sends three notifications through Windows.", "test notifications sample"),
+        ],
+        P_KEYS => {
+            let mut v = vec![
+                Row::Head("Trackpad"),
+                set(Kind::Pick, "three_click", "Three fingers", "A press or a tap. Windows' own action for it is set aside while Hull runs.", "trackpad touchpad gesture tap click"),
+                set(Kind::Pick, "four_click", "Four fingers", "A press or a tap. Windows' own action for it is set aside while Hull runs.", "trackpad touchpad gesture tap click"),
+            ];
+            let mut group = "";
+            for (i, cmd) in COMMANDS.iter().enumerate() {
+                if cmd.group != group {
+                    group = cmd.group;
+                    v.push(Row::Head(group));
+                    if i == 0 {
+                        if c.takeover && !c.take_win_keys {
+                            v.push(Row::Warn("The Windows key is left to Windows, so shortcuts with Win do nothing.", "Give it to Hull", "win_keys_on"));
+                        }
+                        v.push(Row::Note("Click a shortcut and press the new keys. Esc leaves it as it was, Backspace removes it."));
+                    }
+                }
+                v.push(Row::Key(i));
+            }
+            v
+        }
+        _ => {
+            let mut v = vec![toggle(
+                "takeover",
+                "Use Hull as the shell",
+                "Hull replaces the taskbar, tray, Start and what is listed below. Explorer keeps running hidden: Store apps need it on Windows Home.",
+                "take over takeover explorer taskbar replace",
+            )];
+            if c.takeover {
+                v.push(Row::Head("What Hull replaces"));
+                v.push(toggle("take_alt_tab", "Alt+Tab", "Hull's window switcher, with live previews, and Alt+` for the windows of one app.", "switcher windows"));
+                v.push(toggle("take_win_keys", "Windows key shortcuts", "Win alone opens search, and the shortcuts with Win are Hull's.", "keyboard start"));
+                v.push(toggle("take_banners", "Notification banners", "Windows' banners are kept off the screen; Hull shows them.", "toast"));
+                v.push(toggle("take_osd", "Volume and brightness pop-ups", "Hull's small pop-up instead of Windows', for the keys too.", "osd"));
+            }
+            v.push(Row::Head("Hull itself"));
+            v.push(toggle("sign_in", "Start when I sign in", "Adds Hull to your startup programs.", "startup boot login autostart"));
+            v.push(toggle("clipboard_history", "Clipboard history", "Win+V lists the text you copied while Hull runs. Kept in memory only, never saved; what password managers mark private is skipped.", "copy paste"));
+            v.push(toggle("cli_path", "The hull command in terminals", "Adds Hull's folder to your PATH, so a new terminal (or an agent) can run hull. Start with: hull help.", "command line cli path"));
+            v.push(set(Kind::Button("Restart"), "restart", "Restart Hull", "Starts Hull again with these settings.", "relaunch"));
+            v.push(set(Kind::Button("Quit"), "quit", "Quit Hull", "Windows' taskbar, Start and the rest come back. Start Hull again from the Start menu.", "exit stop close leave"));
+            v.push(Row::Head("Settings file"));
+            v.push(set(Kind::Button("Open"), "open_config", "hull.toml", "Every setting here lives in this one plain file. Edit it by hand or ask an agent to; Hull applies a saved change at once.", "toml settings file config"));
+            v.push(set(Kind::Button("Show"), "open_folder", "Its folder", "Where Hull keeps its files.", "settings folder files"));
+            v
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- search
+
+/// Every word of `q` is somewhere in `text`. Pure.
+fn has(text: &str, q: &str) -> bool {
+    let t = text.to_lowercase();
+    q.split_whitespace().all(|w| t.contains(w))
+}
+
+/// Every setting, item, shortcut and theme that `q` finds, under the page it is on. Names and their other words come
+/// first; the explanations are looked through only when those find nothing.
+pub fn find(q: &str, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
+    let q = q.to_lowercase();
+    let v = find_in(&q, false, c, st, pins);
+    if v.is_empty() { find_in(&q, true, c, st, pins) } else { v }
+}
+
+fn find_in(q: &str, deep: bool, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
+    let places = BAR_ITEMS.iter().filter(|b| b.0 != "status").map(|(id, label)| set(Kind::Place, id, label, "Where it is: on the top bar, on the dock, or on neither.", "item add button")).collect::<Vec<_>>();
+    let mut sources: Vec<(String, usize, Option<bool>, Vec<Row>)> =
+        vec![("Layout, dock".into(), P_LAYOUT, Some(true), dock_rows(c, st, pins)), ("Layout, top bar".into(), P_LAYOUT, Some(false), bar_rows(c, st)), ("Layout, items".into(), P_LAYOUT, None, places)];
+    for (p, (_, name, _)) in PAGES.iter().enumerate().skip(1) {
+        sources.push((name.to_string(), p, None, rows(p, true, c, st, pins)));
+    }
+    let mut out = Vec::new();
+    for (name, page, dock, list) in sources {
+        let mut head = "";
+        let mut found = Vec::new();
+        for r in list {
+            let hit = match &r {
+                Row::Head(h) => {
+                    head = h;
+                    false
+                }
+                Row::Looks => has(&format!("theme themes look {}", LOOKS.iter().map(|l| l.name).collect::<Vec<_>>().join(" ")), q),
+                Row::Controls => has("controls control centre quick settings add remove", q),
+                Row::Set(s) => has(&format!("{} {head} {name} {} {}", s.title, s.words, if deep { s.info.as_str() } else { "" }), q),
+                Row::Key(i) => {
+                    let cmd = &COMMANDS[*i];
+                    let keys = commands::keys_of(c, cmd).into_iter().map(commands::chord_name).collect::<Vec<_>>().join(" ");
+                    has(&format!("{} {name} {keys}", cmd.label), q)
+                }
+                _ => false,
+            };
+            if hit {
+                found.push(r);
+            }
+        }
+        if !found.is_empty() {
+            out.push(Row::From(name, page, dock));
+            out.extend(found);
+        }
+    }
+    out
+}
+
+/// "discord.exe" → "Discord".
+pub fn pretty_program(p: &str) -> String {
+    let stem = p.trim_end_matches(".exe");
+    let mut ch = stem.chars();
+    ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SETTINGS: [&str; 44] = [
+        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "material", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_size", "dock_magnify", "dock_previews", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
+        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "sign_in", "cli_path",
+    ];
+
+    /// Every setting as it is not when it comes.
+    fn other() -> Config {
+        let mut c = Config::default();
+        for k in SETTINGS {
+            let n = seg_options(k).len();
+            if n > 0 {
+                let i = (seg_value(&c, k) + 1) % n;
+                set_seg(&mut c, k, i);
+            } else {
+                flip(&mut c, k);
+            }
+        }
+        for k in ["accent", "background", "foreground", "icon_color"] {
+            set_colour(&mut c, k, 0x123456);
+        }
+        (c.font, c.mono_font) = ("Inter".into(), "Iosevka".into());
+        (c.three_click, c.four_click) = ("play".into(), "desktop".into());
+        c.dock_magnify = 40;
+        c
+    }
+
+    #[test]
+    fn each_setting_goes_back_on_its_own() {
+        let d = Config::default();
+        let mut c = other();
+        for k in SETTINGS {
+            assert!(!changed(&d, What::Setting(k)), "{k} as it comes");
+            if matches!(k, "sign_in" | "cli_path") {
+                continue; // Not in the file.
+            }
+            // One edge can take the other one's bar back with it.
+            assert!(changed(&c, What::Setting(k)) || k == "bar_edge", "{k} changed");
+            reset(&mut c, What::Setting(k));
+            assert!(!changed(&c, What::Setting(k)), "{k} put back");
+        }
+        assert_eq!(c, d, "nothing is left over");
+    }
+
+    #[test]
+    fn items_and_shortcuts_go_back_too() {
+        let mut c = Config::default();
+        c.set_zone("bell", Some(6));
+        c.set_zone("wifi", Some(4));
+        c.keys = vec![(COMMANDS[0].id.into(), vec![])];
+        for w in [What::Item("bell"), What::Item("wifi"), What::Key(0)] {
+            assert!(changed(&c, w));
+            reset(&mut c, w);
+        }
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn a_restart_is_asked_for_only_when_it_matters() {
+        let a = Config::default();
+        let mut b = a.clone();
+        flip(&mut b, "take_osd");
+        assert_ne!(at_start(&a), at_start(&b));
+        (b.takeover, b.take_alt_tab) = (false, false);
+        let mut off = b.clone();
+        flip(&mut off, "take_banners");
+        assert_eq!(at_start(&b), at_start(&off), "a part with take-over off");
+    }
+
+    #[test]
+    fn old_names_still_open() {
+        assert_eq!(page_of("look"), Some((P_LOOK, None)));
+        assert_eq!(page_of("topbar"), Some((P_LAYOUT, Some(false))));
+        assert_eq!(page_of("general"), Some((P_SYSTEM, None)));
+        assert_eq!(page_of("nowhere"), None);
+        for (id, ..) in OLD_PAGES {
+            assert!(config::reset_page(&mut other(), id), "{id}");
+        }
+    }
+
+    #[test]
+    fn words_in_any_order() {
+        assert!(has("Hide after dock auto-hide", "dock hide"));
+        assert!(!has("Hide after dock", "hide bar"));
+        assert!(has("anything", ""));
+    }
+}

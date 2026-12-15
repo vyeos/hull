@@ -1,0 +1,13 @@
+/target
+/media/encode/target
+/media/out
+
+# Local release archives
+/dist/
+
+# Pictures from the first designs
+/docs/shots/
+/docs/studio/
+
+# The launch video is attached to its release
+/media/*.mp4

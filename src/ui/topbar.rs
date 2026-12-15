@@ -1,0 +1,1807 @@
+//! The top bar: a thin strip on one edge of the screen (the top, unless the settings say otherwise).
+//!
+//! [1 2 3 4]  App in front                 ( island )            [tray] [⌃] [Wi-Fi] [speaker] [87%] [bell]
+//!
+//! The island (`island`) is a window of its own over the bar's centre, while the bar is on the top edge; elsewhere the bar
+//! shows the date and time itself. Network, sound and battery open the control centre, the bell the notifications panel.
+//! Tray icons that Windows shows on its own taskbar sit on the bar (or all of them, per the settings); the rest are behind
+//! the chevron, in a small flyout. A right click on an item opens its menu (`item_menu`).
+//!
+//! Items are drawn along the bar: `x` runs left to right, or top to bottom on a side edge, where each item stacks what it
+//! shows and leaves out long text. The dock draws the same items (`draw_row`).
+
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
+
+use super::anim::{self, Curve, Presence, Tween};
+use super::draw::{self, R, Surface, Text, icon, theme};
+use super::config::Edge;
+use super::screens::Anchor;
+use super::{App, config, gdi, with_app};
+use crate::sys::{self, tray};
+use crate::util;
+
+/// Height in DIPs (on the top or bottom edge).
+pub const HEIGHT: f32 = 34.0;
+/// Width on a side edge: room for the time.
+const SIDE: f32 = 46.0;
+
+/// How thick the bar's strip is now, in DIPs.
+pub fn thickness() -> f32 {
+    if config::get().bar_edge.vertical() { SIDE } else { HEIGHT }
+}
+
+/// How far in from the screen's edge the bar's picture reaches (its pills end before its strip does).
+pub fn visible_thickness() -> f32 {
+    let c = config::get();
+    if c.bar_is_bar() { thickness() } else { thickness() / 2.0 + pill_half(c.bar_edge) }
+}
+
+/// Half the thickness of an island.
+fn pill_half(e: Edge) -> f32 {
+    if e.vertical() { 18.0 } else { 13.0 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Desk(usize),
+    Tray(usize),
+    More,
+    Awake,
+    Net,
+    Sound,
+    Battery,
+    Bell,
+    Search,
+    Media,
+    Clock,
+    App,
+    /// One of the control centre's controls, on the bar.
+    Ctl(&'static str),
+}
+
+/// The control centre's controls that can sit on the bar (or the dock), and their icons.
+pub const BAR_CONTROLS: [&str; 17] = [
+    "wifi", "bluetooth", "airplane", "dnd", "dark", "nightlight", "volume", "brightness", "mic", "mixer", "project", "cast", "keyboard", "hotspot", "screenshot", "record", "lock",
+];
+
+fn ctl_id(name: &str) -> Option<&'static str> {
+    BAR_CONTROLS.iter().find(|c| **c == name).copied()
+}
+
+/// The item a hit belongs to (what is dragged when it is pressed and moved).
+pub fn item_of(hit: Hit) -> Option<&'static str> {
+    Some(match hit {
+        Hit::Desk(_) => "desktops",
+        Hit::Clock => {
+            if config::get().zone_of("clock").is_some() { "clock" } else { "island" }
+        }
+        Hit::Search => "search",
+        Hit::Media => "media",
+        Hit::More => "tray",
+        Hit::Awake => "awake",
+        Hit::Net | Hit::Sound | Hit::Battery => "status",
+        Hit::Bell => "bell",
+        Hit::App => "app",
+        Hit::Ctl(id) => id,
+        Hit::Tray(_) => return None,
+    })
+}
+
+/// An item's icon, for what is dragged.
+pub fn icon_of(item: &str) -> &'static str {
+    match item {
+        "desktops" => icon::GRID,
+        "app" => icon::WINDOW,
+        "island" | "clock" => icon::CLOCK,
+        "search" => icon::SEARCH,
+        "media" => icon::PLAY,
+        "tray" => icon::CHEVRON_UP,
+        "awake" => icon::CUP,
+        "status" => icon::CONTROLS,
+        "bell" => icon::BELL,
+        "wifi" => icon::WIFI,
+        "bluetooth" => icon::BLUETOOTH,
+        "airplane" => icon::PLANE,
+        "dnd" => icon::DND,
+        "dark" => icon::CONTRAST,
+        "nightlight" => icon::SUNSET,
+        "volume" => icon::VOLUME,
+        "brightness" => icon::SUN,
+        "power" => icon::BOLT,
+        "hullsettings" => icon::SLIDERS,
+        "mic" => icon::MIC,
+        "mixer" => icon::MIXER,
+        "project" => icon::PROJECT,
+        "cast" => icon::CAST,
+        "keyboard" => icon::KEYBOARD,
+        "hotspot" => icon::HOTSPOT,
+        "screenshot" => icon::CROP,
+        "record" => icon::RECORD,
+        "lock" => icon::LOCK,
+        "battery" => icon::BATTERY,
+        "accessibility" => icon::PERSON,
+        _ => icon::SLIDERS,
+    }
+}
+
+/// One screen's bar: its window, picture and pointer state. The main screen's is `views[0]`.
+pub struct BarView {
+    pub hwnd: HWND,
+    /// Its screen, in pixels.
+    pub monitor: RECT,
+    pub surf: Surface,
+    hits: Vec<(R, Hit)>,
+    hover: Option<Hit>,
+    pressed: Option<Hit>,
+    /// Its strip on the screen while it shows (pixels).
+    pub rest: RECT,
+    hidden_for_fullscreen: bool,
+    /// Where each item was drawn: (zone, its place in the zone, rectangle), for dropping items between them.
+    slots: Vec<(usize, usize, R)>,
+}
+
+impl BarView {
+    fn new(hwnd: HWND, monitor: RECT) -> BarView {
+        BarView { hwnd, monitor, surf: Surface::new(hwnd), hits: Vec::new(), hover: None, pressed: None, rest: RECT::default(), hidden_for_fullscreen: false, slots: Vec::new() }
+    }
+}
+
+pub struct Topbar {
+    /// The main screen's bar.
+    pub hwnd: HWND,
+    /// One per screen with a bar; the main one first.
+    pub views: Vec<BarView>,
+    pub desks: (usize, usize),
+    desk_x: Tween,
+    /// The tray arrow: 0 pointing down (closed), 1 up (open).
+    arrow: Tween,
+    pub title: String,
+    /// Tray icon owners' program names (lower case), and which programs Windows promotes.
+    exes: HashMap<u32, String>,
+    promoted: Vec<String>,
+    promoted_read: Option<std::time::Instant>,
+    flyout: Flyout,
+    /// A tray icon being dragged between the bar and the flyout.
+    drag: Option<TrayDrag>,
+    /// The bar's tray would take the icon being dragged (drawn with the accent).
+    tray_drop: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TrayDrag {
+    idx: usize,
+    from_bar: bool,
+    /// Where the press was (screen pixels); the drag starts once the pointer has moved a little.
+    start: (i32, i32),
+    active: bool,
+}
+
+struct Flyout {
+    hwnd: HWND,
+    surf: Surface,
+    pres: Presence,
+    hits: Vec<(R, usize)>,
+    hover: Option<usize>,
+    anchor: Anchor,
+    icons: Vec<usize>,
+    /// The panel on screen (pixels), and whether an icon dragged from the bar is over it.
+    panel: RECT,
+    drop_hot: bool,
+    /// The last press was the second of a double click.
+    dbl: bool,
+}
+
+impl Topbar {
+    pub fn create() -> Topbar {
+        let class = gdi::register_class("HullTopbar", Some(proc_));
+        let hwnd = draw::layered_popup(class, WS_EX_TOPMOST);
+        unsafe {
+            let _ = SetWindowTextW(hwnd, w!("Hull top bar"));
+        }
+        let fclass = gdi::register_class("HullTrayFlyout", Some(flyout_proc));
+        let fh = draw::layered_popup(fclass, WS_EX_TOPMOST);
+        Topbar {
+            hwnd,
+            views: vec![BarView::new(hwnd, gdi::screen())],
+            desks: (1, 0),
+            desk_x: Tween::new(0.0),
+            arrow: Tween::new(0.0),
+            title: String::new(),
+            exes: HashMap::new(),
+            promoted: Vec::new(),
+            promoted_read: None,
+            flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_hot: false },
+            drag: None,
+            tray_drop: false,
+        }
+    }
+
+    pub fn flyout_hwnd(&self) -> HWND {
+        self.flyout.hwnd
+    }
+
+    pub fn flyout_open(&self) -> bool {
+        self.flyout.pres.open
+    }
+
+    /// A tray icon is being moved.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some_and(|d| d.active)
+    }
+
+    fn view(&mut self, hwnd: HWND) -> Option<&mut BarView> {
+        self.views.iter_mut().find(|v| v.hwnd == hwnd)
+    }
+
+    /// The settings changed: lay the bar out again.
+    pub fn layout_changed(&mut self) {
+        self.promoted_read = None;
+        gdi::invalidate(self.hwnd);
+    }
+}
+
+/// One bar on each screen when the settings ask for it, only the main one otherwise (see `screens`).
+pub fn sync_screens() {
+    let c = config::get();
+    let want: Vec<RECT> = if c.bar_all_monitors { gdi::monitors().into_iter().skip(1).collect() } else { Vec::new() };
+    let same = super::taskbar::same;
+    let (gone, keep) = with_app(|a| {
+        let tb = &mut a.topbar;
+        tb.views[0].monitor = gdi::screen();
+        let extra: Vec<BarView> = tb.views.drain(1..).collect();
+        let (keep, gone): (Vec<BarView>, Vec<BarView>) = extra.into_iter().partition(|v| want.iter().any(|m| same(m, &v.monitor)));
+        tb.views.extend(keep);
+        (gone.into_iter().map(|v| v.hwnd).collect::<Vec<_>>(), tb.views.iter().skip(1).map(|v| v.monitor).collect::<Vec<_>>())
+    })
+    .unwrap_or_default();
+    for h in gone {
+        sys::appbar::unregister(h);
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
+    let class = gdi::register_class("HullBarView", Some(view_proc));
+    for m in want.iter().filter(|m| !keep.iter().any(|k| same(k, m))) {
+        let h = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        with_app(|a| a.topbar.views.push(BarView::new(h, *m)));
+    }
+    let shell = with_app(|a| a.mode == sys::mode::Mode::Shell).unwrap_or(false);
+    let extra: Vec<HWND> = with_app(|a| a.topbar.views.iter().skip(1).map(|v| v.hwnd).collect()).unwrap_or_default();
+    for h in extra {
+        place(h, shell, true);
+    }
+}
+
+/// Hides the bar on the screen a full-screen app covers (`None`: every bar shows).
+pub fn set_fullscreen(on: Option<RECT>) {
+    with_app(|a| {
+        for v in &mut a.topbar.views {
+            let hide = on.is_some_and(|m| super::taskbar::same(&m, &v.monitor));
+            if v.hidden_for_fullscreen != hide {
+                v.hidden_for_fullscreen = hide;
+                unsafe {
+                    let _ = ShowWindow(v.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                }
+                gdi::invalidate(v.hwnd);
+            }
+        }
+    });
+}
+
+pub fn start(hwnd: HWND) {
+    let shell = with_app(|a| a.mode == sys::mode::Mode::Shell).unwrap_or(false);
+    place(hwnd, shell, true);
+    refresh();
+}
+
+/// Takes its strip (an appbar beside Explorer; in Shell mode the work area is set directly). Auto-hidden, floating or with
+/// nothing on it, it reserves nothing.
+pub fn place(hwnd: HWND, shell: bool, first: bool) {
+    let cfg = config::get();
+    let edge = cfg.bar_edge;
+    let t = gdi::px(hwnd, thickness() as i32);
+    let main = with_app(|a| a.topbar.hwnd == hwnd).unwrap_or(true);
+    let s = if main { gdi::screen() } else { with_app(|a| a.topbar.view(hwnd).map(|v| v.monitor)).flatten().unwrap_or_else(gdi::screen) };
+    let s = super::beside_other(s, false, hwnd);
+    let strip = sys::appbar::strip(s, edge, t);
+    let rc = if shell {
+        strip
+    } else if !cfg.bar_reserves() {
+        sys::appbar::unregister(hwnd);
+        strip
+    } else if first {
+        sys::appbar::register_on(hwnd, edge, t, super::WM_HULL_APPBAR, s)
+    } else {
+        sys::appbar::place_on(hwnd, edge, t, super::WM_HULL_APPBAR, s)
+    };
+    with_app(|a| {
+        if let Some(v) = a.topbar.view(hwnd) {
+            v.rest = rc;
+        }
+    });
+    if shell && main {
+        super::shell_work_area();
+    }
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE);
+    }
+    gdi::invalidate(hwnd);
+    draw::show(hwnd, true, false);
+}
+
+/// The main screen's bar's strip while it shows, in pixels.
+pub fn rest(a: &App) -> RECT {
+    a.topbar.views[0].rest
+}
+
+/// The inner side of what a bar draws, in pixels: (edge, line, screen). See `screens::Anchor`.
+pub fn inner_line(hwnd: HWND) -> (Edge, i32, RECT) {
+    let edge = config::get().bar_edge;
+    let (rest, scale, screen) = with_app(|a| a.topbar.view(hwnd).map(|v| (v.rest, v.surf.scale, v.monitor))).flatten().unwrap_or((RECT::default(), 1.0, gdi::screen()));
+    (edge, line_of(rest, edge, (visible_thickness() * scale) as i32), screen)
+}
+
+/// `t` pixels into a strip from its outer side. Pure.
+pub fn line_of(rest: RECT, edge: Edge, t: i32) -> i32 {
+    match edge {
+        Edge::Top => rest.top + t,
+        Edge::Bottom => rest.bottom - t,
+        Edge::Left => rest.left + t,
+        Edge::Right => rest.right - t,
+    }
+}
+
+/// The main screen's bar's inner side (None before there is one).
+pub fn main_line() -> Option<(Edge, i32, RECT)> {
+    let h = with_app(|a| a.topbar.hwnd)?;
+    Some(inner_line(h))
+}
+
+/// Where an item is on the bar of screen `s` (the main screen's when that one has none), while the bar shows: the bar's
+/// window, and the item in pixels.
+pub fn item_rect(item: &str, s: &RECT) -> Option<(HWND, RECT)> {
+    let cfg = config::get();
+    with_app(|a| {
+        let views = &a.topbar.views;
+        let v = views.iter().find(|v| super::taskbar::same(&v.monitor, s)).or(views.first())?;
+        let (_, _, r) = v.slots.iter().find(|(z, k, _)| cfg.zone(*z).get(*k).is_some_and(|i| i == item))?;
+        Some((v.hwnd, to_screen(v, *r)))
+    })
+    .flatten()
+}
+
+/// Re-reads the virtual desktops and the window in front.
+pub fn refresh() {
+    let desks = sys::desktops::read();
+    let fg = sys::tasks::front();
+    let title = if super::film::on() || sys::tasks::is_task(fg) && util::window_pid(fg) != std::process::id() { app_name(fg) } else { String::new() };
+    with_app(|a| {
+        let t = &mut a.topbar;
+        if t.desks != desks || t.title != title {
+            if t.desks.1 != desks.1 {
+                t.desk_x.to(desks.1 as f32, 260, Curve::InOut);
+            }
+            t.desks = desks;
+            t.title = title;
+            gdi::invalidate(t.hwnd);
+        }
+    });
+}
+
+/// "Visual Studio Code" rather than "main.rs - hull - Visual Studio Code": the last part of a dashed title, else the title.
+fn app_name(h: HWND) -> String {
+    let t = util::window_text(h);
+    for sep in [" - ", " — ", " – "] {
+        if let Some(i) = t.rfind(sep) {
+            let tail = t[i + sep.len()..].trim();
+            if !tail.is_empty() && tail.len() <= 40 {
+                return tail.to_string();
+            }
+        }
+    }
+    t
+}
+
+/// Which tray icons go on the bar (indexes into the tray model) and which into the flyout: the settings' per-program
+/// choices first, then all of them or the ones Windows itself shows on its taskbar.
+fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>) {
+    let all = cfg.tray == "all";
+    if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > 15) {
+        tb.promoted = tray::promoted_programs();
+        tb.promoted_read = Some(std::time::Instant::now());
+    }
+    let (mut bar, mut more) = (Vec::new(), Vec::new());
+    for (i, exe) in tray_icons(tb) {
+        let on_bar = if cfg.tray_show.contains(&exe) {
+            true
+        } else if cfg.tray_hide.contains(&exe) {
+            false
+        } else {
+            all || tb.promoted.contains(&exe)
+        };
+        if on_bar { bar.push(i) } else { more.push(i) }
+    }
+    (bar, more)
+}
+
+/// The visible tray icons and their programs' file names (lower case).
+fn tray_icons(tb: &mut Topbar) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    tray::MODEL.with(|m| {
+        for (i, it) in m.borrow().icons.iter().enumerate() {
+            // Windows' own battery, volume and network are in the control centre's button.
+            if it.hidden || it.is_windows_own() {
+                continue;
+            }
+            let exe = tb
+                .exes
+                .entry(it.owner)
+                .or_insert_with(|| util::process_path(util::window_pid(it.owner_hwnd())).map(|p| util::file_name(&p).to_lowercase()).unwrap_or_default())
+                .clone();
+            out.push((i, exe));
+        }
+    });
+    out
+}
+
+/// The programs that have tray icons now (for Settings), each once.
+pub fn tray_programs() -> Vec<String> {
+    let mut v: Vec<String> = with_app(|a| tray_icons(&mut a.topbar).into_iter().map(|(_, e)| e).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn tray_icon(i: usize) -> Option<HICON> {
+    tray::MODEL.with(|m| m.borrow().icons.get(i).and_then(|t| t.icon))
+}
+
+/// What the bar's items need, copied out of the app before drawing (the dock draws them too).
+pub struct Ctx {
+    hover: Option<Hit>,
+    pressed: Option<Hit>,
+    desks: (usize, usize),
+    dx: f32,
+    title: String,
+    on_bar: Vec<usize>,
+    more: bool,
+    flyout_open: bool,
+    /// The tray arrow's turn now: 0 down, 1 up.
+    arrow: f32,
+    quick_open: bool,
+    notif_open: bool,
+    calendar_open: bool,
+    focus: bool,
+    awake: bool,
+    count: usize,
+    vol: Option<sys::audio::Volume>,
+    status: Option<super::quick::Snapshot>,
+    media: Option<sys::media::Now>,
+    launcher_open: bool,
+    clock: String,
+    island_w: f32,
+    tray_drop: bool,
+    airplane: bool,
+    mic_off: bool,
+    hotspot: bool,
+    layout: String,
+    /// Drawn on the dock: squared like its tiles, and the time over the date.
+    pub on_dock: bool,
+    pub edge: Edge,
+    /// Half an item's size across the bar.
+    half: f32,
+}
+
+impl Ctx {
+    fn vertical(&self) -> bool {
+        self.edge.vertical()
+    }
+
+    /// An item's place: `l` long at `x` along the bar, centred on `cc` across it.
+    fn slot(&self, x: f32, l: f32, cc: f32) -> R {
+        if self.vertical() { R::new(cc - self.half, x, self.half * 2.0, l) } else { R::new(x, cc - self.half, l, self.half * 2.0) }
+    }
+
+    /// The length of an item that is one icon.
+    fn one(&self) -> f32 {
+        if self.on_dock { self.half * 2.0 } else { 30.0 }
+    }
+}
+
+const GAP: f32 = 4.0;
+const CELL: f32 = 24.0;
+/// Between two pills (Islands style) or two groups.
+const RUN_GAP: f32 = 8.0;
+
+/// Items that sit together: one pill in the Islands style. The island is a run of its own.
+struct Run<'a> {
+    items: Vec<(&'a str, f32)>,
+    island: bool,
+    width: f32,
+    pad: f32,
+}
+
+/// A part of the bar cut into runs at the island. Pure.
+fn runs<'a>(sized: &[(&'a str, f32)], bar: bool) -> Vec<Run<'a>> {
+    let pad = if bar { 0.0 } else { 6.0 };
+    let mut out: Vec<Run> = Vec::new();
+    let mut cur: Vec<(&str, f32)> = Vec::new();
+    let close = |cur: &mut Vec<(&'a str, f32)>, out: &mut Vec<Run<'a>>| {
+        if !cur.is_empty() {
+            let w = cur.iter().map(|(_, w)| w).sum::<f32>() + GAP * (cur.len() - 1) as f32 + pad * 2.0;
+            out.push(Run { items: std::mem::take(cur), island: false, width: w, pad });
+        }
+    };
+    for &(item, w) in sized {
+        if item == "island" {
+            close(&mut cur, &mut out);
+            out.push(Run { items: vec![(item, w)], island: true, width: w, pad: 0.0 });
+        } else {
+            cur.push((item, w));
+        }
+    }
+    close(&mut cur, &mut out);
+    out
+}
+
+fn bat(cx: &Ctx) -> Option<(u8, bool)> {
+    cx.status.as_ref().and_then(|s| s.battery).and_then(|b| b.percent.map(|p| (p, b.charging)))
+}
+
+fn bat_text() -> Text {
+    Text::new(12.0, theme::text_2()).w(500).num()
+}
+
+fn media_text() -> Text {
+    Text::new(12.0, theme::text_2()).w(500)
+}
+
+/// The time (and the date under it), a line each, for the dock and the side edges: text, size, strong.
+fn clock_lines(cx: &Ctx) -> Vec<(String, f32, bool)> {
+    let (date, _) = super::island::clock();
+    if !cx.vertical() {
+        return vec![(cx.clock.clone(), 12.5, true), (date, 10.5, false)];
+    }
+    // "9:25 PM" is too wide for a side edge: two lines. The weekday goes.
+    let mut v: Vec<(String, f32, bool)> = cx.clock.split(' ').enumerate().map(|(i, p)| (p.to_string(), if i == 0 { 12.5 } else { 10.0 }, i == 0)).collect();
+    v.push((date.split_once(' ').map(|d| d.1.to_string()).unwrap_or(date), 10.0, false));
+    v
+}
+
+fn line_text(size: f32, strong: bool) -> Text {
+    if strong { Text::new(size, theme::text_2()).w(600).num() } else { Text::new(size, theme::muted()) }
+}
+
+/// A tray icon's cell along the bar.
+const TRAY: f32 = 28.0;
+
+/// An item's length along the bar in DIPs (0: nothing to show now).
+fn width_of(item: &str, cx: &Ctx) -> f32 {
+    let v = cx.vertical();
+    match item {
+        "desktops" => CELL * cx.desks.0.clamp(1, 9) as f32 + 4.0,
+        // Long text has no room on a side edge.
+        "app" if !cx.title.is_empty() && !v => draw::measure(&cx.title, &Text::new(12.5, theme::text_2()).w(500)).min(280.0) + 8.0,
+        "island" | "clock" if v => clock_lines(cx).iter().map(|l| l.1 + 4.0).sum::<f32>() + 10.0,
+        "island" | "clock" if cx.on_dock => clock_lines(cx).iter().map(|l| draw::measure(&l.0, &line_text(l.1, l.2))).fold(0.0, f32::max) + 20.0,
+        "island" => cx.island_w,
+        "clock" => draw::measure(&cx.clock, &Text::new(12.5, theme::text_2()).w(600).num()) + 20.0,
+        "search" => cx.one(),
+        "media" => match &cx.media {
+            Some(m) if !m.title.is_empty() && v => cx.one(),
+            Some(m) if !m.title.is_empty() => 30.0 + draw::measure(&m.title, &media_text()).min(180.0) + 12.0,
+            _ => 0.0,
+        },
+        "tray" => cx.on_bar.len().min(12) as f32 * TRAY + if cx.more { TRAY } else { 0.0 },
+        "awake" if cx.awake => cx.one(),
+        "status" if v => 6.0 + 26.0 + 26.0 + if bat(cx).is_some() { 32.0 } else { 0.0 } + 4.0,
+        "status" => {
+            let b = bat(cx).map(|(p, _)| 4.0 + 22.0 + 5.0 + draw::measure(&format!("{p}%"), &bat_text())).unwrap_or(0.0);
+            8.0 + 26.0 + 26.0 + b + 8.0
+        }
+        "bell" => cx.one(),
+        name if ctl_id(name).is_some() => cx.one(),
+        _ => 0.0,
+    }
+}
+
+thread_local! {
+    /// Items are drawn inside pills (the Islands style): their hover look sits inside the pill, clear of its edge.
+    static IN_PILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A button's hover and press look: a soft pill behind (squared on the dock, as its tiles are), a slight shrink while pressed.
+fn button(c: &mut draw::Canvas, cx: &Ctx, r: R, hover: bool, pressed: bool, active: bool, f: impl FnOnce(&mut draw::Canvas)) {
+    let s = if pressed { 0.95 } else { 1.0 };
+    let b = if !IN_PILL.with(|p| p.get()) {
+        r
+    } else if cx.vertical() {
+        R::new(r.x + 3.0, r.y + 1.0, r.w - 6.0, r.h - 2.0)
+    } else {
+        R::new(r.x + 1.0, r.y + 3.0, r.w - 2.0, r.h - 6.0)
+    };
+    let rad = if cx.on_dock { 10.0 } else { (b.h.min(b.w) / 2.0).min(13.0) };
+    c.with_transform(s, r.cx(), r.cy(), 0.0, 0.0, |c| {
+        if pressed || active {
+            c.rrect(b.x, b.y, b.w, b.h, rad, theme::fill_sel().alpha(1.5));
+        } else if hover {
+            c.rrect(b.x, b.y, b.w, b.h, rad, theme::fill_hover().alpha(1.4));
+        }
+        f(c);
+    });
+}
+
+/// How the tray's arrow is turned from pointing up, at `k` (0 closed, 1 open): it points where the tray will open, and
+/// back at the bar while it is. Pure.
+fn arrow_angle(edge: Edge, k: f32) -> f32 {
+    match edge {
+        Edge::Top => 180.0 * (1.0 - k),
+        Edge::Bottom => 180.0 * k,
+        Edge::Left => 90.0 - 180.0 * k,
+        Edge::Right => -90.0 + 180.0 * k,
+    }
+}
+
+/// Draws one item in its slot: `w` long at `x` along the bar, centred on `cc` across it.
+fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx, hits: &mut Vec<(R, Hit)>) {
+    let is = |h: Hit| (cx.hover == Some(h), cx.pressed == Some(h));
+    let v = cx.vertical();
+    let slot = cx.slot(x, w, cc);
+    match item {
+        "desktops" => {
+            let n = cx.desks.0.clamp(1, 9);
+            let dr = if v { R::new(cc - 12.0, x, 24.0, w) } else { R::new(x, cc - 12.0, w, 24.0) };
+            c.rrect(dr.x, dr.y, dr.w, dr.h, 12.0, theme::fill());
+            c.rrect_line(dr.x, dr.y, dr.w, dr.h, 12.0, theme::border(), 1.0);
+            let cell = |i: f32| if v { R::new(dr.x, dr.y + 2.0 + i * CELL, dr.w, CELL) } else { R::new(dr.x + 2.0 + i * CELL, dr.y, CELL, dr.h) };
+            let here = cell(cx.dx);
+            let here = if v { R::new(here.x + 2.0, here.y, 20.0, CELL) } else { R::new(here.x, here.y + 2.0, CELL, 20.0) };
+            c.rrect(here.x, here.y, here.w, here.h, 10.0, theme::fill_sel().alpha(1.4));
+            for i in 0..n {
+                let r = cell(i as f32);
+                let on = i == cx.desks.1;
+                let col = if on { theme::text() } else if cx.hover == Some(Hit::Desk(i)) { theme::text_2() } else { theme::faint() };
+                c.text(&(i + 1).to_string(), r.x, r.y, r.w, r.h, &Text::new(11.5, col).w(if on { 600 } else { 500 }).mono().center());
+                hits.push((r, Hit::Desk(i)));
+            }
+        }
+        "app" => {
+            c.text(&cx.title, x + 4.0, slot.y, w - 4.0, slot.h, &Text::new(12.5, theme::text_2()).w(500));
+            hits.push((slot, Hit::App));
+        }
+        // On the dock and the side edges: the time over the date.
+        "island" | "clock" if cx.on_dock || v => {
+            let (hv, pr) = is(Hit::Clock);
+            button(c, cx, slot, hv, pr, cx.calendar_open, |c| {
+                let lines = clock_lines(cx);
+                let total: f32 = lines.iter().map(|l| l.1 + 4.0).sum();
+                let mut y = slot.cy() - total / 2.0;
+                for (t, size, strong) in &lines {
+                    c.text(t, slot.x - 2.0, y, slot.w + 4.0, size + 4.0, &line_text(*size, *strong).center());
+                    y += size + 4.0;
+                }
+            });
+            hits.push((slot, Hit::Clock));
+        }
+        // The Bar style: the date and time on the bar itself (the island's sheet drops from here).
+        "island" => {
+            let (hv, pr) = is(Hit::Clock);
+            button(c, cx, slot, hv, pr, cx.calendar_open, |c| {
+                let (d, t) = super::island::clock();
+                let (dt, tt) = (super::island::date_t(), super::island::time_t());
+                let (dw, tw) = (draw::measure(&d, &dt), draw::measure(&t, &tt));
+                let x = slot.cx() - (dw + tw + 10.0) / 2.0;
+                c.text(&d, x, slot.y, dw + 2.0, slot.h, &dt);
+                c.text(&t, x + dw + 10.0, slot.y, tw + 2.0, slot.h, &tt);
+            });
+            hits.push((slot, Hit::Clock));
+        }
+        "clock" => {
+            let (hv, pr) = is(Hit::Clock);
+            button(c, cx, slot, hv, pr, cx.calendar_open, |c| c.text(&cx.clock, slot.x, slot.y, slot.w, slot.h, &Text::new(12.5, theme::text_2()).w(600).num().center()));
+            hits.push((slot, Hit::Clock));
+        }
+        "search" => {
+            let (hv, pr) = is(Hit::Search);
+            button(c, cx, slot, hv, pr, cx.launcher_open, |c| c.icon(icon::SEARCH, slot.cx(), slot.cy(), 15.0, theme::text_2(), 1.8));
+            hits.push((slot, Hit::Search));
+        }
+        "media" => {
+            let Some(m) = &cx.media else { return };
+            let (hv, pr) = is(Hit::Media);
+            button(c, cx, slot, hv, pr, false, |c| {
+                let ix = if v { slot.cx() } else { slot.x + 15.0 };
+                c.icon(if m.playing { icon::PAUSE } else { icon::PLAY }, ix, slot.cy(), 13.0, theme::text_2(), 1.8);
+                if !v {
+                    c.text(&m.title, slot.x + 30.0, slot.y, slot.w - 38.0, slot.h, &media_text());
+                }
+            });
+            hits.push((slot, Hit::Media));
+        }
+        "tray" => {
+            if cx.tray_drop {
+                // An icon from the flyout would land here.
+                let rad = if cx.on_dock { 10.0 } else { 12.0 };
+                c.rrect(slot.x, slot.y, slot.w, slot.h, rad, theme::accent().alpha(0.14));
+                c.rrect_line(slot.x, slot.y, slot.w, slot.h, rad, theme::accent(), 1.2);
+            }
+            let mut tx = x;
+            for &idx in cx.on_bar.iter().take(12) {
+                let r = cx.slot(tx, TRAY, cc);
+                let (hv, pr) = is(Hit::Tray(idx));
+                button(c, cx, r, hv, pr, false, |c| match tray_icon(idx) {
+                    Some(h) => c.hicon(h, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
+                });
+                hits.push((r, Hit::Tray(idx)));
+                tx += TRAY;
+            }
+            if cx.more {
+                let r = cx.slot(tx, TRAY, cc);
+                let (hv, pr) = is(Hit::More);
+                let col = if cx.flyout_open || hv { theme::text() } else { theme::muted() };
+                button(c, cx, r, hv, pr, cx.flyout_open, |c| c.with_rotation(arrow_angle(cx.edge, cx.arrow), r.cx(), r.cy(), |c| c.icon(icon::CHEVRON_UP, r.cx(), r.cy(), 13.0, col, 1.8)));
+                hits.push((r, Hit::More));
+            }
+        }
+        "awake" => {
+            let (hv, pr) = is(Hit::Awake);
+            button(c, cx, slot, hv, pr, false, |c| c.icon(icon::CUP, slot.cx(), slot.cy(), 15.0, theme::accent(), 1.7));
+            hits.push((slot, Hit::Awake));
+        }
+        "status" => {
+            // Wi-Fi, sound and battery are one button: they open the control centre together and light up together.
+            let parts = [Hit::Net, Hit::Sound, Hit::Battery];
+            let hv = parts.iter().any(|h| cx.hover == Some(*h));
+            let pr = parts.iter().any(|h| cx.pressed == Some(*h));
+            let lit = |h: Hit| if cx.hover == Some(h) || cx.quick_open { theme::text() } else { theme::text_2() };
+            button(c, cx, slot, hv, pr, cx.quick_open, |c| {
+                let mut ix = x + if v { 6.0 } else { 8.0 };
+                let (net_icon, off) = match cx.status.as_ref().and_then(|s| s.network.as_ref()) {
+                    Some(n) if n.wifi => (icon::WIFI, false),
+                    Some(_) => (icon::ETHERNET, false),
+                    None => (icon::WIFI_OFF, true),
+                };
+                let r = cx.slot(ix, 26.0, cc);
+                c.icon(net_icon, r.cx(), r.cy(), 15.0, if off { theme::faint() } else { lit(Hit::Net) }, 1.7);
+                hits.push((r, Hit::Net));
+                ix += 26.0;
+                let r = cx.slot(ix, 26.0, cc);
+                super::island::speaker(c, r.cx(), r.cy(), 15.0, cx.vol.map(|v| if v.muted { None } else { Some(v.level) }).unwrap_or(Some(0.5)), lit(Hit::Sound));
+                hits.push((r, Hit::Sound));
+                ix += 26.0;
+                if let Some((p, charging)) = bat(cx) {
+                    if v {
+                        battery(c, cc - 11.0, ix + 9.0, p, charging);
+                        c.text(&p.to_string(), slot.x, ix + 15.0, slot.w, 15.0, &Text::new(10.5, lit(Hit::Battery)).w(500).num().center());
+                        hits.push((R::new(slot.x, ix, slot.w, slot.bottom() - ix), Hit::Battery));
+                    } else {
+                        battery(c, ix + 4.0, cc, p, charging);
+                        let t = bat_text().color(lit(Hit::Battery));
+                        c.text(&format!("{p}%"), ix + 31.0, slot.y, slot.right() - ix - 31.0, slot.h, &t);
+                        hits.push((R::new(ix, slot.y, slot.right() - ix, slot.h), Hit::Battery));
+                    }
+                }
+            });
+        }
+        name if ctl_id(name).is_some() => {
+            let id = ctl_id(name).unwrap_or("wifi");
+            let h = Hit::Ctl(id);
+            let (hv, pr) = is(h);
+            let snap = cx.status.as_ref();
+            let radio = |r: Option<crate::sys::status::RadioOn>| r == Some(crate::sys::status::RadioOn::On);
+            let on = match id {
+                "wifi" => snap.is_some_and(|s| radio(s.wifi)),
+                "bluetooth" => snap.is_some_and(|s| radio(s.bluetooth)),
+                "airplane" => cx.airplane,
+                "dnd" => cx.focus,
+                "dark" => snap.is_some_and(|s| s.dark),
+                "hotspot" => cx.hotspot,
+                _ => false,
+            };
+            let col = if on { theme::accent() } else { theme::text_2() };
+            button(c, cx, slot, hv, pr, false, |c| match id {
+                "volume" => super::island::speaker(c, slot.cx(), slot.cy(), 15.0, cx.vol.map(|v| if v.muted { None } else { Some(v.level) }).unwrap_or(Some(0.5)), theme::text_2()),
+                "wifi" if !on => c.icon(icon::WIFI_OFF, slot.cx(), slot.cy(), 15.0, theme::faint(), 1.7),
+                "dnd" if on => c.icon(icon::DND_F, slot.cx(), slot.cy(), 14.0, col, 1.8),
+                "mic" if cx.mic_off => c.icon(icon::MIC_OFF, slot.cx(), slot.cy(), 15.0, theme::DANGER, 1.7),
+                // The layout's own letters, as Windows' taskbar shows them.
+                "keyboard" if !cx.layout.is_empty() => c.text(&cx.layout, slot.x, slot.y, slot.w, slot.h, &Text::new(11.5, theme::text_2()).w(600).center()),
+                _ => c.icon(icon_of(id), slot.cx(), slot.cy(), 15.0, col, 1.7),
+            });
+            hits.push((slot, h));
+        }
+        "bell" => {
+            let (hv, pr) = is(Hit::Bell);
+            button(c, cx, slot, hv, pr, cx.notif_open, |c| {
+                if cx.focus {
+                    c.icon(icon::DND_F, slot.cx(), slot.cy(), 14.0, theme::accent(), 1.8);
+                } else {
+                    c.icon(icon::BELL, slot.cx(), slot.cy(), 15.0, theme::text_2(), 1.7);
+                }
+                if cx.count > 0 && !cx.focus {
+                    c.circle(slot.cx() + 5.5, slot.cy() - 5.5, 3.0, theme::accent());
+                }
+            });
+            hits.push((slot, Hit::Bell));
+        }
+        _ => {}
+    }
+}
+
+/// What an empty bar or dock says in each of its three parts while something is dragged.
+pub const DROP_WORDS: [&str; 3] = ["Drop it here for the left", "Drop it here for the centre", "Drop it here for the right"];
+
+/// The three parts of an empty bar `len` long, as start and length: thirds that fill it, or islands `island` long at its
+/// ends and in the middle. Pure.
+pub fn drop_parts(len: f32, island: Option<f32>) -> [(f32, f32); 3] {
+    match island {
+        None => [0.0, 1.0, 2.0].map(|i| (len / 3.0 * i, len / 3.0)),
+        Some(w) => [(6.0, w), ((len - w) / 2.0, w), (len - 6.0 - w, w)],
+    }
+}
+
+/// Draws every screen's bar (a redraw of any of them draws them all).
+fn render(a: &mut App) {
+    for i in 0..a.topbar.views.len() {
+        render_view(a, i);
+    }
+}
+
+/// What the items need to draw, read from the app; `hover` and `pressed` are the pointer's on the bar (or dock) drawing
+/// them. Also sorts the tray icons between the bar and its flyout.
+pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: bool) -> Ctx {
+    let cfg = config::get();
+    let clock = {
+        let t = super::film::local_time();
+        if cfg.clock_24h { format!("{:02}:{:02}", t.wHour, t.wMinute) } else { format!("{}:{:02} {}", (t.wHour + 11) % 12 + 1, t.wMinute, if t.wHour < 12 { "AM" } else { "PM" }) }
+    };
+    let island_w = super::island::idle_size_now();
+    let (on_bar, in_flyout) = split_tray(&mut a.topbar, &cfg);
+    let more = !in_flyout.is_empty();
+    a.topbar.flyout.icons = in_flyout;
+    let tb = &a.topbar;
+    Ctx {
+        hover,
+        pressed,
+        desks: tb.desks,
+        dx: tb.desk_x.value(),
+        title: tb.title.clone(),
+        on_bar,
+        more,
+        flyout_open: tb.flyout.pres.open,
+        arrow: tb.arrow.value(),
+        quick_open: a.quick.pres.open,
+        notif_open: a.notif.pres.open,
+        calendar_open: a.calendar.open,
+        focus: a.quick.focus,
+        awake: a.keep_awake,
+        count: a.notif.items.len(),
+        vol: a.taskbar.volume,
+        status: a.taskbar.status.clone(),
+        media: a.quick.media.clone(),
+        launcher_open: a.launcher.open,
+        clock,
+        island_w,
+        tray_drop: tb.tray_drop,
+        airplane: a.quick.airplane,
+        mic_off: a.quick.mic_muted == Some(true),
+        hotspot: a.quick.hotspot == Some(true),
+        layout: a.quick.layout.clone(),
+        on_dock,
+        edge: if on_dock { cfg.dock_edge } else { cfg.bar_edge },
+        half: if on_dock { cfg.tile() / 2.0 - 1.0 } else { pill_half(cfg.bar_edge) },
+    }
+}
+
+/// The length of a row of items on the dock (DIPs; 0 when none shows).
+pub fn row_width(items: &[String], cx: &Ctx) -> f32 {
+    let ws: Vec<f32> = items.iter().map(|i| width_of(i, cx)).filter(|w| *w > 0.0).collect();
+    if ws.is_empty() { 0.0 } else { ws.iter().sum::<f32>() + GAP * (ws.len() - 1) as f32 }
+}
+
+/// Draws a row of items from `x` along the dock, centred on `cc` across it, returning where each went: (its place in
+/// `items`, rectangle).
+pub fn draw_row(c: &mut draw::Canvas, items: &[String], x: f32, cc: f32, cx: &Ctx, hits: &mut Vec<(R, Hit)>) -> Vec<(usize, R)> {
+    let mut out = Vec::new();
+    let mut ix = x;
+    IN_PILL.with(|p| p.set(false));
+    for (k, item) in items.iter().enumerate() {
+        let w = width_of(item, cx);
+        if w <= 0.0 {
+            continue;
+        }
+        draw_item(c, item, ix, w, cc, cx, hits);
+        out.push((k, cx.slot(ix, w, cc)));
+        ix += w + GAP;
+    }
+    out
+}
+
+fn render_view(a: &mut App, vi: usize) {
+    let cfg = config::get();
+    let reveal = a.bar_reveal.value();
+    let reveal_moving = a.bar_reveal.moving();
+    let hwnd = a.topbar.views[vi].hwnd;
+    // The tray arrow follows the tray's state.
+    {
+        let want = if a.topbar.flyout.pres.open { 1.0 } else { 0.0 };
+        if a.topbar.arrow.target() != want {
+            a.topbar.arrow.to(want, 220, anim::Curve::Out);
+        }
+    }
+    let (hv, pr) = (a.topbar.views[vi].hover, a.topbar.views[vi].pressed);
+    let ctx = item_ctx(a, hv, pr, false);
+    let target = super::itemdrag::target();
+    let tb = &a.topbar;
+    let moving = !tb.desk_x.done() || !tb.arrow.done() || reveal_moving;
+    let edge = cfg.bar_edge;
+    let vert = edge.vertical();
+    let scale = tb.views[vi].surf.scale;
+    let rest = tb.views[vi].rest;
+    let thick = thickness();
+    // Its length along the edge.
+    let width = if vert { rest.bottom - rest.top } else { rest.right - rest.left } as f32 / scale;
+    let zones = [cfg.left.clone(), cfg.center.clone(), cfg.right.clone()];
+    let mut hits = Vec::new();
+    let mut slots: Vec<(usize, usize, R)> = Vec::new();
+    let mut island_x = None;
+    let tb = &mut a.topbar;
+    let bar_style = cfg.bar_is_bar();
+    // The island is the main screen's; another screen's bar shows the date and time itself, in a pill of its own when
+    // each part is.
+    let main = vi == 0;
+    let v = &mut tb.views[vi];
+    IN_PILL.with(|p| p.set(!bar_style));
+    let ph = pill_half(edge);
+    let empty = cfg.bar_is_empty();
+    let (sw, sh) = if vert { (thick, width) } else { (width, thick) };
+    v.surf.draw(sw, sh, |c| {
+        if bar_style {
+            c.material(0.0, 0.0, sw, sh, 0.0);
+            edge_line(c, edge, sw, sh);
+        }
+        let cy = thick / 2.0;
+        // A pill along the bar.
+        let pill = |x: f32, w: f32| if vert { R::new(cy - ph, x, ph * 2.0, w) } else { R::new(x, cy - ph, w, ph * 2.0) };
+        if empty {
+            // Out only while something is dragged: where to drop it. The whole bar, or the three islands it can have.
+            let over = match target {
+                super::itemdrag::Target::Zone(z @ 0..=2, _) => Some(z),
+                _ => None,
+            };
+            let parts = drop_parts(width, if bar_style { None } else { Some(if vert { 140.0 } else { 220.0 }) });
+            if bar_style {
+                let (a, b) = (1.0, width - 2.0);
+                let p = if vert { R::new(1.0, a, thick - 2.0, b) } else { R::new(a, 1.0, b, thick - 2.0) };
+                c.rrect_line(p.x, p.y, p.w, p.h, 2.0, theme::accent().alpha(0.6), 1.0);
+            }
+            for (z, (x, w)) in parts.into_iter().enumerate() {
+                let p = if bar_style { if vert { R::new(0.0, x, thick, w) } else { R::new(x, 0.0, w, thick) } } else { pill(x, w) };
+                let (lit, r) = (over == Some(z), if bar_style { 0.0 } else { 13.0 });
+                if !bar_style {
+                    c.material(p.x, p.y, p.w, p.h, r);
+                }
+                if lit {
+                    c.rrect(p.x, p.y, p.w, p.h, r, theme::accent().alpha(0.18));
+                }
+                if !bar_style {
+                    c.rrect_line(p.x, p.y, p.w, p.h, r, theme::accent().alpha(if lit { 1.0 } else { 0.6 }), 1.0);
+                }
+                let col = if lit { theme::text() } else { theme::text_2() };
+                if vert {
+                    c.icon(icon::PLUS, p.cx(), p.cy(), 14.0, theme::accent(), 1.8);
+                } else {
+                    c.text(DROP_WORDS[z], p.x, p.y, p.w, p.h, &Text::new(12.0, col).w(500).center());
+                }
+            }
+        }
+        for (z, items) in zones.iter().enumerate() {
+            let sized: Vec<(&str, f32)> = items.iter().map(|i| (i.as_str(), width_of(i, &ctx))).filter(|(_, w)| *w > 0.0).collect();
+            let place = |item: &str| items.iter().position(|i| i == item).unwrap_or(0);
+            let runs = runs(&sized, bar_style);
+            let total: f32 = runs.iter().map(|r| r.width).sum::<f32>() + RUN_GAP * runs.len().saturating_sub(1) as f32;
+            let mut x = match z {
+                0 => 6.0,
+                1 => (width - total) / 2.0,
+                _ => width - 6.0 - total,
+            };
+            for run in runs {
+                if run.island {
+                    slots.push((z, place("island"), pill(x, run.width)));
+                }
+                if run.island && main && edge == Edge::Top {
+                    // The island draws itself (Islands style); on the Bar style the date and time sit on the bar.
+                    island_x = Some(x + run.width / 2.0);
+                    if bar_style {
+                        draw_item(c, "island", x, run.width, cy, &ctx, &mut hits);
+                    }
+                } else if run.island {
+                    if !bar_style {
+                        let p = pill(x, run.width);
+                        c.material(p.x, p.y, p.w, p.h, 13.0);
+                        c.rrect_line(p.x, p.y, p.w, p.h, 13.0, theme::border(), 1.0);
+                    }
+                    draw_item(c, "island", x, run.width, cy, &ctx, &mut hits);
+                } else {
+                    if !bar_style {
+                        // A pill of its own, the island's colour.
+                        let p = pill(x, run.width);
+                        c.material(p.x, p.y, p.w, p.h, 13.0);
+                        c.rrect_line(p.x, p.y, p.w, p.h, 13.0, theme::border(), 1.0);
+                    }
+                    let mut ix = x + run.pad;
+                    let mut draw_run = |c: &mut draw::Canvas| {
+                        for (item, w) in &run.items {
+                            draw_item(c, item, ix, *w, cy, &ctx, &mut hits);
+                            slots.push((z, place(item), ctx.slot(ix, *w, cy)));
+                            ix += w + GAP;
+                        }
+                    };
+                    if bar_style {
+                        draw_run(c);
+                    } else {
+                        // Nothing of an item (its hover look, a pressed shrink) goes past its pill's edge.
+                        let p = pill(x, run.width).inset(1.0);
+                        c.with_clip(p.x, p.y, p.w, p.h, 12.0, 1.0, draw_run);
+                    }
+                }
+                x += run.width + RUN_GAP;
+            }
+        }
+        // An item being dragged would land here: a short accent bar between its neighbours.
+        if let super::itemdrag::Target::Zone(z, at) = target {
+            if z < 3 {
+                let x = marker_x(&slots, z, at, width, vert);
+                let m = if vert { R::new(cy - 11.0, x - 1.5, 22.0, 3.0) } else { R::new(x - 1.5, cy - 11.0, 3.0, 22.0) };
+                c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::accent());
+            }
+        }
+    });
+    v.hits = hits;
+    v.slots = slots;
+    let off = ((1.0 - reveal) * (thick + 4.0) * scale) as i32;
+    if !v.hidden_for_fullscreen {
+        let (x, y) = slid(rest, edge, off);
+        v.surf.present(x, y, 1.0);
+    }
+    if moving {
+        anim::frame(hwnd);
+    }
+    if !main {
+        return;
+    }
+    if tb.flyout.pres.open || !tb.flyout.pres.gone() {
+        gdi::invalidate(tb.flyout.hwnd);
+    }
+    // The island sits where the layout put it (or shows its clock nowhere).
+    let (dx, shown) = match island_x {
+        Some(x) => (x - width / 2.0, !cfg.bar_is_bar()),
+        None => (0.0, false),
+    };
+    if (a.island.dx - dx).abs() > 0.5 || a.island.idle_shown != shown {
+        a.island.dx = dx;
+        a.island.idle_shown = shown;
+        gdi::invalidate(a.island.hwnd);
+    }
+}
+
+/// A battery: outline, fill for the charge (accent while charging), and its tip.
+pub fn battery(c: &mut draw::Canvas, x: f32, cy: f32, percent: u8, charging: bool) {
+    let (w, h) = (20.0, 10.0);
+    c.rrect_line(x, cy - h / 2.0, w, h, 3.0, theme::muted(), 1.2);
+    c.rrect(x + w + 1.0, cy - 2.0, 1.6, 4.0, 0.8, theme::muted());
+    let fill = ((w - 4.0) * percent.min(100) as f32 / 100.0).max(1.5);
+    let col = if charging { theme::accent() } else if percent <= 15 { theme::DANGER } else { theme::text() };
+    c.rrect(x + 2.0, cy - h / 2.0 + 2.0, fill, h - 4.0, 1.5, col);
+}
+
+/// A strip's corner, slid `off` pixels past its edge. Pure.
+pub fn slid(r: RECT, edge: Edge, off: i32) -> (i32, i32) {
+    match edge {
+        Edge::Top => (r.left, r.top - off),
+        Edge::Bottom => (r.left, r.top + off),
+        Edge::Left => (r.left - off, r.top),
+        Edge::Right => (r.left + off, r.top),
+    }
+}
+
+/// The hairline along a bar's inner side.
+pub fn edge_line(c: &mut draw::Canvas, edge: Edge, w: f32, h: f32) {
+    match edge {
+        Edge::Top => c.rect(0.0, h - 1.0, w, 1.0, theme::border()),
+        Edge::Bottom => c.rect(0.0, 0.0, w, 1.0, theme::border()),
+        Edge::Left => c.rect(w - 1.0, 0.0, 1.0, h, theme::border()),
+        Edge::Right => c.rect(0.0, 0.0, 1.0, h, theme::border()),
+    }
+}
+
+/// Where an item dropped at place `at` of zone `z` shows its marker, along the bar (DIPs). `v`: a side edge. Pure.
+pub fn marker_x(slots: &[(usize, usize, R)], z: usize, at: usize, width: f32, v: bool) -> f32 {
+    let start = |r: &R| if v { r.y } else { r.x };
+    let end = |r: &R| if v { r.bottom() } else { r.right() };
+    let mut in_zone: Vec<&(usize, usize, R)> = slots.iter().filter(|s| s.0 == z).collect();
+    in_zone.sort_by_key(|s| s.1);
+    match (in_zone.iter().find(|s| s.1 >= at), in_zone.last()) {
+        (Some(s), _) => start(&s.2) - GAP / 2.0 - 1.0,
+        (None, Some(last)) => end(&last.2) + GAP / 2.0 + 1.0,
+        (None, None) => match z {
+            0 => 8.0,
+            1 => width / 2.0,
+            _ => width - 8.0,
+        },
+    }
+}
+
+/// The place in a zone an item dropped at `x` along the bar (DIPs) takes: before the first drawn item whose middle is past
+/// it. Pure.
+pub fn place_at(slots: &[(usize, usize, R)], z: usize, x: f32, v: bool) -> usize {
+    slots.iter().filter(|s| s.0 == z && if v { s.2.cy() } else { s.2.cx() } >= x).map(|s| s.1).min().unwrap_or(usize::MAX)
+}
+
+/// Whether `pt` is on a strip, or within `m` pixels of it.
+pub fn over(r: &RECT, pt: (i32, i32), m: i32) -> bool {
+    pt.0 >= r.left - m && pt.0 < r.right + m && pt.1 >= r.top - m && pt.1 < r.bottom + m
+}
+
+/// An item dragged to the screen point `pt`: the zone and place on a bar under it (the bar's thirds are its parts).
+pub fn drop_slot(pt: (i32, i32)) -> Option<(usize, usize)> {
+    let vert = config::get().bar_edge.vertical();
+    with_app(|a| {
+        a.topbar.views.iter().find_map(|v| {
+            if !over(&v.rest, pt, v.surf.px(10.0)) {
+                return None;
+            }
+            let s = v.surf.scale;
+            let (x, len) = if vert { (pt.1 - v.rest.top, v.rest.bottom - v.rest.top) } else { (pt.0 - v.rest.left, v.rest.right - v.rest.left) };
+            let (x, len) = (x as f32 / s, len as f32 / s);
+            let z = ((x / len * 3.0).max(0.0) as usize).min(2);
+            Some((z, place_at(&v.slots, z, x, vert)))
+        })
+    })
+    .flatten()
+}
+
+/// The wheel on a bar: over the volume or brightness item it turns them (5 a notch).
+fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let mut pt = windows::Win32::Foundation::POINT { x: util::loword(lparam.0 as usize) as i16 as i32, y: util::hiword(lparam.0 as usize) as i16 as i32 };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+    }
+    let up = (util::hiword(wparam.0) as i16) > 0;
+    match hit_at(hwnd, pt.x, pt.y).map(|(h, _)| h) {
+        Some(Hit::Ctl("volume")) | Some(Hit::Sound) => super::quick::nudge("volume", up),
+        Some(Hit::Ctl("brightness")) => super::quick::nudge("brightness", up),
+        _ => {}
+    }
+}
+
+/// A click on an item, wherever it is drawn (the bar, or the dock's ends). `r`: the item in screen pixels.
+pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_dock: bool) {
+    // Wi-Fi, sound and battery are one button: what opens is centred on all of it, as when a shortcut opens it.
+    let whole = matches!(hit, Hit::Net | Hit::Sound | Hit::Battery).then(|| {
+        let s = gdi::monitor_at((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        if on_dock { super::taskbar::item_rect("status", &s) } else { item_rect("status", &s) }
+    });
+    let at = whole.flatten().filter(|w| w.0 == from).map(|w| w.1).unwrap_or(r);
+    super::screens::anchor_at(from, at, on_dock);
+    // Where a tray icon's program puts its menu: the item's inner side.
+    let edge = if on_dock { config::get().dock_edge } else { config::get().bar_edge };
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let (px, py) = match edge {
+        Edge::Top => (cx, r.bottom),
+        Edge::Bottom => (cx, r.top),
+        Edge::Left => (r.right, cy),
+        Edge::Right => (r.left, cy),
+    };
+    match hit {
+        Hit::Desk(i) => {
+            let cur = with_app(|a| a.topbar.desks.1).unwrap_or(0);
+            sys::desktops::switch(i as i32 - cur as i32);
+            with_app(|a| {
+                a.topbar.desks.1 = i;
+                a.topbar.desk_x.to(i as f32, 260, Curve::InOut);
+                gdi::invalidate(a.topbar.hwnd);
+            });
+        }
+        Hit::Tray(i) => {
+            let what = if double { tray::Click::Double } else if right { tray::Click::Right } else { tray::Click::Left };
+            let _ = (px, py);
+            tray_click(i, what, false);
+        }
+        Hit::More if !right => {
+            if with_app(|a| a.topbar.flyout.pres.open).unwrap_or(false) {
+                close_flyout();
+            } else {
+                open_flyout(super::screens::panel_anchor(&["tray"]), true);
+            }
+        }
+        _ if right => super::item_menu::for_item(item_of(hit).unwrap_or("tray"), super::screens::panel_anchor(&[])),
+        Hit::Awake if !right => super::quick::run("awake"),
+        Hit::Net | Hit::Sound | Hit::Battery if !right => super::quick::toggle_animated(),
+        // These have more to choose from: their own page of the control centre.
+        Hit::Ctl(id @ ("mixer" | "project" | "keyboard")) if !right => super::quick::toggle_detail(id),
+        Hit::Bell if !right => super::notif::toggle_panel(),
+        Hit::Clock if !right => super::calendar::toggle(),
+        Hit::Search if !right => super::launcher::toggle(),
+        Hit::Ctl("volume" | "brightness") if !right => super::quick::toggle_animated(),
+        Hit::Ctl(id) if !right => super::quick::run(id),
+        Hit::Media if !right => {
+            super::spawn("hull-media-toggle", || {
+                sys::media::send(sys::media::Cmd::Toggle);
+            });
+        }
+        _ => {}
+    }
+}
+
+fn hit_at(hwnd: HWND, x: i32, y: i32) -> Option<(Hit, R)> {
+    with_app(|a| {
+        let v = a.topbar.view(hwnd)?;
+        let (dx, dy) = v.surf.dip(x, y);
+        v.hits.iter().find(|(r, _)| r.contains(dx, dy)).map(|(r, h)| (*h, *r))
+    })
+    .flatten()
+}
+
+/// A rectangle of a bar in screen pixels, where it is while the bar shows.
+fn to_screen(v: &BarView, r: R) -> RECT {
+    let s = v.surf.scale;
+    gdi::rect(v.rest.left + (r.x * s) as i32, v.rest.top + (r.y * s) as i32, v.rest.left + (r.right() * s) as i32, v.rest.top + (r.bottom() * s) as i32)
+}
+
+/// Screenshot mode: the main bar's item under a pretend pointer ("more", "bell", "clock"; "" for none).
+pub fn shot_hover(item: &str) {
+    let h = match item {
+        "more" => Some(Hit::More),
+        "bell" => Some(Hit::Bell),
+        "clock" => Some(Hit::Clock),
+        _ => None,
+    };
+    with_app(|a| {
+        a.topbar.views[0].hover = h;
+        gdi::invalidate(a.topbar.hwnd);
+    });
+}
+
+fn screen_rect(hwnd: HWND, r: R) -> RECT {
+    with_app(|a| a.topbar.view(hwnd).map(|v| to_screen(v, r))).flatten().unwrap_or_default()
+}
+
+fn on_click(hwnd: HWND, x: i32, y: i32, right: bool, double: bool) {
+    let Some((hit, r)) = hit_at(hwnd, x, y) else { return };
+    // A panel it opens goes to this bar's screen, at the item.
+    item_click(hwnd, hit, screen_rect(hwnd, r), right, double, false);
+}
+
+// ------------------------------------------------------------------------------------------------------------ the flyout
+
+const FCELL: f32 = 36.0;
+const FCOLS: usize = 5;
+const FM: f32 = 24.0;
+const FPAD: f32 = 8.0;
+
+
+/// The flyout's size in DIPs for `n` icons (an empty one is a drop target as wide as a full row).
+fn flyout_size(n: usize) -> (f32, f32) {
+    let cols = if n == 0 { FCOLS } else { n.min(FCOLS) };
+    let rows = n.max(1).div_ceil(FCOLS);
+    (FPAD * 2.0 + cols as f32 * FCELL, FPAD * 2.0 + rows as f32 * FCELL)
+}
+
+/// Opens the flyout at `anchor`; `activate`: give it the keyboard (not while it is only a drop target).
+fn open_flyout(anchor: Anchor, activate: bool) {
+    let Some(fh) = with_app(|a| a.topbar.flyout.hwnd) else { return };
+    super::close_popups_except(fh);
+    with_app(|a| {
+        let f = &mut a.topbar.flyout;
+        f.anchor = anchor;
+        f.pres.show(true);
+        f.hover = None;
+        gdi::invalidate(f.hwnd);
+        gdi::invalidate(a.topbar.hwnd);
+        gdi::invalidate(a.taskbar.hwnd);
+    });
+    draw::show(fh, true, activate);
+    if activate {
+        sys::tasks::activate(fh);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------ tray drags
+
+const TIMER_HELD: usize = 1;
+
+/// A click on a tray icon, for its program. The menu it opens goes where the pointer is, as on Windows' taskbar, and the
+/// dock or bar (and the tray's panel) stay out until that closes.
+fn tray_click(i: usize, what: tray::Click, flyout: bool) {
+    let Some(owner) = tray::MODEL.with(|m| m.borrow().icons.get(i).map(|t| t.owner_hwnd())) else { return };
+    super::trayhold::begin(util::window_pid(owner), flyout);
+    let (x, y) = cursor();
+    tray::click(i, what, x, y);
+}
+
+/// Where a tray icon is on the screen, for programs that ask (they open their panels there): on the bar or the dock, in the
+/// tray's panel, or the arrow it is behind.
+pub fn tray_rect(i: usize) -> Option<RECT> {
+    let here = with_app(|a| {
+        let f = &a.topbar.flyout;
+        if f.pres.open {
+            if let Some((r, _)) = f.hits.iter().find(|h| h.1 == i) {
+                let (s, px) = (f.surf.scale, |v: f32| ((v - FM) * f.surf.scale) as i32);
+                let _ = s;
+                return Some(gdi::rect(f.panel.left + px(r.x), f.panel.top + px(r.y), f.panel.left + px(r.right()), f.panel.top + px(r.bottom())));
+            }
+        }
+        a.topbar.views.iter().find_map(|v| v.hits.iter().find(|h| h.1 == Hit::Tray(i)).map(|h| to_screen(v, h.0)))
+    })
+    .flatten();
+    let s = gdi::screen();
+    here.or_else(|| super::taskbar::tray_rect(i)).or_else(|| item_rect("tray", &s).or_else(|| super::taskbar::item_rect("tray", &s)).map(|x| x.1))
+}
+
+/// The tray's icons for the command line: the program, and where it shows ("bar", "arrow", or "windows" for one of
+/// Windows' own, which Hull shows in its own way).
+pub fn tray_state() -> Vec<(String, &'static str)> {
+    let cfg = config::get();
+    with_app(|a| {
+        let (bar, _) = split_tray(&mut a.topbar, &cfg);
+        let n = tray::MODEL.with(|m| m.borrow().icons.len());
+        (0..n)
+            .map(|i| {
+                let (own, owner) = tray::MODEL.with(|m| m.borrow().icons.get(i).map(|t| (t.is_windows_own(), t.owner_hwnd()))).unwrap_or_default();
+                let exe = util::process_path(util::window_pid(owner)).map(|p| util::file_name(&p).to_string()).unwrap_or_default();
+                (exe, if own { "windows" } else if bar.contains(&i) { "bar" } else { "arrow" })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The program a tray icon belongs to (file name, lower case).
+fn exe_of_icon(tb: &Topbar, idx: usize) -> Option<String> {
+    let owner = tray::MODEL.with(|m| m.borrow().icons.get(idx).map(|t| t.owner))?;
+    tb.exes.get(&owner).filter(|e| !e.is_empty()).cloned()
+}
+
+fn cursor() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// Where a dragged icon is: over the flyout's panel, and over a bar.
+fn drop_targets(a: &App, (x, y): (i32, i32)) -> (bool, bool) {
+    let f = &a.topbar.flyout;
+    let r = f.panel;
+    let over_flyout = f.pres.open && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    // Onto the bar or the dock, whichever holds the tray.
+    let over_bar = match config::get().zone_of("tray") {
+        Some(0..=2) => a.topbar.views.iter().any(|v| over(&v.rest, (x, y), 6)),
+        Some(_) => super::taskbar::over_dock(a, (x, y)),
+        None => false,
+    };
+    (over_flyout, over_bar)
+}
+
+/// The pointer moved with a tray icon pressed: past a few pixels it is a drag (the ghost follows; dragged from the bar,
+/// the flyout opens to take it). Returns true while there is a press to follow.
+pub fn drag_move() -> bool {
+    let pt = cursor();
+    let Some(d) = with_app(|a| a.topbar.drag).flatten() else { return false };
+    if !d.active {
+        let moved = (pt.0 - d.start.0).abs().max((pt.1 - d.start.1).abs());
+        let need = with_app(|a| a.topbar.views[0].surf.px(6.0)).unwrap_or(6);
+        if moved < need {
+            return true;
+        }
+        let Some(hi) = tray_icon(d.idx) else { return true };
+        with_app(|a| {
+            a.topbar.drag = Some(TrayDrag { active: true, ..d });
+            for v in &mut a.topbar.views {
+                v.pressed = None;
+            }
+        });
+        super::ghost::show(super::ghost::Look::Icon(hi), pt.0, pt.1);
+        super::autohide::wake();
+        if d.from_bar && !with_app(|a| a.topbar.flyout.pres.open).unwrap_or(false) {
+            // At the tray's own place.
+            open_flyout(super::screens::panel_anchor(&["tray"]), false);
+        }
+    }
+    let ok = with_app(|a| {
+        let (over_flyout, over_bar) = drop_targets(a, pt);
+        let (fh, bh) = (d.from_bar && over_flyout, !d.from_bar && over_bar);
+        if a.topbar.flyout.drop_hot != fh {
+            a.topbar.flyout.drop_hot = fh;
+            gdi::invalidate(a.topbar.flyout.hwnd);
+        }
+        if a.topbar.tray_drop != bh {
+            a.topbar.tray_drop = bh;
+            gdi::invalidate(a.topbar.hwnd);
+            gdi::invalidate(a.taskbar.hwnd);
+        }
+        fh || bh
+    })
+    .unwrap_or(false);
+    super::ghost::move_to(pt.0, pt.1, ok);
+    true
+}
+
+/// The button came up: a drag drops (true), a press that never moved is left to be a click (false).
+pub fn drag_end() -> bool {
+    let pt = cursor();
+    let Some(d) = with_app(|a| a.topbar.drag.take()).flatten() else { return false };
+    if !d.active {
+        return false;
+    }
+    super::ghost::hide();
+    let (to_flyout, to_bar, exe) = with_app(|a| {
+        let (f, b) = drop_targets(a, pt);
+        a.topbar.flyout.drop_hot = false;
+        a.topbar.tray_drop = false;
+        gdi::invalidate(a.topbar.hwnd);
+        gdi::invalidate(a.topbar.flyout.hwnd);
+        (d.from_bar && f, !d.from_bar && b, exe_of_icon(&a.topbar, d.idx))
+    })
+    .unwrap_or((false, false, None));
+    if let Some(exe) = exe.filter(|_| to_flyout || to_bar) {
+        let hide = to_flyout;
+        config::update(|c| {
+            c.tray_show.retain(|e| *e != exe);
+            c.tray_hide.retain(|e| *e != exe);
+            if hide { c.tray_hide.push(exe.clone()) } else { c.tray_show.push(exe.clone()) }
+        });
+        crate::log!("tray: an icon was dragged {}", if hide { "into the flyout" } else { "onto the bar" });
+        with_app(|a| {
+            a.topbar.layout_changed();
+            gdi::invalidate(a.taskbar.hwnd);
+        });
+        super::settings::refresh();
+    }
+    if to_flyout {
+        // Stays open, as the tray it now is in.
+        if let Some(fh) = with_app(|a| a.topbar.flyout.hwnd) {
+            draw::show(fh, true, true);
+            sys::tasks::activate(fh);
+        }
+    } else if d.from_bar || to_bar {
+        close_flyout();
+    }
+    true
+}
+
+/// A press on a bar (or the dock): a tray icon can be dragged into the flyout.
+pub fn tray_press(h: Option<Hit>) {
+    with_app(|a| {
+        a.topbar.drag = match h {
+            Some(Hit::Tray(i)) => Some(TrayDrag { idx: i, from_bar: true, start: cursor(), active: false }),
+            _ => None,
+        };
+    });
+}
+
+/// A tray icon pressed on a bar or the dock is being followed.
+pub fn tray_pressed() -> bool {
+    with_app(|a| a.topbar.drag.is_some_and(|d| d.from_bar)).unwrap_or(false)
+}
+
+pub fn close_flyout() {
+    with_app(|a| {
+        if a.topbar.flyout.pres.open {
+            a.topbar.flyout.pres.hide(true);
+            gdi::invalidate(a.topbar.flyout.hwnd);
+            gdi::invalidate(a.topbar.hwnd);
+            gdi::invalidate(a.taskbar.hwnd);
+        }
+    });
+}
+
+fn render_flyout(a: &mut App) {
+    let f = &mut a.topbar.flyout;
+    if f.pres.gone() {
+        unsafe {
+            let _ = ShowWindow(f.hwnd, SW_HIDE);
+        }
+        return;
+    }
+    let icons = f.icons.clone();
+    let (w, h) = flyout_size(icons.len());
+    let k = f.pres.t.value();
+    let hover = f.hover;
+    let hot = f.drop_hot;
+    let mut hits = Vec::new();
+    let (ox, oy) = f.anchor.origin(w, h, FM);
+    let (tx, ty) = f.anchor.toward(4.0 * (1.0 - k));
+    f.surf.draw(w + FM * 2.0, h + FM * 2.0, |c| {
+        c.with_transform(0.96 + 0.04 * k, ox, oy, tx, ty, |c| {
+            c.panel(FM, FM, w, h, 12.0);
+            if hot {
+                c.rrect(FM, FM, w, h, 12.0, theme::accent().alpha(0.10));
+                c.rrect_line(FM + 0.5, FM + 0.5, w - 1.0, h - 1.0, 12.0, theme::accent(), 1.2);
+            }
+            if icons.is_empty() {
+                c.text("Drop here to hide", FM, FM, w, h, &Text::new(12.0, if hot { theme::accent() } else { theme::faint() }).w(500).center());
+            }
+            for (j, &idx) in icons.iter().enumerate() {
+                let r = R::new(FM + FPAD + (j % FCOLS) as f32 * FCELL, FM + FPAD + (j / FCOLS) as f32 * FCELL, FCELL, FCELL);
+                if hover == Some(idx) {
+                    c.rrect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, 8.0, theme::fill_hover().alpha(1.4));
+                }
+                match tray_icon(idx) {
+                    Some(hi) => c.hicon(hi, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
+                }
+                hits.push((r, idx));
+            }
+        });
+    });
+    f.hits = hits;
+    let (x, y) = f.anchor.place(f.surf.px(w), f.surf.px(h), f.surf.px(super::screens::GAP));
+    f.panel = gdi::rect(x, y, x + f.surf.px(w), y + f.surf.px(h));
+    f.surf.present(x - f.surf.px(FM), y - f.surf.px(FM), k);
+    if f.pres.moving() {
+        anim::frame(f.hwnd);
+    }
+}
+
+fn flyout_hit(x: i32, y: i32) -> Option<(usize, R)> {
+    with_app(|a| {
+        let f = &a.topbar.flyout;
+        let (dx, dy) = f.surf.dip(x, y);
+        f.hits.iter().find(|(r, _)| r.contains(dx, dy)).map(|(r, i)| (*i, *r))
+    })
+    .flatten()
+}
+
+unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        super::WM_HULL_REDRAW => {
+            gdi::redraw_taken(hwnd);
+            with_app(render_flyout);
+            LRESULT(0)
+        }
+        WM_NCHITTEST => draw::panel_hit(hwnd, lparam, FM),
+        WM_LBUTTONDOWN => {
+            let (x, y) = util::lparam_point(lparam);
+            if let Some((i, _)) = flyout_hit(x, y) {
+                with_app(|a| a.topbar.drag = Some(TrayDrag { idx: i, from_bar: false, start: cursor(), active: false }));
+                unsafe {
+                    SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE if with_app(|a| a.topbar.drag.is_some_and(|d| !d.from_bar)).unwrap_or(false) => {
+            drag_move();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = util::lparam_point(lparam);
+            let h = flyout_hit(x, y).map(|(i, _)| i);
+            let changed = with_app(|a| {
+                let c = a.topbar.flyout.hover != h;
+                a.topbar.flyout.hover = h;
+                c
+            });
+            if changed == Some(true) {
+                gdi::invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
+            let (x, y) = util::lparam_point(lparam);
+            if msg == WM_LBUTTONUP {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if drag_end() {
+                    return LRESULT(0);
+                }
+            }
+            // The second press of a double click has told the program already; its release is not one more click.
+            let dbl = with_app(|a| std::mem::replace(&mut a.topbar.flyout.dbl, msg == WM_LBUTTONDBLCLK)).unwrap_or(false);
+            if dbl && msg == WM_LBUTTONUP {
+                return LRESULT(0);
+            }
+            if let Some((i, _)) = flyout_hit(x, y) {
+                let what = match msg {
+                    WM_RBUTTONUP => tray::Click::Right,
+                    WM_LBUTTONDBLCLK => tray::Click::Double,
+                    _ => tray::Click::Left,
+                };
+                tray_click(i, what, true);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+                // An icon's menu has the keyboard now: the tray stays until that closes.
+                if super::trayhold::showing_from_flyout() {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_HELD, 90, None);
+                    }
+                } else {
+                    close_flyout();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_HELD => {
+            if !super::trayhold::showing_from_flyout() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_HELD);
+                }
+                if unsafe { GetForegroundWindow() } != hwnd {
+                    close_flyout();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 == 0x1B => {
+            close_flyout();
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            super::request_quit();
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------ the bar
+
+/// The pointer on any screen's bar.
+fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
+    let (x, y) = util::lparam_point(lparam);
+    match msg {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            let h = hit_at(hwnd, x, y).map(|(h, _)| h);
+            with_app(|a| {
+                if let Some(v) = a.topbar.view(hwnd) {
+                    v.pressed = h;
+                }
+            });
+            tray_press(h.filter(|_| msg == WM_LBUTTONDOWN));
+            // Any other item can be dragged along the bar, to the dock, into the control centre, or off the bar.
+            if let Some(item) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(item_of) {
+                super::itemdrag::press(super::itemdrag::Source::Item(item.to_string()));
+            }
+            unsafe {
+                SetCapture(hwnd);
+            }
+            gdi::invalidate(hwnd);
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if msg == WM_LBUTTONUP && (drag_end() || super::itemdrag::release()) {
+                with_app(|a| {
+                    if let Some(v) = a.topbar.view(hwnd) {
+                        v.pressed = None;
+                    }
+                });
+                gdi::invalidate(hwnd);
+                return LRESULT(0);
+            }
+            let pressed = with_app(|a| a.topbar.view(hwnd).and_then(|v| v.pressed.take())).flatten();
+            gdi::invalidate(hwnd);
+            if pressed.is_some() && pressed == hit_at(hwnd, x, y).map(|(h, _)| h) {
+                on_click(hwnd, x, y, msg == WM_RBUTTONUP, false);
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some((Hit::Tray(_), _)) = hit_at(hwnd, x, y) {
+                on_click(hwnd, x, y, false, true);
+            } else {
+                // Anything else: the second press of two quick clicks is a press like any other.
+                return mouse(hwnd, WM_LBUTTONDOWN, lparam);
+            }
+        }
+        WM_MOUSEMOVE if tray_pressed() => {
+            drag_move();
+        }
+        WM_MOUSEMOVE if super::itemdrag::on_move() => {
+            with_app(|a| {
+                if let Some(v) = a.topbar.view(hwnd) {
+                    v.pressed = None;
+                }
+            });
+        }
+        WM_MOUSEMOVE => {
+            let hit = hit_at(hwnd, x, y).map(|(h, _)| h);
+            let changed = with_app(|a| {
+                let v = a.topbar.view(hwnd)?;
+                let c = v.hover != hit;
+                v.hover = hit;
+                Some(c)
+            })
+            .flatten();
+            if changed == Some(true) {
+                gdi::invalidate(hwnd);
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+            }
+        }
+        _ => {
+            // WM_MOUSELEAVE
+            with_app(|a| {
+                if let Some(v) = a.topbar.view(hwnd) {
+                    v.hover = None;
+                    v.pressed = None;
+                }
+            });
+            gdi::invalidate(hwnd);
+        }
+    }
+    LRESULT(0)
+}
+
+/// Another screen's bar: drawn with the main one; it answers the pointer.
+unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        super::WM_HULL_REDRAW => {
+            gdi::redraw_taken(hwnd);
+            with_app(render);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | 0x02A3 => mouse(hwnd, msg, lparam),
+        WM_MOUSEWHEEL => {
+            on_wheel(hwnd, wparam, lparam);
+            LRESULT(0)
+        }
+        super::WM_HULL_APPBAR => {
+            if wparam.0 == 1 {
+                let shell = with_app(|a| a.mode == sys::mode::Mode::Shell).unwrap_or(false);
+                place(hwnd, shell, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => LRESULT(0),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        super::WM_HULL_REDRAW => {
+            gdi::redraw_taken(hwnd);
+            with_app(render);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | 0x02A3 => mouse(hwnd, msg, lparam),
+        WM_MOUSEWHEEL => {
+            on_wheel(hwnd, wparam, lparam);
+            LRESULT(0)
+        }
+        super::WM_HULL_APPBAR => {
+            if wparam.0 == 1 {
+                place(hwnd, false, false);
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            let shell = with_app(|a| a.mode == sys::mode::Mode::Shell).unwrap_or(false);
+            place(hwnd, shell, false);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {
+            super::request_quit();
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

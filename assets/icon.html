@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hull icon · Keel</title>
+<!-- Hull's app icon, "Keel": a hull in cross-section (a deck over a perfect half-circle) on a graphite squircle.
+     Rendered to hull-icon.png, hull.ico and hull-256.png by render-icon.ps1. Hull also draws the same mark itself
+     (draw.rs, Canvas::keel), in the colour chosen in Settings; keep the proportions here and there the same. -->
+<style>
+  html, body { margin: 0; width: 1024px; height: 1024px; background: transparent; overflow: hidden; }
+  :root { --c: #7c8cff; --s: 824px; }
+  .stage { position: absolute; inset: 0; display: grid; place-items: center; }
+  .tile {
+    position: relative; width: var(--s); height: var(--s); border-radius: calc(var(--s) * .225); overflow: hidden;
+    background:
+      radial-gradient(110% 80% at 30% 0%, color-mix(in srgb, var(--c) 22%, transparent) 0%, transparent 60%),
+      linear-gradient(165deg, color-mix(in srgb, var(--c) 10%, #17171d) 0%, #0f0f14 55%, #08080b 100%);
+    box-shadow:
+      0 46px 70px -18px rgba(0,0,0,.55), 0 18px 30px -10px rgba(0,0,0,.45),
+      inset 0 3px 0 rgba(255,255,255,.16), inset 0 -10px 30px rgba(0,0,0,.6), inset 0 0 0 2px rgba(255,255,255,.05);
+  }
+  .tile * { position: absolute; }
+  /* Light from the water line below. */
+  .water { left: 0; right: 0; bottom: 0; height: 30%; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--c) 22%, transparent)); }
+  /* The hull: exactly half a circle, 64% of the tile across. */
+  .hull {
+    left: 18%; top: 36%; width: 64%; height: 32%;
+    border-radius: 0 0 calc(var(--s) * .32) calc(var(--s) * .32);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--c) 55%, #fff) 0%, var(--c) 45%, color-mix(in srgb, var(--c) 60%, #000) 100%);
+    box-shadow:
+      inset 0 calc(var(--s) * .014) 0 rgba(255,255,255,.5),
+      inset 0 calc(var(--s) * -.04) calc(var(--s) * .06) rgba(0,0,0,.35),
+      0 calc(var(--s) * .05) calc(var(--s) * .09) color-mix(in srgb, var(--c) 45%, transparent);
+  }
+  /* The deck. */
+  .deck {
+    left: 12%; top: 29%; width: 76%; height: 7%; border-radius: 999px;
+    background: linear-gradient(180deg, #f6f6f9, #c8c9d4);
+    box-shadow: 0 calc(var(--s) * .015) calc(var(--s) * .03) rgba(0,0,0,.45), inset 0 calc(var(--s) * .008) 0 #fff;
+  }
+  .sheen { inset: 0; background: linear-gradient(155deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,0) 45%); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="tile"><div class="water"></div><div class="hull"></div><div class="deck"></div><div class="sheen"></div></div>
+</div>
+</body>
+</html>

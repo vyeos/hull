@@ -1,0 +1,96 @@
+# The launch video, one action a line (see src/ui/film.rs). 60 frames are a second, 30 a beat of the music.
+include apps.film
+front 0
+media Night Drive | The Sample Band
+set dock.auto_hide off
+wait 60
+
+# 0: the desktop arrives
+wait 120
+
+# 120: one box
+open
+wait 10
+type 8 re
+wait 62
+open =19.99*12
+wait 72
+close
+wait 6
+
+# 270 + : the control centre
+wait 30
+control
+wait 45
+dnd on
+wait 12
+awake on
+wait 18
+ramp 0.40 0.82 30
+wait 45
+detail wifi
+wait 48
+control
+wait 12
+
+# 480: notifications and the volume
+note Calendar | Design review in 10 minutes | Today at 10:20 · Studio
+wait 66
+level volume 0.35
+wait 8
+level volume 0.5
+wait 8
+level volume 0.65
+wait 8
+level volume 0.8
+wait 20
+unlevel
+unnote
+wait 10
+
+# 600: nine looks
+page 0
+dnd off
+awake off
+control
+wait 30
+theme harbour
+wait 30
+theme ember
+wait 30
+theme nocturne
+wait 30
+theme phosphor
+wait 30
+theme monolith
+wait 30
+theme broadsheet
+wait 30
+theme orchard
+wait 30
+theme sorbet
+wait 30
+control
+theme studio
+
+# 870: anywhere
+set dock.edge left
+wait 30
+set dock.edge right
+wait 30
+set dock.edge top
+wait 30
+set dock.edge bottom
+set topbar.edge top
+set dock.magnify 70
+wait 12
+sweep 1080 1800 66
+wait 78
+pointer off
+wait 30
+
+# 1080: task view
+run overview
+wait 90
+run overview
+wait 300

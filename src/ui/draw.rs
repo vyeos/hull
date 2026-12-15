@@ -1,0 +1,1635 @@
+//! Studio drawing: Direct2D and DirectWrite into per-pixel-alpha windows.
+//!
+//! Every Hull pop-up is a layered window (`WS_EX_LAYERED`) whose picture Hull paints itself and hands to Windows with
+//! `UpdateLayeredWindow`. That buys what GDI cannot do: anti-aliased rounded corners, soft shadows, see-through edges
+//! (clicks pass through fully transparent pixels), and whole-window fades for the open and close motion.
+//!
+//! Units: drawing is in device-independent pixels (the render target's DPI is the window's); hit tests divide mouse pixels
+//! by `Surface::scale`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Interface};
+use windows_numerics::{Matrix3x2, Vector2};
+
+// ---------------------------------------------------------------------------------------------------------------- colour
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color(pub f32, pub f32, pub f32, pub f32);
+
+pub const fn hex(rgb: u32, a: f32) -> Color {
+    Color(((rgb >> 16) & 255) as f32 / 255.0, ((rgb >> 8) & 255) as f32 / 255.0, (rgb & 255) as f32 / 255.0, a)
+}
+
+impl Color {
+    pub fn alpha(self, a: f32) -> Color {
+        Color(self.0, self.1, self.2, self.3 * a)
+    }
+    pub fn lerp(self, o: Color, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        Color(self.0 + (o.0 - self.0) * t, self.1 + (o.1 - self.1) * t, self.2 + (o.2 - self.2) * t, self.3 + (o.3 - self.3) * t)
+    }
+    fn d2d(self) -> D2D1_COLOR_F {
+        D2D1_COLOR_F { r: self.0, g: self.1, b: self.2, a: self.3 }
+    }
+}
+
+/// The Studio palette, worked out at run time from three colours in the settings: background, foreground and accent.
+/// Every grey, border and fill is a mix of the two, so a light background gives a light theme that still reads.
+pub mod theme {
+    use super::{Color, hex};
+    use crate::ui::material::{ALL, Material, in_use};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static BG: AtomicU32 = AtomicU32::new(0x141417);
+    static FG: AtomicU32 = AtomicU32::new(0xfafafa);
+    static MATERIAL: AtomicU32 = AtomicU32::new(0);
+
+    pub fn set(bg: u32, fg: u32, material: Material) {
+        MATERIAL.store(ALL.iter().position(|m| *m == material).unwrap_or(0) as u32, Ordering::Relaxed);
+        BG.store(bg, Ordering::Relaxed);
+        FG.store(fg, Ordering::Relaxed);
+    }
+    fn bg() -> Color {
+        hex(BG.load(Ordering::Relaxed), 1.0)
+    }
+    fn fg() -> Color {
+        hex(FG.load(Ordering::Relaxed), 1.0)
+    }
+    fn luminance(c: Color) -> f32 {
+        0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
+    }
+    /// Whether the background is light (shadows and the island adapt).
+    pub fn light() -> bool {
+        luminance(bg()) > 0.5
+    }
+    /// Bars: a step darker than the panels.
+    pub fn stage() -> Color {
+        bg().lerp(hex(0, 1.0), if light() { 0.06 } else { 0.45 })
+    }
+    /// What the dock, the bar, the island and every panel are drawn on now (see `material`).
+    pub fn material() -> Material {
+        in_use(ALL[MATERIAL.load(Ordering::Relaxed) as usize % ALL.len()])
+    }
+    pub fn see_through() -> bool {
+        material() != Material::Solid
+    }
+    /// The background as the settings have it.
+    pub fn background() -> u32 {
+        BG.load(Ordering::Relaxed)
+    }
+    pub fn solid() -> Color {
+        bg()
+    }
+    pub fn border() -> Color {
+        fg().alpha(if light() { 0.12 } else { 0.08 })
+    }
+    pub fn hilite() -> Color {
+        hex(0xffffff, if light() { 0.4 } else { 0.05 })
+    }
+    pub fn text() -> Color {
+        fg()
+    }
+    pub fn text_2() -> Color {
+        fg().lerp(bg(), 0.1)
+    }
+    pub fn muted() -> Color {
+        fg().lerp(bg(), 0.38)
+    }
+    pub fn faint() -> Color {
+        fg().lerp(bg(), 0.55)
+    }
+    pub fn dim() -> Color {
+        fg().lerp(bg(), 0.68)
+    }
+    pub fn fill() -> Color {
+        fg().alpha(0.06)
+    }
+    pub fn fill_hover() -> Color {
+        fg().alpha(0.09)
+    }
+    pub fn fill_sel() -> Color {
+        fg().alpha(0.10)
+    }
+    /// Slider fills: the foreground, nearly solid.
+    pub fn white_fill() -> Color {
+        fg().alpha(0.92)
+    }
+    /// The accent, from the settings (default #7c8cff).
+    pub fn accent() -> Color {
+        hex(crate::ui::config::accent(), 1.0)
+    }
+    /// Hull's logo colour: the settings' icon colour, else the accent.
+    pub fn icon() -> Color {
+        match crate::ui::config::icon_color() {
+            Some(c) => hex(c, 1.0),
+            None => accent(),
+        }
+    }
+    /// Text and icons on the accent: dark on a light accent, white on a dark one.
+    pub fn on_accent() -> Color {
+        if luminance(accent()) > 0.55 { hex(0x09090b, 1.0) } else { hex(0xffffff, 1.0) }
+    }
+    pub const DANGER: Color = hex(0xf87171, 1.0);
+    pub const BLACK: Color = hex(0x000000, 1.0);
+    pub const CLEAR: Color = hex(0x000000, 0.0);
+}
+
+/// Applies the look from the settings: colours, fonts and text size (fonts are picked again on the next draw).
+pub fn set_look(c: &crate::ui::config::Config) {
+    theme::set(c.background, c.foreground, c.material);
+    CORNERS.store((crate::ui::looks::corner_scale(&c.corners) * 100.0) as u32, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut f) = FONTS.lock() {
+        *f = (c.font.clone(), c.mono_font.clone());
+    }
+    TEXT_SCALE.store(c.text_size.clamp(80, 130), std::sync::atomic::Ordering::Relaxed);
+    FONT_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+static FONTS: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+/// How round corners are, in percent of how they are drawn (see `looks`).
+static CORNERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// A corner's radius with the settings' roundness. A circle (a square as round as it can be) stays one. Pure but for that.
+fn corner(w: f32, h: f32, r: f32) -> f32 {
+    let half = w.min(h) / 2.0;
+    if r <= 0.0 || ((w - h).abs() < 0.6 && r >= half - 0.6) {
+        return r;
+    }
+    (r * CORNERS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0).min(half.max(0.0))
+}
+
+/// Sharp corners are asked for.
+fn is_sharp() -> bool {
+    CORNERS.load(std::sync::atomic::Ordering::Relaxed) < 50
+}
+
+/// The corner of a square knob, as the track it is in has (no more than 2.5). Pure but for the setting.
+fn knob_radius(r: f32) -> f32 {
+    (r * CORNERS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0).min(2.5)
+}
+
+static FONT_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Font families installed on this PC (for Settings), sorted.
+pub fn installed_fonts() -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut coll = None;
+        if res().dw.GetSystemFontCollection(&mut coll, false).is_err() {
+            return out;
+        }
+        let Some(coll) = coll else { return out };
+        for i in 0..coll.GetFontFamilyCount() {
+            let Ok(fam) = coll.GetFontFamily(i) else { continue };
+            let Ok(names) = fam.GetFamilyNames() else { continue };
+            let Ok(len) = names.GetStringLength(0) else { continue };
+            let mut buf = vec![0u16; len as usize + 1];
+            if names.GetString(0, &mut buf).is_ok() {
+                out.push(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+        }
+    }
+    out.sort_by_key(|s| s.to_lowercase());
+    out.dedup();
+    out
+}
+
+// ------------------------------------------------------------------------------------------------------------- resources
+
+struct Res {
+    d2d: ID2D1Factory,
+    dw: IDWriteFactory,
+    wic: IWICImagingFactory,
+    ui: RefCell<HSTRING>,
+    mono: RefCell<HSTRING>,
+    font_gen: std::cell::Cell<u32>,
+    formats: RefCell<HashMap<(u8, u32, u16, u8, bool), IDWriteTextFormat>>,
+    tabular: IDWriteTypography,
+    icons: RefCell<HashMap<usize, Vec<(ID2D1PathGeometry, bool)>>>,
+    round: ID2D1StrokeStyle,
+}
+
+thread_local! {
+    static RES: RefCell<Option<&'static Res>> = const { RefCell::new(None) };
+}
+
+fn res() -> &'static Res {
+    RES.with(|r| {
+        if let Some(x) = *r.borrow() {
+            return x;
+        }
+        let made: &'static Res = Box::leak(Box::new(make_res().expect("Direct2D/DirectWrite unavailable")));
+        *r.borrow_mut() = Some(made);
+        made
+    })
+}
+
+fn make_res() -> windows::core::Result<Res> {
+    unsafe {
+        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let (ui, mono) = families(&dw);
+        let tabular = dw.CreateTypography()?;
+        tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
+        let round = d2d.CreateStrokeStyle(
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 10.0,
+                dashStyle: D2D1_DASH_STYLE_SOLID,
+                dashOffset: 0.0,
+            },
+            None,
+        )?;
+        crate::log!("draw: fonts {} / {}", ui, mono);
+        Ok(Res { d2d, dw, wic, ui: RefCell::new(ui), mono: RefCell::new(mono), font_gen: std::cell::Cell::new(FONT_GEN.load(std::sync::atomic::Ordering::Relaxed)), formats: RefCell::new(HashMap::new()), tabular, icons: RefCell::new(HashMap::new()), round })
+    }
+}
+
+/// The font families to use: the settings' choice when it is installed, else Segoe UI Variable and Cascadia Mono.
+fn families(dw: &IDWriteFactory) -> (HSTRING, HSTRING) {
+    let mut coll = None;
+    unsafe {
+        let _ = dw.GetSystemFontCollection(&mut coll, false);
+    }
+    let has = |name: &str| {
+        !name.is_empty()
+            && coll.as_ref().is_some_and(|c| {
+                let (mut i, mut e) = (0u32, windows::core::BOOL(0));
+                unsafe { c.FindFamilyName(&HSTRING::from(name), &mut i, &mut e).is_ok() && e.as_bool() }
+            })
+    };
+    let (ui_want, mono_want) = FONTS.lock().map(|f| f.clone()).unwrap_or_default();
+    let pick = |names: &[&str]| HSTRING::from(*names.iter().find(|n| has(n)).unwrap_or(&"Segoe UI"));
+    (pick(&[ui_want.as_str(), "Segoe UI Variable Text", "Segoe UI"]), pick(&[mono_want.as_str(), "Cascadia Mono", "Consolas"]))
+}
+
+// ------------------------------------------------------------------------------------------------------------------ text
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    Ui,
+    Mono,
+}
+
+#[derive(Clone, Copy)]
+pub struct Text {
+    pub size: f32,
+    pub weight: u16,
+    pub color: Color,
+    /// 0 leading, 1 centre, 2 trailing.
+    pub align: u8,
+    pub face: Face,
+    /// Tabular figures: numbers that do not shift as they change.
+    pub tabular: bool,
+    pub wrap: bool,
+}
+
+impl Text {
+    pub const fn new(size: f32, color: Color) -> Text {
+        Text { size, weight: 400, color, align: 0, face: Face::Ui, tabular: false, wrap: false }
+    }
+    pub const fn w(mut self, weight: u16) -> Text {
+        self.weight = weight;
+        self
+    }
+    pub const fn center(mut self) -> Text {
+        self.align = 1;
+        self
+    }
+    pub const fn right(mut self) -> Text {
+        self.align = 2;
+        self
+    }
+    pub const fn mono(mut self) -> Text {
+        self.face = Face::Mono;
+        self
+    }
+    pub const fn num(mut self) -> Text {
+        self.tabular = true;
+        self
+    }
+    pub const fn wrap(mut self) -> Text {
+        self.wrap = true;
+        self
+    }
+    pub const fn color(mut self, c: Color) -> Text {
+        self.color = c;
+        self
+    }
+}
+
+fn format(t: &Text) -> Option<IDWriteTextFormat> {
+    let r = res();
+    let fgen = FONT_GEN.load(std::sync::atomic::Ordering::Relaxed);
+    if r.font_gen.get() != fgen {
+        let (ui, mono) = families(&r.dw);
+        *r.ui.borrow_mut() = ui;
+        *r.mono.borrow_mut() = mono;
+        r.formats.borrow_mut().clear();
+        r.font_gen.set(fgen);
+    }
+    let size = t.size * TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    let face = match t.face {
+        Face::Ui => 0u8,
+        Face::Mono => 2,
+    };
+    let key = (face, (size * 100.0) as u32, t.weight, t.align, t.wrap);
+    if let Some(f) = r.formats.borrow().get(&key) {
+        return Some(f.clone());
+    }
+    unsafe {
+        let family = match t.face {
+            Face::Ui => r.ui.borrow().clone(),
+            Face::Mono => r.mono.borrow().clone(),
+        };
+        let f = r
+            .dw
+            .CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us"))
+            .ok()?;
+        let _ = f.SetTextAlignment(match t.align {
+            1 => DWRITE_TEXT_ALIGNMENT_CENTER,
+            2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            _ => DWRITE_TEXT_ALIGNMENT_LEADING,
+        });
+        let _ = f.SetParagraphAlignment(if t.wrap { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER });
+        let _ = f.SetWordWrapping(if t.wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        if let Ok(sign) = r.dw.CreateEllipsisTrimmingSign(&f) {
+            let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            let _ = f.SetTrimming(&trim, &sign);
+        }
+        r.formats.borrow_mut().insert(key, f.clone());
+        Some(f)
+    }
+}
+
+fn layout(s: &str, t: &Text, w: f32, h: f32) -> Option<IDWriteTextLayout> {
+    let f = format(t)?;
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let l = res().dw.CreateTextLayout(&wide, &f, w.max(1.0), h.max(1.0)).ok()?;
+        if t.tabular {
+            let _ = l.SetTypography(&res().tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 });
+        }
+        Some(l)
+    }
+}
+
+/// The width `s` takes on one line.
+pub fn measure(s: &str, t: &Text) -> f32 {
+    let Some(l) = layout(s, t, 10_000.0, 100.0) else { return 0.0 };
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe {
+        let _ = l.GetMetrics(&mut m);
+    }
+    m.widthIncludingTrailingWhitespace
+}
+
+// ----------------------------------------------------------------------------------------------------------------- icons
+
+/// Hairline icons on a 24-unit grid, as SVG path data (stroke 1.8, round caps). `F:` at the start means filled.
+pub mod icon {
+    pub const WIFI: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M8.7 15.9a5 5 0 0 1 6.6 0 M12 19.2v.01";
+    pub const WIFI_OFF: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M3 3l18 18";
+    pub const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
+    pub const PLANE: &str = "F:M10.6 3.4c0-.8.6-1.4 1.4-1.4s1.4.6 1.4 1.4V9l7.1 4.1v1.9l-7.1-2v4.6l2 1.5V21L12 20.2 8.6 21v-1.9l2-1.5V13l-7.1 2v-1.9L10.6 9z";
+    /// Do not disturb: the no-entry sign, outlined while off and solid while on (the bar is a hole in it).
+    pub const DND: &str = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0 M8 12h8";
+    pub const DND_F: &str = "F:M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0z M8 10.6h8a1.4 1.4 0 0 1 0 2.8H8a1.4 1.4 0 0 1 0-2.8z";
+    /// The control centre: two switches, one on and one off.
+    pub const CONTROLS: &str = "M7.2 4.2h9.6a3.4 3.4 0 0 1 0 6.8H7.2a3.4 3.4 0 0 1 0-6.8z M7.2 13.4h9.6a3.4 3.4 0 0 1 0 6.8H7.2a3.4 3.4 0 0 1 0-6.8z F:M15.2 7.6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0z M5.6 16.8a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0z";
+    pub const SUN: &str = "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
+    pub const SPEAKER: &str = "M4 9.5h3.5L12 5.5v13l-4.5-4H4z";
+    pub const WAVE1: &str = "M16 9.5a3.5 3.5 0 0 1 0 5";
+    pub const WAVE2: &str = "M18.5 7a7 7 0 0 1 0 10";
+    pub const MUTE_X: &str = "M16 9.5l5 5M21 9.5l-5 5";
+    pub const SUNSET: &str = "M3 18h18M7 18a5 5 0 0 1 10 0M12 7v3M5.6 11.6 7 13M18.4 11.6 17 13";
+    pub const CONTRAST: &str = "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 4v16 F:M12 4a8 8 0 0 1 0 16z";
+    pub const LOCK: &str = "M7.5 10.5h9a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18v-5a2.5 2.5 0 0 1 2.5-2.5z M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5";
+    pub const POWER: &str = "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0";
+    pub const SLIDERS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
+    pub const SEARCH: &str = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0 M20 20l-4.2-4.2";
+    pub const PLAY: &str = "F:M7 4.5v15l12.5-7.5z";
+    pub const PAUSE: &str = "F:M6 5h4v14H6z M14 5h4v14h-4z";
+    pub const NEXT: &str = "F:M5 5v14l10-7z M16 5h3v14h-3z";
+    pub const PREV: &str = "F:M19 5v14L9 12z M5 5h3v14H5z";
+    pub const BELL: &str = "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z M10 20.5a2 2 0 0 0 4 0";
+    pub const CHEVRON: &str = "M9.5 6l6 6-6 6";
+    pub const DESKTOP: &str = "M4 5h16v11H4z M9 20h6M12 16v4";
+    pub const SETTINGS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
+    pub const SLEEP: &str = "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z";
+    pub const CLOSE: &str = "M6.5 6.5l11 11M17.5 6.5l-11 11";
+    pub const CUP: &str = "M5 8.5h11v4.5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z M16 10h1.5a2.5 2.5 0 0 1 0 5H16 M8.5 3.5v2.5M12 3.5v2.5";
+    pub const CHEVRON_UP: &str = "M6 14.5l6-6 6 6";
+    pub const CHEVRON_LEFT: &str = "M14.5 6l-6 6 6 6";
+    pub const GRID: &str = "M5.5 4.5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z M14.5 4.5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z M5.5 13.5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z M14.5 13.5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z";
+    pub const WINDOW: &str = "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5z M3.5 9h17";
+    pub const CLOCK: &str = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0 M12 7.5V12l3 2";
+    pub const VOLUME: &str = "M4.5 9.5h3L12 6v12l-4.5-3.5h-3z M15.5 9.5a3.5 3.5 0 0 1 0 5 M18 7a7 7 0 0 1 0 10";
+    pub const PENCIL: &str = "M15.5 5.5l3 3L9 18l-4 1 1-4z M13.5 7.5l3 3";
+    pub const MINUS: &str = "M7 12h10";
+    pub const CHEVRON_RIGHT: &str = "M9.5 6l6 6-6 6";
+    pub const WINDOWS: &str = "F:M3.5 3.5h8v8h-8z M12.5 3.5h8v8h-8z M3.5 12.5h8v8h-8z M12.5 12.5h8v8h-8z";
+    pub const LEAF: &str = "M5 19c0-8.5 5-13.5 14-14-.5 9-5.5 14-14 14z M5 19l7.5-7.5";
+    pub const BOLT: &str = "M13.5 3 5.5 13.5h6l-1 7.5 8-10.5h-6z";
+    pub const BALANCE: &str = "M12 4v16 M5 8h14 M5 8l-2.5 6a3 3 0 0 0 5 0z M19 8l-2.5 6a3 3 0 0 0 5 0z M8 20h8";
+    pub const ETHERNET: &str = "M5 6.5h14v9h-3.5v2.5h-7v-2.5H5z M9 10v2M12 10v2M15 10v2";
+    pub const MIC: &str = "M12 3.5a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-5 0V6A2.5 2.5 0 0 1 12 3.5z M6.5 11a5.5 5.5 0 0 0 11 0 M12 16.5v4 M9 20.5h6";
+    pub const MIC_OFF: &str = "M9.5 9.5V6a2.5 2.5 0 0 1 5 0v5 M12 13.5a2.5 2.5 0 0 1-2.4-2 M6.5 11a5.5 5.5 0 0 0 8.8 4.4 M17.5 11a5.5 5.5 0 0 1-.4 2 M12 16.5v4 M9 20.5h6 M4 4l16 16";
+    pub const MIXER: &str = "M6 4.5v5M6 14.5v5M12 4.5v9M12 18.5v1M18 4.5v2M18 11.5v8 M3.8 12h4.4M9.8 16h4.4M15.8 9h4.4";
+    pub const PROJECT: &str = "M3.5 6h11v8h-11z M6.5 17.5h5M9 14v3.5 M17 9h3.5v8.5H15";
+    pub const CAST: &str = "M4 9V6.5h16v11h-6.5 M4 12.5a5 5 0 0 1 5 5 M4 16a1.5 1.5 0 0 1 1.5 1.5";
+    pub const KEYBOARD: &str = "M4.5 6.5h15a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5z M6.5 10v.01M10 10v.01M14 10v.01M17.5 10v.01M8 14h8";
+    pub const HOTSPOT: &str = "M12 13v.01 M9 16a4.5 4.5 0 1 1 6 0 M6.3 18.5a8.5 8.5 0 1 1 11.4 0";
+    pub const CROP: &str = "M7 3.5V17h13.5 M3.5 7H17v13.5";
+    pub const RECORD: &str = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0 F:M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0";
+    pub const BATTERY: &str = "M5 8h12a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 17 16H5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 5 8z M21 11v2 F:M5.5 10h7v4h-7z";
+    pub const PERSON: &str = "M10.3 5a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0 M4.5 9l5 1.2v4L7.5 20.5M19.5 9l-5 1.2v4l2 6.3M9.5 10.2h5";
+    pub const REFRESH: &str = "M19 12a7 7 0 1 1-2.1-5 M19 4.5V8h-3.5";
+    pub const CHECK: &str = "M5.5 12.5l4.5 4.5 8.5-9.5";
+    pub const WARN: &str = "M12 4.5l8.5 14.5h-17z M12 10v4M12 16.7v.01";
+    pub const HEADPHONES: &str = "M4.5 15v-3a7.5 7.5 0 0 1 15 0v3 M4.5 14.5h3v5h-1.5a1.5 1.5 0 0 1-1.5-1.5z M19.5 14.5h-3v5H18a1.5 1.5 0 0 0 1.5-1.5z";
+    pub const PHONE: &str = "M8 3.5h8a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5z M11 17.7h2";
+    pub const MOUSE: &str = "M12 3.5a5 5 0 0 1 5 5v7a5 5 0 0 1-10 0v-7a5 5 0 0 1 5-5z M12 7v3";
+    pub const GAMEPAD: &str = "M8 7.5h8a5 5 0 0 1 5 5c0 2.5-.6 4.5-2.2 4.5-1.5 0-2-2-3.3-2h-7c-1.3 0-1.8 2-3.3 2C3.600 17 3 15 3 12.500a5 5 0 0 1 5-5z M8 10v3M6.500 11.500h3M15.500 10.500v.01M17 12.500v.01";
+    pub const EYE: &str = "M3 12c2.500-4 5.500-6 9-6s6.500 2 9 6c-2.500 4-5.500 6-9 6s-6.500-2-9-6z M9.500 12a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0";
+    pub const PAGE: &str = "M6.500 4.500h11v15h-11z M12 9v6M9 12h6";
+    pub const PLUS: &str = "M12 5.5v13M5.5 12h13";
+    pub const PIN: &str = "M9 3.5h6 M10 3.5v5.5l-3 3v1.5h10V12l-3-3V3.5 M12 14v6.5";
+    pub const UNPIN: &str = "M9 3.5h6 M10 3.5v5.5l-3 3v1.5h10V12l-3-3V3.5 M12 14v6.5 M4 4l16 16";
+    pub const FOLDER: &str = "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
+    pub const MINIMIZE: &str = "M6 15.5h12";
+    pub const RESTORE: &str = "M6 6h12v12H6z";
+    pub const CLIPBOARD: &str = "M9 4.5h6v2.5H9z M9 5.5H7a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 17 5.5h-2 M9 12h6M9 15.5h4";
+    pub const UNDO: &str = "M9 14L4 9L9 4 M4 9H14.5A5.5 5.5 0 0 1 14.5 20H11";
+    pub const RESET: &str = "M5 12a7 7 0 1 0 2.1-5 M5 4.5V8h3.5";
+    pub const TRASH: &str = "M5 7h14 M10 4.5h4 M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.5h5.4a1.5 1.5 0 0 0 1.5-1.5L17 7 M10.5 11v5.5M13.5 11v5.5";
+    pub const DOCK: &str = "M3.5 15.5h17a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M6 9.5h3.5V13H6z M10.25 9.5h3.5V13h-3.5z M14.5 9.5H18V13h-3.5z";
+    pub const BAR: &str = "M3.5 4.5h17a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z M5 11h14v9H5z";
+}
+
+/// Parses SVG path data into Direct2D figures. Commands: M L H V C S Q A Z, absolute and relative.
+fn build_path(d: &str, filled: bool) -> Option<ID2D1PathGeometry> {
+    unsafe {
+        let geo = res().d2d.CreatePathGeometry().ok()?;
+        let sink = geo.Open().ok()?;
+        {
+            let mut toks = tokenize(d);
+            let (mut cx, mut cy) = (0f32, 0f32);
+            let (mut sx, mut sy) = (0f32, 0f32);
+            let mut last_ctrl: Option<(f32, f32)> = None;
+            let mut open = false;
+            let mut cmd = 'M';
+            let begin = if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW };
+            let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
+            loop {
+                let Some(t) = toks.peek().cloned() else { break };
+                if let Tok::Cmd(c) = t {
+                    cmd = c;
+                    toks.next();
+                    if c == 'Z' || c == 'z' {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            open = false;
+                        }
+                        cx = sx;
+                        cy = sy;
+                        continue;
+                    }
+                }
+                let rel = cmd.is_ascii_lowercase();
+                let (bx, by) = if rel { (cx, cy) } else { (0.0, 0.0) };
+                let mut n = || match toks.next() {
+                    Some(Tok::Num(x)) => Some(x),
+                    _ => None,
+                };
+                match cmd.to_ascii_uppercase() {
+                    'M' => {
+                        let (x, y) = (n()? + bx, n()? + by);
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        sink.BeginFigure(v(x, y), begin);
+                        open = true;
+                        cx = x;
+                        cy = y;
+                        sx = x;
+                        sy = y;
+                        cmd = if rel { 'l' } else { 'L' };
+                        last_ctrl = None;
+                    }
+                    'L' => {
+                        let (x, y) = (n()? + bx, n()? + by);
+                        sink.AddLine(v(x, y));
+                        cx = x;
+                        cy = y;
+                        last_ctrl = None;
+                    }
+                    'H' => {
+                        let x = n()? + bx;
+                        sink.AddLine(v(x, cy));
+                        cx = x;
+                        last_ctrl = None;
+                    }
+                    'V' => {
+                        let y = n()? + by;
+                        sink.AddLine(v(cx, y));
+                        cy = y;
+                        last_ctrl = None;
+                    }
+                    'C' => {
+                        let (x1, y1, x2, y2, x, y) = (n()? + bx, n()? + by, n()? + bx, n()? + by, n()? + bx, n()? + by);
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(x1, y1), point2: v(x2, y2), point3: v(x, y) });
+                        last_ctrl = Some((x2, y2));
+                        cx = x;
+                        cy = y;
+                    }
+                    'S' => {
+                        let (x1, y1) = match last_ctrl {
+                            Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
+                            None => (cx, cy),
+                        };
+                        let (x2, y2, x, y) = (n()? + bx, n()? + by, n()? + bx, n()? + by);
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(x1, y1), point2: v(x2, y2), point3: v(x, y) });
+                        last_ctrl = Some((x2, y2));
+                        cx = x;
+                        cy = y;
+                    }
+                    'Q' => {
+                        let (x1, y1, x, y) = (n()? + bx, n()? + by, n()? + bx, n()? + by);
+                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v(x1, y1), point2: v(x, y) });
+                        last_ctrl = None;
+                        cx = x;
+                        cy = y;
+                    }
+                    'A' => {
+                        let (rx, ry, rot, large, sweep) = (n()?, n()?, n()?, n()?, n()?);
+                        let (x, y) = (n()? + bx, n()? + by);
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: v(x, y),
+                            size: D2D_SIZE_F { width: rx, height: ry },
+                            rotationAngle: rot,
+                            sweepDirection: if sweep != 0.0 { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                            arcSize: if large != 0.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                        });
+                        last_ctrl = None;
+                        cx = x;
+                        cy = y;
+                    }
+                    _ => {
+                        toks.next();
+                    }
+                }
+            }
+            if open {
+                sink.EndFigure(if filled { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            }
+        }
+        sink.Close().ok()?;
+        Some(geo)
+    }
+}
+
+/// "F:" marks the part after it as filled; a path may hold stroked parts, then filled ones.
+fn split_fill(src: &str) -> Vec<(bool, &str)> {
+    match src.find("F:") {
+        Some(0) => vec![(true, &src[2..])],
+        Some(i) => vec![(false, &src[..i]), (true, &src[i + 2..])],
+        None => vec![(false, src)],
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Tok {
+    Cmd(char),
+    Num(f32),
+}
+
+fn tokenize(d: &str) -> std::iter::Peekable<std::vec::IntoIter<Tok>> {
+    let mut out = Vec::new();
+    let b = d.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_ascii_alphabetic() {
+            out.push(Tok::Cmd(c));
+            i += 1;
+        } else if c == '-' || c == '.' || c.is_ascii_digit() {
+            let start = i;
+            let mut seen_dot = c == '.';
+            i += 1;
+            while i < b.len() {
+                let ch = b[i] as char;
+                if ch.is_ascii_digit() {
+                    i += 1;
+                } else if ch == '.' && !seen_dot {
+                    seen_dot = true;
+                    i += 1;
+                } else if (ch == 'e' || ch == 'E') && i + 1 < b.len() {
+                    i += 1;
+                    if b[i] == b'-' || b[i] == b'+' {
+                        i += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if let Ok(v) = d[start..i].parse::<f32>() {
+                out.push(Tok::Num(v));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out.into_iter().peekable()
+}
+
+/// An icon's figures, built once per icon (keyed by the constant's address) and cached.
+fn icon_geometry(id: &'static str) -> Vec<(ID2D1PathGeometry, bool)> {
+    let r = res();
+    let key = id.as_ptr() as usize;
+    if let Some(g) = r.icons.borrow().get(&key) {
+        return g.clone();
+    }
+    let parts: Vec<(ID2D1PathGeometry, bool)> = split_fill(id).into_iter().filter_map(|(filled, d)| build_path(d, filled).map(|g| (g, filled))).collect();
+    r.icons.borrow_mut().insert(key, parts.clone());
+    parts
+}
+
+// --------------------------------------------------------------------------------------------------------------- surface
+
+/// Hull draws on the processor, not the graphics card. Its windows are pictures in memory that are handed to Windows, so a
+/// card would only have to send each one back; and its driver stays in the process: NVIDIA's took 25 MB at once and some
+/// 100 MB more as panels opened, against nothing here, and each picture took about twice as long to be ready.
+const ON_THE_CPU: D2D1_RENDER_TARGET_TYPE = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+
+/// A layered window's off-screen picture and the Direct2D target bound to it.
+pub struct Surface {
+    pub hwnd: HWND,
+    /// Picture size in pixels.
+    pub w: i32,
+    pub h: i32,
+    pub scale: f32,
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    rt: Option<ID2D1DCRenderTarget>,
+    brush: Option<ID2D1SolidColorBrush>,
+    bitmaps: HashMap<isize, ID2D1Bitmap>,
+    layer: Option<ID2D1Layer>,
+    /// What the last picture is drawn on, and the sheet of it under the window.
+    shapes: Vec<super::material::Shape>,
+    sheet: Option<super::material::Sheet>,
+}
+
+impl Surface {
+    pub fn new(hwnd: HWND) -> Surface {
+        Surface {
+            hwnd,
+            w: 0,
+            h: 0,
+            scale: super::gdi::dpi(hwnd) as f32 / 96.0,
+            dc: HDC::default(),
+            bmp: HBITMAP::default(),
+            old: HGDIOBJ::default(),
+            bits: std::ptr::null_mut(),
+            rt: None,
+            brush: None,
+            bitmaps: HashMap::new(),
+            layer: None,
+            shapes: Vec::new(),
+            sheet: None,
+        }
+    }
+
+    fn ensure(&mut self, w: i32, h: i32) -> bool {
+        let scale = super::gdi::dpi(self.hwnd) as f32 / 96.0;
+        if scale != self.scale {
+            self.scale = scale;
+            self.drop_target();
+        }
+        if w == self.w && h == self.h && !self.bmp.is_invalid() {
+            return true;
+        }
+        unsafe {
+            if !self.bmp.is_invalid() {
+                SelectObject(self.dc, self.old);
+                let _ = DeleteObject(self.bmp.into());
+                self.bmp = HBITMAP::default();
+            }
+            if self.dc.is_invalid() {
+                self.dc = CreateCompatibleDC(None);
+            }
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w.max(1),
+                    biHeight: -h.max(1),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(self.dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else { return false };
+            self.bmp = bmp;
+            self.bits = bits as *mut u8;
+            self.old = SelectObject(self.dc, bmp.into());
+        }
+        self.w = w;
+        self.h = h;
+        true
+    }
+
+    /// Lets go of the picture and its drawing target (a big window that has closed); the next draw makes them again.
+    pub fn release(&mut self) {
+        self.drop_target();
+        self.sheet = None;
+        unsafe {
+            if !self.bmp.is_invalid() {
+                SelectObject(self.dc, self.old);
+                let _ = DeleteObject(self.bmp.into());
+                self.bmp = HBITMAP::default();
+            }
+        }
+        self.bits = std::ptr::null_mut();
+        self.w = 0;
+        self.h = 0;
+        LAST.with(|l| l.borrow_mut().remove(&(self.hwnd.0 as isize)));
+    }
+
+    fn drop_target(&mut self) {
+        self.rt = None;
+        self.brush = None;
+        self.layer = None;
+        self.bitmaps.clear();
+    }
+
+    fn target(&mut self) -> Option<ID2D1DCRenderTarget> {
+        if self.rt.is_none() {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: ON_THE_CPU,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0 * self.scale,
+                dpiY: 96.0 * self.scale,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            unsafe {
+                let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                self.brush = rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok();
+                self.layer = rt.CreateLayer(None).ok();
+                self.rt = Some(rt);
+            }
+        }
+        self.rt.clone()
+    }
+
+    /// Paints a `w` x `h` DIP picture.
+    pub fn draw(&mut self, w: f32, h: f32, f: impl FnOnce(&mut Canvas)) {
+        let (pw, ph) = ((w * self.scale).ceil() as i32, (h * self.scale).ceil() as i32);
+        if !self.ensure(pw, ph) {
+            return;
+        }
+        let Some(rt) = self.target() else { return };
+        let Some(brush) = self.brush.clone() else { return };
+        unsafe {
+            let rc = RECT { left: 0, top: 0, right: pw, bottom: ph };
+            if rt.BindDC(self.dc, &rc).is_err() {
+                self.drop_target();
+                return;
+            }
+            rt.BeginDraw();
+            rt.Clear(Some(&theme::CLEAR.d2d()));
+            rt.SetTransform(&Matrix3x2::identity());
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), shapes: Vec::new(), px: self.scale };
+            f(&mut c);
+            self.shapes = c.shapes;
+            if rt.EndDraw(None, None).is_err() {
+                self.drop_target();
+            }
+        }
+    }
+
+    /// Hands the picture to Windows at screen pixel `(x, y)`, whole-window opacity `alpha`.
+    pub fn present(&mut self, x: i32, y: i32, alpha: f32) {
+        if self.bmp.is_invalid() {
+            return;
+        }
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                self.hwnd,
+                None,
+                Some(&POINT { x, y }),
+                Some(&SIZE { cx: self.w, cy: self.h }),
+                Some(self.dc),
+                Some(&POINT { x: 0, y: 0 }),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+        let m = theme::material();
+        if super::film::on() {
+            super::film::drew(self.hwnd, x, y, alpha, &self.shapes);
+        } else if m == super::material::Material::Solid {
+            self.sheet = None;
+        } else {
+            if self.sheet.is_none() && !self.shapes.is_empty() {
+                self.sheet = super::material::Sheet::new(self.hwnd);
+            }
+            if let Some(s) = &mut self.sheet {
+                s.update((x, y, self.w, self.h), alpha, &self.shapes, m, theme::background());
+            }
+        }
+        LAST.with(|l| {
+            l.borrow_mut().insert(self.hwnd.0 as isize, (self.bits as usize, self.w, self.h));
+        });
+    }
+
+    /// Mouse pixels to DIPs.
+    pub fn dip(&self, x: i32, y: i32) -> (f32, f32) {
+        (x as f32 / self.scale, y as f32 / self.scale)
+    }
+
+    pub fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+}
+
+/// The logo's corner as a part of its width: on the dock, the dock's own corner less the space between them (12 of 40).
+/// The theme's roundness applies to it, as to everything.
+pub const LOGO_CORNER: f32 = 0.3;
+
+/// The colour the logo picture was rendered in (icon.html's `--c`).
+const KEEL_SOURCE: u32 = 0x7c8cff;
+
+thread_local! {
+    /// The logo picture by (colour, size in pixels).
+    static KEEL: RefCell<HashMap<(u32, u32), Option<std::sync::Arc<crate::sys::image::Image>>>> = RefCell::new(HashMap::new());
+}
+
+/// Hull's logo picture, `px` pixels square (scaled from assets/hull-tile.png with a good filter), in `col`.
+fn keel_picture(col: Color, px: u32) -> Option<std::sync::Arc<crate::sys::image::Image>> {
+    let rgb = ((col.0 * 255.0).round() as u32) << 16 | ((col.1 * 255.0).round() as u32) << 8 | (col.2 * 255.0).round() as u32;
+    KEEL.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() > 48 {
+            k.clear();
+        }
+        k.entry((rgb, px))
+            .or_insert_with(|| {
+                let base = crate::sys::image::decode(include_bytes!("../../assets/hull-tile.png"), px)?;
+                if rgb == KEEL_SOURCE {
+                    return Some(base);
+                }
+                Some(crate::sys::image::new(base.w, base.h, recolour(&base.px, KEEL_SOURCE, rgb)))
+            })
+            .clone()
+    })
+}
+
+fn hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d <= 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if max <= 0.0 { 0.0 } else { d / max }, max)
+}
+
+fn rgb_of(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let c = v * s;
+    let hp = h.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    (r + m, g + m, b + m)
+}
+
+/// Moves every coloured pixel from the hue of `from` to that of `to`, scaling its saturation and brightness the same
+/// way; greys (the deck, the tile) stay as they are. Premultiplied BGRA in and out.
+fn recolour(px: &[u8], from: u32, to: u32) -> Vec<u8> {
+    let f = |c: u32| hsv(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    let (hs, ss, vs) = f(from);
+    let (ht, st, vt) = f(to);
+    let mut out = px.to_vec();
+    for p in out.chunks_mut(4) {
+        let a = p[3] as f32 / 255.0;
+        if a <= 0.0 {
+            continue;
+        }
+        let (b, g, r) = (p[0] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[2] as f32 / 255.0 / a);
+        let (h, s, v) = hsv(r.min(1.0), g.min(1.0), b.min(1.0));
+        // How much of the logo colour this pixel carries.
+        let w = (s / ss).min(1.0);
+        if w <= 0.01 {
+            continue;
+        }
+        let s2 = (s * (1.0 + w * (st / ss - 1.0))).clamp(0.0, 1.0);
+        let v2 = (v * (1.0 + w * (vt / vs - 1.0))).clamp(0.0, 1.0);
+        let dh = (ht - hs + 540.0).rem_euclid(360.0) - 180.0;
+        // The whole turn of hue (a part turn passes through other colours); saturation and brightness by weight.
+        let (r2, g2, b2) = rgb_of(h + dh, s2, v2);
+        p[0] = (b2 * a * 255.0).round() as u8;
+        p[1] = (g2 * a * 255.0).round() as u8;
+        p[2] = (r2 * a * 255.0).round() as u8;
+    }
+    out
+}
+
+/// Hull's logo as a window icon, `px` pixels square, in the settings' icon colour (for the title, dock and Alt+Tab).
+pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: px, biHeight: -px, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let old = SelectObject(dc, bmp.into());
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: ON_THE_CPU,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        let ok = (|| {
+            let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
+            rt.BindDC(dc, &RECT { left: 0, top: 0, right: px, bottom: px }).ok()?;
+            let brush = rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok()?;
+            let layer = rt.CreateLayer(None).ok();
+            let mut bitmaps = HashMap::new();
+            rt.BeginDraw();
+            rt.Clear(Some(&theme::CLEAR.d2d()));
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, shapes: Vec::new(), px: 1.0 };
+            let pad = (px as f32 * 0.04).max(0.5);
+            c.keel(R::new(pad, pad, px as f32 - pad * 2.0, px as f32 - pad * 2.0), theme::icon());
+            rt.EndDraw(None, None).ok()
+        })();
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        ok?;
+        // Icons take straight alpha.
+        let n = (px * px * 4) as usize;
+        let p = std::slice::from_raw_parts_mut(bits as *mut u8, n);
+        for q in p.chunks_mut(4) {
+            let a = q[3] as u32;
+            if a > 0 && a < 255 {
+                for i in 0..3 {
+                    q[i] = ((q[i] as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let mask = CreateBitmap(px, px, 1, 1, None);
+        let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bmp };
+        let icon = CreateIconIndirect(&info).ok();
+        let _ = DeleteObject(mask.into());
+        let _ = DeleteObject(bmp.into());
+        icon
+    }
+}
+
+thread_local! {
+    /// The last picture each window showed (bits pointer, width, height), for `--shots`.
+    static LAST: RefCell<HashMap<isize, (usize, i32, i32)>> = RefCell::new(HashMap::new());
+}
+
+/// The last picture `hwnd` presented, as top-down premultiplied BGRA rows.
+pub fn last_picture(hwnd: HWND) -> Option<(Vec<u8>, i32, i32)> {
+    LAST.with(|l| {
+        let (p, w, h) = *l.borrow().get(&(hwnd.0 as isize))?;
+        if p == 0 {
+            return None;
+        }
+        let n = (w * h * 4) as usize;
+        Some((unsafe { std::slice::from_raw_parts(p as *const u8, n) }.to_vec(), w, h))
+    })
+}
+
+// ------------------------------------------------------------------------------------------------------------------ rect
+
+/// A rectangle in DIPs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct R {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl R {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> R {
+        R { x, y, w, h }
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn cx(&self) -> f32 {
+        self.x + self.w / 2.0
+    }
+    pub fn cy(&self) -> f32 {
+        self.y + self.h / 2.0
+    }
+    pub fn inset(&self, d: f32) -> R {
+        R::new(self.x + d, self.y + d, self.w - d * 2.0, self.h - d * 2.0)
+    }
+}
+
+/// Muted hues for letter tiles, picked by name so an app keeps its colour.
+const TILE_HUES: [u32; 6] = [0x7c8cff, 0x5eead4, 0xfbbf24, 0xf472b6, 0x60a5fa, 0xa3e635];
+
+pub fn hue_for(name: &str) -> Color {
+    let h = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    hex(TILE_HUES[(h % TILE_HUES.len() as u32) as usize], 1.0)
+}
+
+// ---------------------------------------------------------------------------------------------------------------- canvas
+
+pub struct Canvas<'a> {
+    rt: &'a ID2D1DCRenderTarget,
+    brush: &'a ID2D1SolidColorBrush,
+    bitmaps: &'a mut HashMap<isize, ID2D1Bitmap>,
+    layer: Option<ID2D1Layer>,
+    /// Where panels are see-through, for what is under the window.
+    shapes: Vec<super::material::Shape>,
+    /// Pixels per DIP.
+    px: f32,
+}
+
+fn rf(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+impl Canvas<'_> {
+    fn paint(&self, c: Color) -> &ID2D1SolidColorBrush {
+        unsafe {
+            self.brush.SetColor(&c.d2d());
+        }
+        self.brush
+    }
+
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
+        unsafe { self.rt.FillRectangle(&rf(x, y, w, h), self.paint(c)) }
+    }
+
+    pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+        let r = corner(w, h, r);
+        if c.3 <= 0.0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r.min(w / 2.0).min(h / 2.0), radiusY: r.min(w / 2.0).min(h / 2.0) };
+        unsafe { self.rt.FillRoundedRectangle(&rr, self.paint(c)) }
+    }
+
+    pub fn rrect_line(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color, width: f32) {
+        let r = corner(w, h, r);
+        if c.3 <= 0.0 {
+            return;
+        }
+        let i = width / 2.0;
+        let rr = D2D1_ROUNDED_RECT { rect: rf(x + i, y + i, w - width, h - width), radiusX: (r - i).max(0.0), radiusY: (r - i).max(0.0) };
+        unsafe { self.rt.DrawRoundedRectangle(&rr, self.paint(c), width, None::<&ID2D1StrokeStyle>) }
+    }
+
+    pub fn circle(&mut self, cx: f32, cy: f32, r: f32, c: Color) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe { self.rt.FillEllipse(&e, self.paint(c)) }
+    }
+
+    pub fn circle_line(&mut self, cx: f32, cy: f32, r: f32, c: Color, width: f32) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe { self.rt.DrawEllipse(&e, self.paint(c), width, None::<&ID2D1StrokeStyle>) }
+    }
+
+    /// The part of a switch that moves, or a round button: a circle, or a square where the settings ask for sharp corners
+    /// (`rrect` keeps every circle a circle). `line`: only its edge, this wide.
+    pub fn knob(&mut self, cx: f32, cy: f32, r: f32, c: Color, line: Option<f32>) {
+        self.knob_box(cx, cy, r, r, c, line);
+    }
+
+    /// Draws `f` inside a knob only.
+    pub fn in_knob(&mut self, cx: f32, cy: f32, r: f32, f: impl FnOnce(&mut Canvas)) {
+        let around = if is_sharp() { knob_radius(r) } else { r };
+        let geo = unsafe { res().d2d.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(cx - r, cy - r, r * 2.0, r * 2.0), radiusX: around, radiusY: around }) };
+        match geo.ok().and_then(|g| g.cast::<ID2D1Geometry>().ok()) {
+            Some(g) => self.with_mask(g, 1.0, f),
+            None => f(self),
+        }
+    }
+
+    /// A slider's handle: a circle, or an upright bar with sharp corners.
+    pub fn handle(&mut self, cx: f32, cy: f32, r: f32, c: Color, line: Option<f32>) {
+        let w = if is_sharp() { r * 0.6 } else { r };
+        self.knob_box(cx, cy, w, r, c, line);
+    }
+
+    fn knob_box(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: Color, line: Option<f32>) {
+        let k = if is_sharp() { knob_radius(ry) } else { rx };
+        let i = line.unwrap_or(0.0) / 2.0;
+        let rr = D2D1_ROUNDED_RECT { rect: rf(cx - rx + i, cy - ry + i, (rx - i) * 2.0, (ry - i) * 2.0), radiusX: (k - i).max(0.0), radiusY: (k - i).max(0.0) };
+        unsafe {
+            match line {
+                Some(w) => self.rt.DrawRoundedRectangle(&rr, self.paint(c), w, None::<&ID2D1StrokeStyle>),
+                None => self.rt.FillRoundedRectangle(&rr, self.paint(c)),
+            }
+        }
+    }
+
+    /// A soft shadow under a rounded rectangle: stacked, growing, fading copies (no blur effect needed).
+    pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, strength: f32) {
+        self.around(x, y, w, h, r, |c| {
+            let steps = 10;
+            for i in 0..steps {
+                let t = i as f32 / steps as f32;
+                let grow = 1.0 + t * 18.0;
+                let a = strength * 0.055 * (1.0 - t) * (1.0 - t);
+                c.rrect(x - grow, y - grow + 8.0 + t * 6.0, w + grow * 2.0, h + grow * 2.0, r + grow, theme::BLACK.alpha(a));
+            }
+        });
+    }
+
+    /// Draws `f` only outside a rounded rectangle, when the material lets what is under it through (else it is covered).
+    fn around(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, f: impl FnOnce(&mut Canvas)) {
+        let r = corner(w, h, r);
+        let hole = D2D1_ROUNDED_RECT { rect: rf(x + 0.5, y + 0.5, w - 1.0, h - 1.0), radiusX: r, radiusY: r };
+        let mask = || unsafe {
+            let d = &res().d2d;
+            let all = d.CreateRectangleGeometry(&rf(-1e4, -1e4, 3e4, 3e4)).ok()?;
+            let hole = d.CreateRoundedRectangleGeometry(&hole).ok()?;
+            d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(all.cast().ok()?), Some(hole.cast().ok()?)]).ok()?.cast::<ID2D1Geometry>().ok()
+        };
+        match if theme::see_through() { mask() } else { None } {
+            Some(m) => self.with_mask(m, 1.0, f),
+            None => f(self),
+        }
+    }
+
+    /// The Studio panel: shadow, the material, hairline border and a faint top highlight.
+    pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.shadow(x, y, w, h, r, 1.0);
+        self.panel_bare(x, y, w, h, r);
+    }
+
+    /// Work going on: eight dots in a ring, the bright one going round. Drawn again every 100 ms by whoever shows it.
+    pub fn spinner(&mut self, cx: f32, cy: f32, r: f32, col: Color) {
+        let at = (crate::util::uptime() * 10.0) as usize % 8;
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            let behind = (at + 8 - k) % 8;
+            self.circle(cx + r * a.sin(), cy - r * a.cos(), r * 0.2, col.alpha(1.0 - behind as f32 * 0.115));
+        }
+    }
+
+    /// The same where only a few DIPs around it are the window's own: a shadow that ends within them, the same on every side
+    /// (the dock along the top or a side).
+    pub fn panel_close(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.around(x, y, w, h, r, |c| {
+            for i in 1..=3 {
+                let g = i as f32;
+                c.rrect(x - g, y - g, w + g * 2.0, h + g * 2.0, r + g, theme::BLACK.alpha(0.07));
+            }
+        });
+        self.panel_bare(x, y, w, h, r);
+    }
+
+    /// What panels are made of, in a rounded rectangle.
+    pub fn material(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.material_within(None, x, y, w, h, r);
+    }
+
+    /// The part of it inside `within` (a rectangle).
+    pub fn material_within(&mut self, within: Option<R>, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        // The see-through ones are under the window (see `material`); it keeps a trace of itself there, or clicks would
+        // go through it.
+        let see_through = theme::see_through();
+        let c = if see_through { theme::solid().alpha(0.012) } else { theme::solid() };
+        if let Some(i) = within {
+            self.push_clip(i);
+        }
+        self.rrect(x, y, w, h, r, c);
+        if within.is_some() {
+            self.pop_clip();
+        }
+        if see_through {
+            let mut m = Matrix3x2::default();
+            unsafe { self.rt.GetTransform(&mut m) };
+            let px = self.px;
+            let at = |x: f32, y: f32, w: f32, h: f32| [(x * m.M11 + m.M31) * px, (y * m.M22 + m.M32) * px, w * m.M11 * px, h * m.M22 * px];
+            self.shapes.push(super::material::Shape { at: at(x, y, w, h), corner: corner(w, h, r) * m.M11 * px, within: within.map(|i| at(i.x, i.y, i.w, i.h)) });
+        }
+    }
+
+    fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.material(x, y, w, h, r);
+        self.with_clip(x, y, w, h, r, 1.0, |c| c.rect(x, y, w, 1.0, theme::hilite()));
+        self.rrect_line(x, y, w, h, r, theme::border(), 1.0);
+    }
+
+    pub fn text(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, t: &Text) {
+        if s.is_empty() || w <= 0.0 {
+            return;
+        }
+        let Some(l) = layout(s, t, w, h) else { return };
+        unsafe {
+            self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &l, self.paint(t.color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    /// An icon from [`icon`], `size` DIPs square, centred on `(cx, cy)`.
+    pub fn icon(&mut self, id: &'static str, cx: f32, cy: f32, size: f32, c: Color, stroke: f32) {
+        let s = size / 24.0;
+        unsafe {
+            let mut before = Matrix3x2::default();
+            self.rt.GetTransform(&mut before);
+            let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: cx - size / 2.0, M32: cy - size / 2.0 } * before;
+            self.rt.SetTransform(&m);
+            for (g, filled) in icon_geometry(id) {
+                if filled {
+                    self.rt.FillGeometry(&g, self.paint(c), None::<&ID2D1Brush>);
+                } else {
+                    self.rt.DrawGeometry(&g, self.paint(c), stroke / s, &res().round);
+                }
+            }
+            self.rt.SetTransform(&before);
+        }
+    }
+
+    /// A Windows icon, `size` DIPs square at `(x, y)`.
+    pub fn hicon(&mut self, h: HICON, x: f32, y: f32, size: f32, opacity: f32) {
+        let key = h.0 as isize;
+        if !self.bitmaps.contains_key(&key) {
+            let Some(b) = (unsafe { bitmap_from_icon(self.rt, h) }) else { return };
+            self.bitmaps.insert(key, b);
+        }
+        let b = &self.bitmaps[&key];
+        unsafe { self.rt.DrawBitmap(b, Some(&rf(x, y, size, size)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+    }
+
+    /// A 32-bit bitmap with alpha (a shell icon picture), `size` DIPs square at `(x, y)`.
+    pub fn hbitmap(&mut self, h: HBITMAP, x: f32, y: f32, size: f32, opacity: f32) {
+        let key = h.0 as isize;
+        if !self.bitmaps.contains_key(&key) {
+            let Some(b) = (unsafe { bitmap_from_hbitmap(self.rt, h) }) else { return };
+            self.bitmaps.insert(key, b);
+        }
+        let b = &self.bitmaps[&key];
+        unsafe { self.rt.DrawBitmap(b, Some(&rf(x, y, size, size)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+    }
+
+    /// A window or file picture (icon or 32-bit bitmap).
+    pub fn picture(&mut self, p: crate::sys::tasks::Picture, x: f32, y: f32, size: f32, opacity: f32) {
+        match p {
+            crate::sys::tasks::Picture::Icon(h) => self.hicon(h, x, y, size, opacity),
+            crate::sys::tasks::Picture::Bitmap(h) => self.hbitmap(h, x, y, size, opacity),
+        }
+    }
+
+    /// A decoded picture in `r`, with rounded corners of `radius` (0: square).
+    pub fn image(&mut self, img: &crate::sys::image::Image, r: R, radius: f32, opacity: f32) {
+        let key = -(img.id as isize);
+        if !self.bitmaps.contains_key(&key) {
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let made = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.px.as_ptr() as *const _), img.w * 4, &props) };
+            let Ok(b) = made else { return };
+            self.bitmaps.insert(key, b);
+        }
+        let b = self.bitmaps[&key].clone();
+        // Cover: crop the picture to the box's shape.
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        let k = (r.w / iw).max(r.h / ih);
+        let (sw, sh) = (r.w / k, r.h / k);
+        let src = rf((iw - sw) / 2.0, (ih - sh) / 2.0, sw, sh);
+        let draw = |c: &mut Canvas| unsafe { c.rt.DrawBitmap(&b, Some(&rf(r.x, r.y, r.w, r.h)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src)) };
+        if radius > 0.0 {
+            self.with_clip(r.x, r.y, r.w, r.h, radius, 1.0, draw);
+        } else {
+            draw(self);
+        }
+    }
+
+    /// Text in a font of its own (a theme's, on its card), one line, centred on `cy`.
+    pub fn text_in(&mut self, family: &str, s: &str, x: f32, cy: f32, w: f32, size: f32, weight: i32, col: Color) {
+        let r = res();
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(f) = r.dw.CreateTextFormat(&HSTRING::from(family), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us")) else { return };
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if let Ok(l) = r.dw.CreateTextLayout(&wide, &f, w, size * 2.0) {
+                self.rt.DrawTextLayout(Vector2 { X: x, Y: cy - size }, &l, self.paint(col), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+    }
+
+    /// A key cap (`Esc`, `↵`) with its left edge at `x`, centred on `cy`. Returns its width.
+    pub fn kbd(&mut self, label: &str, x: f32, cy: f32) -> f32 {
+        let t = Text::new(11.0, theme::muted()).mono().center();
+        let w = (measure(label, &t) + 10.0).max(20.0);
+        self.rrect(x, cy - 10.0, w, 20.0, 5.0, theme::fill());
+        self.rrect_line(x, cy - 10.0, w, 20.0, 5.0, theme::border(), 1.0);
+        self.text(label, x, cy - 10.0, w, 20.0, &t);
+        w
+    }
+
+    /// A rounded tile with a name's first letter, tinted by the name.
+    pub fn letter_tile(&mut self, name: &str, r: R, radius: f32) {
+        let c = hue_for(name);
+        self.rrect(r.x, r.y, r.w, r.h, radius, c.alpha(0.16));
+        self.rrect_line(r.x, r.y, r.w, r.h, radius, c.alpha(0.22), 1.0);
+        let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+        self.text(&letter, r.x, r.y, r.w, r.h, &Text::new(r.h * 0.42, c).w(600).center());
+    }
+
+    /// Clips what follows to a rectangle until `pop_clip`.
+    pub fn push_clip(&mut self, r: R) {
+        unsafe { self.rt.PushAxisAlignedClip(&rf(r.x, r.y, r.w, r.h), D2D1_ANTIALIAS_MODE_ALIASED) };
+    }
+
+    pub fn pop_clip(&mut self) {
+        unsafe { self.rt.PopAxisAlignedClip() };
+    }
+
+    /// A brush that runs from `(x0, y0)` to `(x1, y1)` through `stops` (offset 0..1, colour).
+    fn gradient(&self, x0: f32, y0: f32, x1: f32, y1: f32, stops: &[(f32, Color)]) -> Option<ID2D1LinearGradientBrush> {
+        let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(o, c)| D2D1_GRADIENT_STOP { position: *o, color: c.d2d() }).collect();
+        unsafe {
+            let coll = self.rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: x0, Y: y0 }, endPoint: Vector2 { X: x1, Y: y1 } };
+            self.rt.CreateLinearGradientBrush(&props, None, &coll).ok()
+        }
+    }
+
+    /// A rounded rectangle filled with a top-to-bottom gradient.
+    pub fn rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Color)]) {
+        let Some(b) = self.gradient(x, y, x, y + h, stops) else { return };
+        let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };
+        unsafe { self.rt.FillRoundedRectangle(&rr, &b) };
+    }
+
+    /// The same from left to right.
+    pub fn rrect_hgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Color)]) {
+        let Some(b) = self.gradient(x, y, x + w, y, stops) else { return };
+        let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };
+        unsafe { self.rt.FillRoundedRectangle(&rr, &b) };
+    }
+
+    /// Hull's logo, "Keel", in `col`: the picture rendered from assets/icon.html, recoloured; drawn with shapes if that
+    /// picture cannot be decoded.
+    pub fn keel(&mut self, r: R, col: Color) {
+        // The picture has corners of its own: it is drawn a little larger and cut to the theme's.
+        const GROW: f32 = 1.15;
+        let (mut dx, mut dy) = (96.0f32, 96.0f32);
+        unsafe { self.rt.GetDpi(&mut dx, &mut dy) };
+        let px = (r.w * GROW * dx / 96.0).round().max(8.0) as u32;
+        let Some(img) = keel_picture(col, px) else {
+            self.keel_shapes(r, col);
+            return;
+        };
+        let rad = r.w * LOGO_CORNER;
+        let g = r.w * (GROW - 1.0) / 2.0;
+        self.with_clip(r.x, r.y, r.w, r.h, rad, 1.0, |c| {
+            c.rect(r.x, r.y, r.w, r.h, hex(0x0f0f14, 1.0));
+            c.image(&img, R::new(r.x - g, r.y - g, r.w + g * 2.0, r.h + g * 2.0), 0.0, 1.0);
+        });
+        self.rrect_line(r.x, r.y, r.w, r.h, rad, hex(0xffffff, 0.08), (r.w * 0.02).min(1.0));
+    }
+
+    /// The logo drawn with shapes (same proportions as assets/icon.html).
+    fn keel_shapes(&mut self, r: R, col: Color) {
+        let s = r.w;
+        let (x, y) = (r.x, r.y);
+        let white = hex(0xffffff, 1.0);
+        let black = hex(0x000000, 1.0);
+        let rad = s * 0.225;
+        // The tile, tinted a little towards the colour at the top.
+        self.rrect_vgrad(x, y, s, s, rad, &[(0.0, hex(0x1b1b22, 1.0).lerp(col, 0.16)), (0.55, hex(0x0f0f14, 1.0)), (1.0, hex(0x08080b, 1.0))]);
+        self.with_clip(x, y, s, s, rad, 1.0, |c| {
+            // Light from the water line, and a glow under the hull.
+            if let Some(b) = c.gradient(x, y + s * 0.7, x, y + s, &[(0.0, col.alpha(0.0)), (1.0, col.alpha(0.22))]) {
+                unsafe { c.rt.FillRectangle(&rf(x, y + s * 0.7, s, s * 0.3), &b) };
+            }
+            for i in 0..8 {
+                let t = i as f32 / 8.0;
+                c.circle(x + s * 0.5, y + s * 0.5, s * (0.36 + t * 0.12), col.alpha(0.05 * (1.0 - t)));
+            }
+            // The hull: exactly half a circle, 64% of the tile across.
+            let (cx, top, hr) = (x + s * 0.5, y + s * 0.36, s * 0.32);
+            unsafe {
+                if let (Ok(geo), Some(b)) = (
+                    res().d2d.CreatePathGeometry(),
+                    c.gradient(x, top, x, top + hr, &[(0.0, col.lerp(white, 0.45)), (0.45, col), (1.0, col.lerp(black, 0.4))]),
+                ) {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(Vector2 { X: cx - hr, Y: top }, D2D1_FIGURE_BEGIN_FILLED);
+                        sink.AddLine(Vector2 { X: cx + hr, Y: top });
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: Vector2 { X: cx - hr, Y: top },
+                            size: D2D_SIZE_F { width: hr, height: hr },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: D2D1_ARC_SIZE_SMALL,
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        let _ = sink.Close();
+                        c.rt.FillGeometry(&geo, &b, None);
+                    }
+                }
+            }
+            // A lit rim along its top edge.
+            c.rect(cx - hr, top, hr * 2.0, (s * 0.014).max(0.5), white.alpha(0.45));
+            // The deck, with its shadow.
+            c.rrect(x + s * 0.12, y + s * 0.29 + s * 0.015, s * 0.76, s * 0.07, s * 0.035, black.alpha(0.35));
+            c.rrect_vgrad(x + s * 0.12, y + s * 0.29, s * 0.76, s * 0.07, s * 0.035, &[(0.0, hex(0xf6f6f9, 1.0)), (1.0, hex(0xc8c9d4, 1.0))]);
+            // Sheen.
+            if let Some(b) = c.gradient(x, y, x + s * 0.6, y + s * 0.6, &[(0.0, white.alpha(0.08)), (1.0, white.alpha(0.0))]) {
+                unsafe { c.rt.FillRectangle(&rf(x, y, s, s), &b) };
+            }
+        });
+        self.rrect_line(x + 0.5, y + 0.5, s - 1.0, s - 1.0, rad, white.alpha(0.07), 1.0);
+    }
+
+    /// Hull's logo in the settings' icon colour, with room for its shadow.
+    pub fn app_mark(&mut self, r: R) {
+        self.shadow(r.x, r.y, r.w, r.h, r.w * LOGO_CORNER, 0.35);
+        self.keel(r, theme::icon());
+    }
+
+    /// Draws `f` clipped to a rounded rectangle, at `opacity`.
+    pub fn with_clip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32, f: impl FnOnce(&mut Canvas)) {
+        let r = corner(w, h, r);
+        let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };
+        match unsafe { res().d2d.CreateRoundedRectangleGeometry(&rr) }.ok().and_then(|g| g.cast::<ID2D1Geometry>().ok()) {
+            Some(geo) => self.with_mask(geo, opacity, f),
+            None => f(self),
+        }
+    }
+
+    /// Draws `f` inside a shape only.
+    fn with_mask(&mut self, geo: ID2D1Geometry, opacity: f32, f: impl FnOnce(&mut Canvas)) {
+        // A layer of its own: clips nest (the logo inside a scrolled page), and one layer cannot be pushed twice.
+        let Some(layer) = (unsafe { self.rt.CreateLayer(None) }).ok().or_else(|| self.layer.clone()) else {
+            f(self);
+            return;
+        };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { self.rt.PushLayer(&params, &layer) };
+        f(self);
+        unsafe { self.rt.PopLayer() };
+        let mut params = params;
+        unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
+    }
+
+    /// Draws `f` scaled by `s` around `(ox, oy)`, moved by `(dx, dy)`.
+    /// Draws `f` turned by `deg` degrees (clockwise) around (`ox`, `oy`).
+    pub fn with_rotation(&mut self, deg: f32, ox: f32, oy: f32, f: impl FnOnce(&mut Canvas)) {
+        let (s, c) = deg.to_radians().sin_cos();
+        let mut before = Matrix3x2::default();
+        unsafe { self.rt.GetTransform(&mut before) };
+        let m = Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: ox - c * ox + s * oy, M32: oy - s * ox - c * oy } * before;
+        unsafe { self.rt.SetTransform(&m) };
+        f(self);
+        unsafe { self.rt.SetTransform(&before) };
+    }
+
+    pub fn with_transform(&mut self, s: f32, ox: f32, oy: f32, dx: f32, dy: f32, f: impl FnOnce(&mut Canvas)) {
+        let mut before = Matrix3x2::default();
+        unsafe { self.rt.GetTransform(&mut before) };
+        let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox - ox * s + dx, M32: oy - oy * s + dy } * before;
+        unsafe { self.rt.SetTransform(&m) };
+        f(self);
+        unsafe { self.rt.SetTransform(&before) };
+    }
+}
+
+unsafe fn bitmap_from_icon(rt: &ID2D1DCRenderTarget, h: HICON) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let wic = &res().wic;
+        let src = wic.CreateBitmapFromHICON(h).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        rt.CreateBitmapFromWicBitmap(&conv, None).ok()
+    }
+}
+
+unsafe fn bitmap_from_hbitmap(rt: &ID2D1DCRenderTarget, h: HBITMAP) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let wic = &res().wic;
+        // The shell's image factory hands back straight (not premultiplied) alpha: read as premultiplied, edges fringe.
+        let src = wic.CreateBitmapFromHBITMAP(h, HPALETTE::default(), WICBitmapUseAlpha).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        rt.CreateBitmapFromWicBitmap(&conv, None).ok()
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------- windows
+
+/// A layered pop-up of ours: no taskbar button, not in Alt+Tab, painted with [`Surface`].
+pub fn layered_popup(class: windows::core::PCWSTR, ex: WINDOW_EX_STYLE) -> HWND {
+    super::gdi::popup(class, WS_EX_LAYERED | ex)
+}
+
+/// Shows a layered window without moving it in front of the one being used (`activate`: give it the keyboard).
+/// WM_NCHITTEST for a window that is a panel with `m` DIPs of shadow around it: the shadow is not the panel, so a click on
+/// it goes to what is under it (the dock, the bar), which a panel open close by would otherwise cover.
+pub fn panel_hit(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM, m: f32) -> windows::Win32::Foundation::LRESULT {
+    let (x, y) = crate::util::lparam_point(lparam);
+    let r = super::gdi::window_rect(hwnd);
+    let m = super::gdi::px(hwnd, m as i32);
+    let inside = x >= r.left + m && x < r.right - m && y >= r.top + m && y < r.bottom - m;
+    // HTCLIENT, HTTRANSPARENT.
+    windows::Win32::Foundation::LRESULT(if inside { 1 } else { -1 })
+}
+
+pub fn show(hwnd: HWND, topmost: bool, activate: bool) {
+    unsafe {
+        let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | if activate { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOACTIVATE };
+        let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags);
+        if activate {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens() {
+        let t: Vec<String> = tokenize("M2.5 9a14 14 0 0 1 19 0M-1.5.5").map(|t| format!("{t:?}")).collect();
+        assert_eq!(t.len(), 14);
+        assert!(t[t.len() - 1].contains("0.5"));
+    }
+
+    #[test]
+    fn fill_split() {
+        assert_eq!(split_fill("F:M1 1z"), vec![(true, "M1 1z")]);
+        assert_eq!(split_fill("M1 1 F:M2 2z"), vec![(false, "M1 1 "), (true, "M2 2z")]);
+    }
+
+    #[test]
+    fn colour() {
+        let c = hex(0x7c8cff, 1.0);
+        assert!((c.0 - 124.0 / 255.0).abs() < 1e-6);
+        assert_eq!(theme::CLEAR.lerp(theme::BLACK, 1.0), theme::BLACK);
+    }
+}

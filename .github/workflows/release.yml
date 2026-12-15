@@ -1,0 +1,151 @@
+# Builds Hull's installer and publishes it as a GitHub release. Runs when a version tag is pushed (git tag v1.0.0 &&
+# git push origin v1.0.0), or by hand from the Actions tab, which builds and tests everything and keeps the files as
+# workflow artifacts without publishing.
+#
+# Release files (scripts/install.ps1 and the README link to these names, so keep them in step):
+#
+#   hull-windows-x64-setup.exe  installer: Start menu, PATH, start at sign-in, uninstall
+#   hull-windows-x64.zip        portable: unzip and run hull.exe
+#   SHA256SUMS                  their checksums
+#
+# The installer is installed on the runner, checked, and uninstalled before anything is published.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  INNO_SETUP_VERSION: 6.7.4
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "the tag is $env:GITHUB_REF_NAME, Cargo.toml says $version" }
+
+      - name: Test
+        run: cargo test --release --locked --bins
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Starts without the Visual C++ runtime
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          foreach ($f in "hull.exe", "hull-cli.exe") {
+            $needs = & $dumpbin /dependents "target\release\$f"
+            if ($needs -match "VCRUNTIME|MSVCP") { throw "$f needs the Visual C++ redistributable" }
+          }
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist\hull | Out-Null
+          Copy-Item target\release\hull.exe dist\hull\
+          # The console program that runs when `hull` is typed (see src/bin/hull-cli.rs).
+          Copy-Item target\release\hull-cli.exe dist\hull\hull.com
+          Copy-Item LICENSE dist\hull\LICENSE.txt
+          Compress-Archive -Path dist\hull\* -DestinationPath dist\hull-windows-x64.zip
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $inno = "innosetup-$env:INNO_SETUP_VERSION.exe"
+          $tag = "is-" + $env:INNO_SETUP_VERSION.Replace(".", "_")
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/$inno" -OutFile $inno
+          Start-Process ".\$inno" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\hull" "/DOutputDir=$PWD\dist" installer\windows\hull.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Test install, update and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = "dist\hull-windows-x64-setup.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\Hull"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          function OnPath { ([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -contains $dir }
+
+          ./scripts/install.ps1 -Installer $setup
+          foreach ($f in "$dir\hull.exe", "$dir\hull.com", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Hull.lnk") {
+            if (-not (Test-Path $f)) { throw "missing after install: $f" }
+          }
+          if (-not (OnPath)) { throw "not on PATH" }
+          $said = & "$dir\hull.com" --version
+          if ($said -ne "hull $version") { throw "hull --version says '$said'" }
+
+          # Hull starts, and an update stops it, replaces it and starts it again.
+          & "$dir\hull.com" start
+          & "$dir\hull.com" status
+          $before = (Get-Process hull | Sort-Object StartTime | Select-Object -First 1).Id
+          if (-not $before) { throw "Hull did not start" }
+
+          # Started again while it runs, it opens its settings: no second Hull.
+          $count = @(Get-Process hull).Count
+          Start-Process "$dir\hull.exe"
+          Start-Sleep 5
+          if (@(Get-Process hull).Count -ne $count) { throw "a second Hull started beside the first" }
+
+          # Quit Hull quits it, guard and all.
+          & "$dir\hull.com" run quit
+          Start-Sleep 8
+          if (Get-Process hull -ErrorAction SilentlyContinue) { throw "Hull still runs after Quit Hull" }
+          & "$dir\hull.com" start
+          $before = (Get-Process hull | Sort-Object StartTime | Select-Object -First 1).Id
+
+          ./scripts/install.ps1 -Installer $setup
+          Start-Sleep 8
+          $after = Get-Process hull -ErrorAction SilentlyContinue
+          if (-not $after) { throw "Hull does not run after the update" }
+          if ($after.Id -contains $before) { throw "the old Hull still runs after the update" }
+
+          # Uninstalled while it runs.
+          ./scripts/install.ps1 -Uninstall
+          if (Get-Process hull -ErrorAction SilentlyContinue) { throw "Hull still runs after uninstall" }
+          if (Test-Path "$dir\hull.exe") { throw "hull.exe still there after uninstall" }
+          if (OnPath) { throw "still on PATH after uninstall" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/hull-windows-x64-setup.exe
+            dist/hull-windows-x64.zip
+
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Hull ${GITHUB_REF_NAME#v}" "$@"

@@ -1,0 +1,467 @@
+# Hull in detail
+
+Every part, every setting and how it all works. The short version is the [README](../README.md); how each part of a
+Windows shell works, and what was tried, is in [RESEARCH.md](RESEARCH.md).
+
+## The design: Studio
+
+Near-black zinc, hairline borders, one accent (#7c8cff by default, six to choose from in Settings) that only ever means "on" or "selected", Segoe UI Variable with
+fixed-width numbers, Cascadia Mono for keys. Every window is drawn with Direct2D and DirectWrite into a per-pixel-alpha
+layered window, so corners are rounded, shadows are soft and clicks pass through the transparent parts.
+
+| Part | What it is |
+|---|---|
+| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
+| Island | A black pill at the top centre: date and time; it widens for volume and brightness, grows for a notification, and shows short confirmations ("Wi-Fi off"). Click it for the notifications panel |
+| Dock | Floating strip at the bottom: a start button (Windows' four panes, a search glass, or your own picture) that opens the search palette, then one tile per app with its icon (Store apps and Settings included), however many windows it has; a bar marks the app in front, two dots an app with several windows, tiles lift on hover. Small, medium or large; always shown or auto-hidden |
+| Search palette | Apps, files and Hull commands (lock, sleep, settings, dark mode, Wi-Fi, Bluetooth, focus...) in one box; no animation, since a key opens it |
+| Control centre | Wi-Fi, Bluetooth, Airplane, Focus; dark mode, Keep awake (the PC and screen stay on), night light, Hull settings; Windows' power mode (efficiency, balanced, performance); brightness and volume sliders (drag or scroll); now playing with the video's or album's thumbnail; battery, lock, settings, and a power row that asks for a second press |
+| Notifications | Each app's own logo; newest first; scrolls with the wheel; a cross on each card and Clear all (gone at once, and from Windows' list where Windows allows it) |
+| Hull Settings | An app window of its own, in the dock and Alt+Tab, that can be resized. Six pages (Layout, Look, Control centre, Notifications, Shortcuts, System), a search over every setting, a picture of the screen to arrange the dock and the top bar in, a colour picker, a mark on what was changed, and Undo. See Settings below |
+| Alt+Tab | A grid of cards with each program's icon. Alt+` does the same with only the windows of the app in front |
+
+The desktop is Windows' own: Hull covers nothing of it. (In Shell mode, where Explorer does not run, Hull shows only the
+wallpaper.)
+
+Hull draws on the processor, not the graphics card: that takes less memory and is faster here (see `ON_THE_CPU` in
+`src/ui/draw.rs`).
+
+Motion follows a few rules: ease-out for things that appear, ease-in-out for things that move, under 300 ms, closing
+faster than opening, nothing grows from nothing, nothing a key opens animates, and with Windows' "Animation effects" off
+nothing moves at all. The top bar, island and dock hide while a full-screen app is in front.
+
+Focus and Airplane are Hull's own: Focus keeps notifications out of the island (they still collect in the panel);
+Airplane switches both radios off and back to how they were.
+
+## Settings
+
+Everything Hull Settings changes is saved to one plain TOML file, `%APPDATA%\Hull\hull.toml`, and applied at once. Hull
+watches the file, so a change saved by hand, or by an agent, applies the same way. Open Settings from the control centre, the search palette ("Hull settings"),
+or `hull settings` (which starts Hull with the saved settings when it is not running).
+
+```toml
+[look]
+accent = "#7c8cff"
+background = "#141417"   # panels and bars; every grey and border is mixed from it and the foreground
+foreground = "#fafafa"   # text and icons (a light background and dark foreground give a light theme)
+font = ""                # "" = Segoe UI Variable; any installed family
+corners = "soft"         # sharp | soft | round
+mono_font = ""           # "" = Cascadia Mono
+text_size = 100          # percent, 80..130
+clock_24h = true
+reduce_motion = false
+material = "mica"        # mica | mica-alt | acrylic | solid: the dock, the bar and every panel
+
+[dock]
+auto_hide = false
+hide_delay = 500         # ms it stays after the pointer leaves
+size = "medium"          # small | medium | large
+start_button = "windows" # windows | search | hull | image | none
+edge = "bottom"          # bottom | top | left | right
+style = "islands"        # islands | bar
+align = "center"         # where the apps sit: start | center | end
+left = []                # items beside the dock's apps
+right = []
+far_left = []            # items at the far ends of its edge
+far_right = []
+start_image = ""         # a PNG, JPEG, ICO or BMP
+pinned = []              # programs' paths, or Store apps' IDs ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+
+[topbar]
+auto_hide = false
+hide_delay = 500
+edge = "top"             # top | bottom | left | right
+# Items: desktops, app, island, clock, search, media, tray, awake, control (the control centre), bell, and most of the control centre's controls
+left = ["desktops", "app"]
+center = ["island"]
+right = ["tray", "awake", "control", "bell"]
+tray = "windows"         # windows (Windows' choice, the rest behind an arrow) | all
+tray_show = []           # programs always on the bar, e.g. ["discord.exe"]
+tray_hide = []           # programs always behind the arrow
+
+[popups]
+dnd = false              # do not disturb: notifications go quietly to the panel
+
+[clipboard]
+history = true           # Win+V lists what was copied (memory only)
+
+[control_centre]
+controls = ["wifi:m", "bluetooth:m", "dark", "volume", "|", "mixer:xl"]  # sizes s, m, l, xl; "|" begins a page
+
+[trackpad]
+three_finger_click = "search"         # none, search, notifications, control, calendar, overview, desktop, play
+four_finger_click = "notifications"
+
+[keys]                   # only what differs from the defaults
+calendar = ["Win+C"]
+
+[state]                  # switches as they were left, the same when Hull starts again
+keep_awake = false
+airplane = false
+airplane_off = []        # the radios airplane mode turned off
+
+[takeover]
+enabled = true           # Hull replaces every visible part of Windows' shell; applies on restart
+alt_tab = true           # each part, with take-over on (off: Windows keeps that part)
+win_keys = true
+banners = true
+osd = true
+```
+
+The Settings window has six pages:
+
+| Page | What is on it |
+|---|---|
+| Layout | A picture of the screen: click an item to choose where it goes, drag it along, across to the other bar, or to the middle to take it away. Below it, what can be added, then the settings of the dock or the top bar |
+| Look | Themes, colours, fonts, text size, corners, motion |
+| Control centre | Which controls it has, and where its button is |
+| Notifications | Do not disturb, where notifications and volume appear |
+| Shortcuts | The trackpad's taps, and every command's keys |
+| System | What Hull replaces, starting at sign-in, the clipboard, the settings file |
+
+- **Search** (the field at the top, Ctrl+F, or just type) finds every setting, item, theme and shortcut, with its control
+  right there.
+- The **"i"** beside a name explains it while the pointer is on it (F1 does the same for the control the keyboard is on). A row that does nothing with the current choices is hidden.
+- A **small mark** says a setting was changed; click it to put that one back. **Reset page** puts the page back (pinned
+  apps stay). **Undo** (Ctrl+Z) takes back the last change made in the window, and nothing that changed elsewhere since.
+- What needs a new start says so once, in a **bar along the bottom** with "Restart now".
+- **Keys**: Tab and the arrows go through everything, Space or Enter presses, left and right change a choice or a slider,
+  Delete puts a setting back (or takes an item off), Ctrl+left and right move an item in the picture, Ctrl+Tab or
+  Ctrl+1 to 6 change the page, Esc leaves the search, then the window.
+
+`hull settings <page>` and `hull reset <page>` take the ids `layout`, `look`, `control`, `notifications`, `shortcuts` and
+`system`; the earlier names (`appearance`, `dock`, `topbar`, `items`, `general`) still work.
+
+## Themes
+
+Settings > Look, `#` in the search, or `hull theme <name>`. A theme sets the background, foreground, accent, fonts,
+corners and material together; change any of them afterwards and the mix is your own.
+
+**Material** (`[look] material`) is what the dock, the bar and every panel are made of:
+
+- `mica`: a little colour from your wallpaper. `mica-alt`: more of it.
+- `acrylic`: what is behind, blurred.
+- `solid`: nothing shows through.
+
+The blur is Windows' own (`src/ui/material.rs`), so it needs Windows 11; before that, with Windows' transparency effects
+off, or in energy saver, everything is solid.
+
+| Theme | Look |
+|---|---|
+| Studio | Near-black and indigo: Hull as it comes |
+| Harbour | Deep sea blue with a teal light |
+| Ember | Warm and dark, set in a book face |
+| Nocturne | Violet night, very round |
+| Phosphor | A green terminal, square and solid |
+| Monolith | Black and white, nothing else |
+| Broadsheet | Newsprint and ink, square corners |
+| Orchard | Pale sage and leaf green |
+| Sorbet | Light, pink and soft all over |
+
+A **backdrop** (Ink, Slate, Midnight, Void, Paper, Snow) changes only the background and foreground. Hull's logo takes
+the theme's corners too.
+
+## Where things go
+
+- The **dock and the top bar** each sit on any edge of the screen. Put one where the other is and the other moves across.
+  The island needs the top edge.
+- **Items** go in seven places: the bar's left, centre and right, the dock's two sides, and its two far ends (Settings >
+  Layout, dragging, or `hull items`).
+- A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a
+  place to drop it.
+- A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock
+  or bar that holds its button, also when a shortcut opened it, and the button closes it again.
+
+## The control centre
+
+- **Pages**: swipe with two fingers (the page follows them, one page a swipe), scroll, or click the dots. While editing, controls move between pages, and a new page can be added.
+- **Sizes**: right-click a control and choose small, medium, large or extra large. Extra-large
+  Wi-Fi, Bluetooth, volume and app volumes show their lists in place.
+- **Wi-Fi**: scan, connect (asks for the password, and again when a saved one no longer works), disconnect, forget.
+  "Scanning…" shows at the top while Windows looks. What you change shows at once, and the lists follow Windows every 2 s
+  while the control centre is open. Windows lists networks only when its location
+  setting allows desktop apps.
+- **Bluetooth**: scan, pair, connect, disconnect, forget. Connecting works for audio devices; others connect when used.
+- Also: app volumes and the output device, project, cast, keyboard layout, hotspot, microphone, screenshot, screen
+  recording, lock, battery, accessibility.
+- Right-click a control for its Windows settings page and its other choices.
+
+## Search prefixes
+
+| Type | To search |
+|---|---|
+| `>` | Everything Hull can do, with its shortcut |
+| `=` | A sum (`=20% of 80`, `=sqrt(2)`); Enter copies it. Plain sums work without it |
+| `/` | Files only |
+| `@` | Open windows |
+| `,` | Windows' settings and Hull's |
+| `;` | The clipboard history |
+| `#` | Themes |
+| `?` | This list |
+
+## Shortcuts and the trackpad
+
+Settings > Shortcuts lists every command with its keys. Click one and press the new keys; Esc leaves it, Backspace clears
+it. Win+L and Ctrl+Alt+Del stay Windows' own.
+
+A **three-finger click or tap** opens search and a **four-finger** one opens notifications (Settings > Shortcuts changes
+both). Windows' own action for those taps is set aside while Hull runs and put back when it stops (Explorer is told
+to read the setting again each time). The same fingers again close the panel.
+
+## The hull command
+
+`hull` in a terminal does what the shell does, for scripts and agents. Switch on Settings > System > The hull command (or
+run `hull path on` once) to have it in every new terminal. Hull need not be running to read or change settings.
+
+```powershell
+hull                                  # every command
+hull help wifi                        # one of them, with examples
+hull theme harbour
+hull set dock.edge left               # any line of hull.toml; `hull get` lists them
+hull items add clock dock.far_right
+hull keys set calendar Win+C
+hull run overview                     # any of Hull's commands; `hull run` lists them
+hull notify "Build finished" "0 errors" --app Cargo
+hull status --json                    # every command takes --json
+```
+
+Exit codes: 0 done, 1 it did not work, 2 it was asked wrongly (with the usage, and the nearest name). Text goes to
+standard output and errors to standard error. Notification contents are never printed, only how many there are.
+`hull completion powershell` prints tab completion.
+
+Hull is a windowed program, which a terminal does not wait for, so a small console program (`hull.com`, beside `hull.exe`)
+runs in its place when `hull` is typed. The two talk over a named pipe.
+
+## The answer: takeover mode
+
+On Windows Home a shell cannot fully replace Explorer: Store apps only start while Explorer is the shell (tested four
+ways, see [RESEARCH.md](RESEARCH.md)). So Hull's full mode keeps Explorer running as the shell, invisibly, and replaces every
+part of it you see:
+
+```powershell
+hull.exe
+```
+
+With no options Hull takes over what Settings says, which is everything until you switch parts off (`--all` does the
+same, ignoring the settings). `hull stop` stops it; everything it changed is undone.
+
+`hull selftest takeover` checks it: Explorer's taskbar hidden, Hull's taskbar shown, maximized windows stop
+at Hull's taskbar, Win opens Hull's launcher (not Start), tray icons go to Hull rather than Explorer, a Store app starts,
+and Explorer's taskbar is as before when Hull stops. 8/8 pass. This is the approach RustyFiles' dock and Seelen UI use.
+Explorer's memory is not saved this way (it still runs), only its surfaces are replaced.
+
+## Two modes
+
+- **Beside Explorer** (the default, safe on your own account): Hull draws its own taskbar and windows on top; Explorer
+  keeps running. Stopping Hull (Ctrl+C, closing its taskbar, or `--for` running out) undoes everything it changed.
+- **Shell mode**: Windows starts Hull instead of Explorer at sign-in. **Only try it in a separate test account.** To
+  recover: Ctrl+Alt+Del, Task Manager, Run new task, `explorer.exe`.
+
+## Running it
+
+```powershell
+cargo build --release
+hull.exe --osd --for 60
+```
+
+| Option | What it does |
+|---|---|
+| (none) | Everything Settings > System has on (all of it by default) |
+| any option below | Only the parts named; the top bar, island, dock, search palette, control centre, notifications panel and snap picker are always there |
+| `--osd` | The island shows volume and brightness changes |
+| `--hide-taskbar` | Hides Explorer's taskbar while Hull runs (restored on exit, even after a crash) |
+| `--tray-host` | Hosts tray icons (and still relays everything to Explorer) |
+| `--alt-tab`, `--win-keys` | Takes over Alt+Tab and Win shortcuts |
+| `--keys-dry-run` | Logs what the keyboard layer would do without blocking any key |
+| `--edge-snap` | Snaps windows dropped at a screen edge (always on in Shell mode; beside Explorer, Windows already does it) |
+| `--banners` | The island shows new notifications beside Explorer (always on in Shell mode) |
+| `--all` | Everything above |
+| `--for <seconds>` | Stops by itself |
+
+With RustyFiles' Dock on, leave `--tray-host`, `--alt-tab` and `--win-keys` off: RustyFiles also hosts the tray and
+hooks those keys, and the two fight over them.
+
+Shortcuts with `--win-keys`: Win (search), Win+E (files), Win+D (desktop), Win+R (search), Win+A (control centre),
+Win+N (notifications), Win+Z (snap layouts), Win+M (minimise all), Win+1..9 (dock apps), Win+arrows (snap).
+
+Other commands: `hull selftest <part>` (see below), `hull probe <part>` (tries one part with no UI: mode, tasks, apps, search, audio, brightness, status,
+notify, startup, taskbars, tray, all), `hull startup` (lists startup apps; `--run` starts them, Shell mode only),
+`hull settings`, `hull stop`, `hull --restore` (brings Explorer's taskbar back if anything went wrong), `hull --shots <folder>` (saves a picture of each
+window and quits; nothing is taken over). `--shots <folder> use-settings` tries the Settings window out, only with
+`APPDATA` pointing at a folder named hull-test.
+
+## Self-tests
+
+`hull selftest <part>` drives a part with real Windows input or real programs, checks the result and puts everything back.
+
+| Command | What it proves |
+|---|---|
+| `hull selftest tray` | Programs' `Shell_NotifyIcon` calls reach Hull (icon, tip, picture), a click reaches the program, removal works; `--alone` answers without Explorer, as in Shell mode |
+| `hull selftest keys --edge` | Win, Win+R (and typing a search), Win+A, Win+N, Win+arrows, Win+Z, Alt+Tab (open, cancel, switch, switch back), Win+1, Win+D, Win+E, drag-to-edge; no taken key reaches the app; no key left held |
+| `hull selftest launch` | A Store app, a desktop app from its shortcut and a Control Panel item start and show their windows |
+| `hull selftest takeover` | Every part on with Explorer hidden underneath (see above) |
+| `hull selftest exit-explorer`, `shell`, `store`, `restore-explorer` | The Shell-mode trial: ends Explorer, checks Hull as the shell and Store-app starts, brings Explorer back |
+| `hull selftest banner` | A notification posted through Windows shows in the island with its app's logo (the test removes it again) |
+| `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
+
+The key test types with `SendInput`; its input carries a marker that the keyboard layer accepts only while a self-test
+runs, so other programs' simulated keys still pass untouched. It moves a test window of its own, briefly minimizes and
+restores your windows (Win+D), and opens and closes a file manager window.
+
+## Status (Windows 11 Home build 26300)
+
+Every self-test that runs beside Explorer passed when its part was last changed: tray, keys, launch, banner, panels and
+takeover. They drive the real keyboard and windows, so they are run by hand, not by CI.
+
+Shell mode is an experiment. "Shell mode" was tested on 10 and 11 Dec 2026 by ending Explorer for about two minutes each time (`hull selftest exit-explorer`, then
+`restore-explorer`, with a watchdog that brings Explorer back regardless), not by signing in with Hull as the shell.
+
+| Part | Beside Explorer | Shell mode (Explorer not running) |
+|---|---|---|
+| Taking over | n/a | Works: Hull holds the shell window, the work area ends at its taskbar |
+| Taskbar | Works | Works |
+| Desktop | Windows' own | Only the wallpaper |
+| Tray icons | Self-test passes | Self-test passes: running programs re-add their icons, a new program's icon, click and removal work |
+| Launcher and search | Self-test passes | Self-test passes |
+| Starting apps | Store, desktop and Control Panel apps start | Desktop apps and Control Panel start. **Store apps cannot start**: four methods tried, all blocked or failed; on Windows Home they need Explorer as the shell |
+| Alt+Tab | Self-test passes | Passes, except going back to a window run as administrator (Windows blocks the test's simulated keys there) |
+| Win-key shortcuts | Self-test passes | Self-test passes (Win opens Hull's launcher; there is no Start) |
+| Control centre | Opens and closes (self-test); toggles, sliders and now playing checked by hand | Not checked separately |
+| Volume/brightness in the island | Shown in `--shots` | Before Studio: the volume key reached Hull through the shell hook and showed its pop-up |
+| Startup apps | Listing works | Works: a RunOnce entry of the test's own was started and removed |
+| Snap layouts | Self-test passes | Self-test passes, including drag-to-edge (Hull's own) |
+| Notifications | Panel and island pass | Before Studio: Windows still delivered notifications and Hull's banner showed them |
+
+Hull never sets itself as the Windows shell on its own. Testing Shell mode means signing in to a separate Windows
+account whose shell is set to Hull, or exiting Explorer for a few minutes.
+
+## Top bar styles and space
+
+`[topbar] style`: **islands** (default) puts each part of the bar (left, centre, right, cut at the island) in a floating
+pill of the island's colour, with the space between them see-through and click-through; **bar** draws one bar across the
+screen with the date and time on it, and the island becomes a sheet that drops down from under the bar for volume,
+brightness and notifications, and folds back into it. `[topbar] reserve` and `[dock] reserve` (default true): windows
+stop at the bar or dock; false, they float over windows. Auto-hidden, neither takes space.
+
+## Pop-ups
+
+Volume, brightness and Hull's confirmations show in a pill of their own a little apart from the bar (or the dock,
+`[popups] osd = "bottom"`), and step below a notification that is showing. Notifications come from the island, joined
+to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `"bottom-right"`).
+
+## The dock
+
+- **One tile per app.** Its windows are in the preview and at the top of its menu. With several, a click brings the one
+  used last forward; with one of them in front already, all of them show to choose from. Win+1…9 goes through them.
+  A browser's profiles share its tile; a site installed as an app has its own.
+- **Window previews** (`[dock] previews`): rest on a tile for 0.4 s and the window's live picture rises above it; the
+  next tile's shows at once. Click it to go to the window, × or a middle click closes it.
+- **Magnification** (`[dock] magnify`, 0 to 100, a slider in Settings): tiles grow under the pointer and push their
+  neighbours aside.
+- **Drag a tile** to reorder. **Drag files onto a tile**: held there a moment, its window comes forward; dropped, the
+  files open in that app.
+
+## Pinned apps, the tile menu, badges
+
+- **Pinned apps** (`[dock] pinned`) come first on the dock, in their own order. An open window of a pinned app sits in
+  its place; a pinned app with no window shows as a tile that starts it (no dot under it). Drag a pinned tile to move the
+  pin. Files dropped on a pinned app that is not running open in it.
+- **Right-click a tile** for Hull's menu, drawn above the tile, which stays lit while the menu is open. It has the app's
+  name and logo, then New window (or Open), Pin to dock / Unpin from dock, Show in folder, Minimize (or Restore), Close
+  window, and Close all windows when there are several. Arrows, Enter and Esc work.
+- **Badges**: a dot on an app's first tile says it has unread notifications (those waiting in the panel). A notification
+  is matched to its app by app ID, then by program, then by name.
+
+## Do not disturb and the clipboard
+
+- **Do not disturb** (control centre, Settings > Notifications, or `[popups] dnd`): no banner and no corner card.
+  Notifications still wait in the panel, their app has its dot on the dock, and the bell shows a no-entry sign. The
+  notification centre has a button for it too. It stays on across restarts.
+  Windows may still play a notification's sound.
+- **Clipboard history** (Win+V; Settings > System): the text copied while Hull runs, newest first. Pick an entry to paste
+  it into the window you were typing in. Pin keeps an entry; the bin removes one; Clear removes everything not pinned.
+  It opens under the text cursor when there is one. Kept in memory only, never saved. Entries marked private by the
+  program that copied them (password managers do this) are skipped. Text only. With it off, Win+V is Windows' own.
+
+## Notifications, the calendar, moving things
+
+- **Clicking a notification** (its corner card, the island, or a card in the notification centre) opens the app it
+  came from and dismisses it. Hull brings up the app's open window, or starts the app; with no app it can find, the
+  click does nothing. The notification centre opens under the bell (top right), scrolls with the wheel, by dragging,
+  by its scroll bar, and with PgUp/PgDn/Home/End.
+- **The clock** (or the island, when it shows nothing) opens a month calendar under it. ‹ › or the wheel change the
+  month, the month's name goes back to today, and Esc closes it. The week starts on the day Windows' region settings
+  say.
+- **Tray icons** take a click, a double click and a right click as on Windows' taskbar. While a menu or panel an icon
+  opened is showing, the dock or the bar (and the arrow's panel) stays out. Explorer's own old battery, sound and network
+  icons are left out; `hull tray` lists every icon and where it is.
+- Drag one from the bar onto the arrow's flyout to hide it there, or from the flyout onto the bar.
+- **Items** (desktops, the app in front, the clock, search, now playing, tray, Wi-Fi and the rest, the bell and the
+  control centre's toggles) go on the bar or the dock (see "Where things go"). Drag them along the bar or the dock to order them, from one to the other, or well away (half
+  an inch or more) to take them off. Settings > Layout does the same in a picture. On the dock the clock shows
+  the time over the date. The wheel over a volume or brightness item turns it.
+- **The control centre's controls**: the pencil at its foot (or Settings > Control centre > Arrange) lets you
+  rearrange them by dragging, take one away with its "−", and add one back from "More controls". A toggle dragged
+  out onto the bar or the dock stays in the control centre too. A control on the bar dragged into the control
+  centre leaves the bar. Round toggles go four to a row, wide ones two to a row, sliders and the rest across. Each is
+  saved to `[control_centre] controls`, and `[dock] left` / `right` hold the dock's ends.
+
+## Windows' volume and brightness pop-up
+
+On Windows 11 (build 26300 here) Windows' own volume and brightness pill is drawn in a small Explorer window of class
+`XamlExplorerHostIslandWindow` (holding a `Windows.UI.Composition.DesktopWindowContentBridge`). Hull's keyboard layer takes
+the volume keys, but brightness keys never pass through the keyboard, and some laptops' hotkey software changes the volume
+itself, so Windows' pill still showed over Hull's. While Hull shows its own pop-ups, it keeps that window minimized. The
+pill then never shows, and the volume and brightness still change. It is put back when Hull stops, and by the guard after
+a crash. The method comes from the Windhawk mod "hide-volume-brightness-osd". RustyFiles does not hide this pop-up.
+
+## More than one screen
+
+Written, not yet tried on a second screen (this machine has one).
+
+- **Every screen** (`[dock] all_monitors`, `[topbar] all_monitors`, off by default): a dock at the bottom and a bar at
+  the top of each screen. Screens that come or go are followed.
+- **Which windows** (`[dock] windows`: `all` or `here`): each dock shows every window, or only those on its screen.
+- The island (notifications, media, pop-ups) stays on the main screen. The other screens' bars show the date and time
+  in its place.
+- The control centre, notifications and the launcher open on the screen whose bar or dock you used, or else the one
+  under the pointer.
+- A full-screen app hides only its own screen's bars. Auto-hide wakes from the edge of each screen.
+
+## Idle, and if Hull dies
+
+Hull draws nothing while the screen is off, redraws only what changed, and an auto-hidden bar wakes from a two-pixel
+strip at its edge instead of polling the mouse. After start-up and after Task View or Settings close, it gives unused
+memory back to Windows. Measured idle (15 Dec 2026, nobody at the PC): 5 to 7 million cycles a second, about 0.3% of one core.
+
+A guard process (`hull --guard`, started by Hull) waits for Hull to end. If it did not end cleanly, the guard brings back
+Explorer's taskbar, the work area and the snap settings; after a crash at least a minute in, it starts Hull again once.
+
+## What take-over hides, and what replaces it
+
+Explorer keeps running hidden (Store apps need it on Windows Home). Beside it, take-over hides or replaces:
+
+| Windows' part | Hull |
+|---|---|
+| Taskbar, tray, Start | Top bar, dock, tray host; Win opens the search palette |
+| Notification banners | Moved off the screen as they appear (`sys/shell_hide.rs`); the island shows them |
+| Volume and media pop-up | The volume and media keys are Hull's (`Out::Media`); the island shows the level |
+| Snap bar and snap flyout | Off while Hull runs (`EnableSnapBar`, `EnableSnapAssistFlyout`, put back on exit and by `hull --restore`); dragging a window to the top shows Hull's snap layouts |
+| Task View (Win+Tab) | Hull's Task View: live previews, the virtual desktops, close buttons |
+| Quick-link menu (Win+X) | Hull's menu, also on a right click of the dock's start button. Windows' letters work (shown at the right): Win+X, U, R restarts |
+| Search (Win+S) | The search palette |
+| Alt+Tab | Hull's switcher, now with live previews (DWM thumbnails) |
+
+Still Windows': Win+Shift chords (Win+Shift+S snips), Widgets (Win+W), virtual desktop switching itself, File Explorer windows.
+
+## The icon
+
+"Keel": a hull in cross-section, a deck over a perfect half-circle, on a graphite squircle. `assets/icon.html` draws it
+in HTML and CSS; `assets/render-icon.ps1` renders it with a headless Chromium browser to `hull-icon.png` (1024 px),
+`hull.ico` (built into hull.exe by `build.rs`) and `hull-256.png`, and `hull-tile.png` is the tile alone, edge to edge.
+
+Hull draws `hull-tile.png` (built into the program) wherever it shows its logo: the Settings window, its tile in the dock
+and Alt+Tab, the window's title icon, and the dock's start button when that is set to "Hull" (it fills the whole tile).
+The picture is recoloured to the icon colour from Settings > Look > Hull's logo (`icon_color`; empty follows the
+accent) by turning its hue and scaling saturation and brightness, so the deck and the tile stay grey. The program file's
+own icon (Explorer, shortcuts) stays the default indigo. The other directions considered are in `docs/logo-options.html`.

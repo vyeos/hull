@@ -1,0 +1,125 @@
+[package]
+name = "hull"
+version = "1.0.0"
+edition = "2024"
+default-run = "hull"
+description = "A Windows shell in Rust: dock, top bar, search, control centre, notifications"
+license = "MIT"
+repository = "https://github.com/vyeos/hull"
+readme = "README.md"
+publish = false
+
+# Windows only: every part of a shell is a Windows API.
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows-collections = "0.3"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_Graphics_Gdi",
+    # Wi-Fi networks, Bluetooth audio, project to a screen, the trackpad.
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_KernelStreaming",
+    "Win32_Devices_Display",
+    "Win32_Devices_Properties",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_UI_Input",
+    "Win32_UI_TextServices",
+    # The Studio look: Direct2D draws, DirectWrite sets text, WIC turns icons into bitmaps.
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media",
+    # Now playing in the control centre.
+    "Media",
+    "Media_Control",
+    # Thumbnails and app logos arrive as WinRT streams.
+    "Storage_Streams",
+    # Pasting into the search box.
+    "Win32_System_Memory",
+    # Cloaked windows (other virtual desktops), the real frame for snapping, live thumbnails.
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Shutdown",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+    # COPYDATASTRUCT: what programs send the tray.
+    "Win32_System_DataExchange",
+    # Laptop screen brightness.
+    "Win32_System_Wmi",
+    "Win32_System_Rpc",
+    # The command line talks to the running Hull through a named pipe.
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Environment",
+    # Volume and mute.
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Storage_FileSystem",
+    # The target and arguments of an "All apps" shortcut (System.Link.*).
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Security",
+    "Win32_UI_Accessibility",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    # PrintWindow, for `--shots`.
+    "Win32_Storage_Xps",
+    # Mica and Acrylic: Windows' compositor, under the panels.
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Graphics",
+    "Graphics_Effects",
+    "Foundation_Numerics",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    # WinRT: radios, the network, notifications of other apps.
+    "Foundation",
+    "Foundation_Collections",
+    "Devices_Radios",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Networking_NetworkOperators",
+    "Networking_Connectivity",
+    "ApplicationModel",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+] }
+
+windows-numerics = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[build-dependencies]
+embed-resource = "3"

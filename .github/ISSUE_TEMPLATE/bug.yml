@@ -1,0 +1,28 @@
+name: Something is wrong
+description: Hull did something it should not, or did not do something it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Steps that make it happen again help most. A screenshot is welcome; check it for names you would rather not share.
+    validations:
+      required: true
+  - type: textarea
+    id: pc
+    attributes:
+      label: Your PC
+      description: The Windows version (press Win, type "winver"), how many screens and their scaling, and what `hull --version` says.
+      placeholder: |
+        Windows 11 24H2 (26100.1)
+        Two screens: 2880x1800 at 200%, 1920x1080 at 100%
+        hull 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Your settings
+      description: If it may matter, paste %APPDATA%\Hull\hull.toml. It lists your pinned apps, so leave those out if you like.
+      render: toml
