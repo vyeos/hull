@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::anim::{self, Curve, Tween};
 use super::draw::{self, R, Surface, Text, icon, theme};
 use super::{App, gdi, with_app};
-use crate::sys::{self, thumbs::{self, Thumbs}};
+use crate::sys::{self, tasks, thumbs::{self, Thumbs}};
 use crate::util;
 
 /// Waiting before the first card, and before one closes once the pointer has left the tile and the card.
@@ -261,7 +261,9 @@ fn render(a: &mut App) {
         })
         .collect();
     // The app's logo says nothing more in front of each of its own windows.
-    let icon_ = a.taskbar.icons.get(&(wins[0].0 as isize)).copied().flatten().filter(|_| one);
+    let k = wins[0].0 as isize;
+    let small = a.taskbar.icons.get(&k).copied().flatten().map(tasks::Picture::Icon);
+    let icon_ = small.or_else(|| a.taskbar.pics.get(&k).copied().flatten()).filter(|_| one);
     let front = unsafe { GetForegroundWindow() };
     let hover = p.hover;
     let (slide, lift) = tile.toward((1.0 - t) * 6.0);
@@ -279,7 +281,7 @@ fn render(a: &mut App) {
                 }
                 let mut tx = cell.x + if one { 12.0 } else { 10.0 };
                 if let Some(ic) = icon_ {
-                    c.hicon(ic, tx, cell.y + 9.0, 16.0, 1.0);
+                    c.picture(ic, tx, cell.y + 9.0, 16.0, 1.0);
                     tx += 24.0;
                 }
                 // The × only where the pointer is, so a row of windows reads as their names.

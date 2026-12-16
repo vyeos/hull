@@ -103,23 +103,23 @@ pub fn front() -> HWND {
     crate::ui::film::front().unwrap_or_else(|| unsafe { GetForegroundWindow() })
 }
 
-/// The window's small icon: what it says, then its class, then its program's.
+/// The window's small icon: what it says, then its class, then its program's. None when they have none of their own.
 pub fn small_icon(hwnd: HWND, exe: Option<&str>) -> Option<HICON> {
     unsafe {
         let mut res: usize = 0;
         for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
             let ok = SendMessageTimeoutW(hwnd, WM_GETICON, WPARAM(kind as usize), LPARAM(0), SMTO_ABORTIFHUNG, 50, Some(&mut res));
-            if ok.0 != 0 && res != 0 {
+            if ok.0 != 0 && res != 0 && !is_stock(HICON(res as *mut _)) {
                 return Some(HICON(res as *mut _));
             }
         }
         for idx in [GCLP_HICONSM, GCLP_HICON] {
             let h = GetClassLongPtrW(hwnd, idx);
-            if h != 0 {
+            if h != 0 && !is_stock(HICON(h as *mut _)) {
                 return Some(HICON(h as *mut _));
             }
         }
-        exe.and_then(file_icon)
+        exe.filter(|e| has_icon(e)).and_then(file_icon)
     }
 }
 
@@ -131,48 +131,72 @@ pub enum Picture {
     Bitmap(windows::Win32::Graphics::Gdi::HBITMAP),
 }
 
-/// Its program's icon at 96 px from the shell (sharp at any scale), else the window's own big icon, else its small one.
-/// Store apps run inside ApplicationFrameHost, whose own icon is not the app's: they get the window's icon.
+/// Whether a program comes in a Store package (it cannot be started by its path), or is the host of such apps' windows.
+pub fn in_package(exe: &str) -> bool {
+    exe.to_ascii_lowercase().contains("\\windowsapps\\") || util::file_name(exe).eq_ignore_ascii_case("ApplicationFrameHost.exe")
+}
+
+/// Where the shell finds an app's logo.
+fn logo_of(app_id: &str) -> String {
+    format!("shell:AppsFolder\\{app_id}")
+}
+
+/// What to ask the shell for a window's picture: a Store app's logo, else its program. The programs of Store apps often
+/// have no icon inside (WhatsApp, Photos), and the shell draws an empty window for those.
+pub fn picture_source(hwnd: HWND, exe: &str) -> String {
+    in_package(exe).then(|| app_id(hwnd)).flatten().map_or_else(|| exe.to_string(), |id| logo_of(&id))
+}
+
+/// The same for a program without a window at hand (one that plays sound).
+pub fn program_picture_source(pid: u32, exe: &str) -> String {
+    in_package(exe).then(|| packaged_id(pid)).flatten().map_or_else(|| exe.to_string(), |id| logo_of(&id))
+}
+
+/// Whether a program has an icon inside. The shell does not say: it draws an empty window for one without.
+fn has_icon(exe: &str) -> bool {
+    unsafe { windows::Win32::UI::Shell::ExtractIconExW(&windows::core::HSTRING::from(exe), -1, None, None, 0) > 0 }
+}
+
+/// Windows' own icon for programs that have none, which some windows carry. It says nothing about the app.
+fn is_stock(h: HICON) -> bool {
+    unsafe { LoadIconW(None, IDI_APPLICATION).is_ok_and(|s| s == h) }
+}
+
+/// A Store app's logo, or its program's icon, at 96 px from the shell (sharp at any scale); else the window's own big icon,
+/// the picture of its entry in the Apps folder, or its small icon. None when nothing has one (its first letter is shown).
 pub fn big_picture(hwnd: HWND, exe: Option<&str>) -> Option<Picture> {
-    use windows::Win32::Foundation::SIZE;
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
-    let framed = exe.is_none_or(|e| util::file_name(e).eq_ignore_ascii_case("ApplicationFrameHost.exe"));
-    // Store and system apps (Settings, Calculator...) name their app on the window: its Apps-folder entry has the logo.
-    if framed {
-        if let Some(p) = app_id(hwnd).and_then(|id| file_picture(&format!("shell:AppsFolder\\{id}"), 96)) {
-            return Some(p);
-        }
+    let packaged = exe.is_none_or(in_package);
+    let logo = || app_id(hwnd).and_then(|id| file_picture(&logo_of(&id), 96));
+    if packaged && let Some(p) = logo() {
+        return Some(p);
     }
-    if let Some(exe) = exe.filter(|_| !framed) {
-        let got = unsafe {
-            SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&windows::core::HSTRING::from(exe), None)
-                .and_then(|f| f.GetImage(SIZE { cx: 96, cy: 96 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK))
-        };
-        if let Ok(b) = got {
-            return Some(Picture::Bitmap(b));
-        }
+    if let Some(p) = exe.filter(|e| has_icon(e)).and_then(|e| file_picture(e, 96)) {
+        return Some(p);
     }
     unsafe {
         let mut res: usize = 0;
         let ok = SendMessageTimeoutW(hwnd, WM_GETICON, WPARAM(ICON_BIG as usize), LPARAM(0), SMTO_ABORTIFHUNG, 50, Some(&mut res));
-        if ok.0 != 0 && res != 0 {
-            return Some(Picture::Icon(HICON(res as *mut _)));
+        let said = if ok.0 != 0 { res } else { 0 };
+        for h in [said, GetClassLongPtrW(hwnd, GCLP_HICON)] {
+            let h = HICON(h as *mut _);
+            if !h.is_invalid() && !is_stock(h) {
+                return Some(Picture::Icon(h));
+            }
         }
-        let h = GetClassLongPtrW(hwnd, GCLP_HICON);
-        if h != 0 {
-            return Some(Picture::Icon(HICON(h as *mut _)));
-        }
+    }
+    if !packaged && let Some(p) = logo() {
+        return Some(p);
     }
     small_icon(hwnd, exe).map(Picture::Icon)
 }
 
-/// The app ID of the Store package a window's program runs from (Claude and other desktop apps come in one, and their
+/// The app ID of the Store package a program runs from (Claude and other desktop apps come in one, and their
 /// windows do not always say so themselves).
-fn packaged_id(hwnd: HWND) -> Option<String> {
+fn packaged_id(pid: u32) -> Option<String> {
     use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, util::window_pid(hwnd)).ok()?;
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 256];
         let mut n = buf.len() as u32;
         let r = GetApplicationUserModelId(h, &mut n, Some(windows::core::PWSTR(buf.as_mut_ptr())));
@@ -188,7 +212,7 @@ pub fn app_id(hwnd: HWND) -> Option<String> {
     if own.as_deref().is_some_and(|i| matches!(super::apps::classify(i), super::apps::Target::Packaged(_))) {
         return own;
     }
-    packaged_id(hwnd).or(own)
+    packaged_id(util::window_pid(hwnd)).or(own)
 }
 
 fn window_app_id(hwnd: HWND) -> Option<String> {
@@ -326,6 +350,20 @@ pub fn minimize_all() -> Vec<HWND> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_programs_are_known_by_their_folder() {
+        assert!(in_package(r"C:\Program Files\WindowsApps\Microsoft.Windows.Photos_1.0_x64__8wekyb3d8bbwe\Photos.exe"));
+        assert!(in_package(r"C:\WINDOWS\system32\ApplicationFrameHost.exe"));
+        assert!(!in_package(r"C:\Program Files\Inkscape\bin\inkscape.exe"));
+    }
+
+    #[test]
+    fn programs_without_an_icon_are_told_apart() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(has_icon(&format!("{windows}\\explorer.exe")));
+        assert!(!has_icon(&format!("{windows}\\System32\\svchost.exe")));
+    }
 
     #[test]
     fn task_rules() {

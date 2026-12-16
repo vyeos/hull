@@ -15,6 +15,8 @@ use crate::util;
 pub struct AppVolume {
     /// The program's path ("" = Windows' own sounds).
     pub path: String,
+    /// What the shell has its picture under.
+    pub picture: String,
     pub name: String,
     pub level: f32,
     pub muted: bool,
@@ -37,7 +39,8 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 
-fn sessions() -> windows::core::Result<Vec<(String, IAudioSessionControl2)>> {
+/// Every session that plays or may: its program's path and process.
+fn sessions() -> windows::core::Result<Vec<(String, u32, IAudioSessionControl2)>> {
     let mut out = Vec::new();
     unsafe {
         let m: IAudioSessionManager2 = enumerator()?.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
@@ -48,11 +51,12 @@ fn sessions() -> windows::core::Result<Vec<(String, IAudioSessionControl2)>> {
                 continue;
             }
             // S_OK: the session of Windows' own sounds.
-            let path = if c.IsSystemSoundsSession() == HRESULT(0) { String::new() } else { util::process_path(c.GetProcessId().unwrap_or(0)).unwrap_or_default() };
+            let pid = c.GetProcessId().unwrap_or(0);
+            let path = if c.IsSystemSoundsSession() == HRESULT(0) { String::new() } else { util::process_path(pid).unwrap_or_default() };
             if path.is_empty() && c.IsSystemSoundsSession() != HRESULT(0) {
                 continue; // a program that ended, or one Hull may not look at
             }
-            out.push((path, c));
+            out.push((path, pid, c));
         }
     }
     Ok(out)
@@ -61,7 +65,7 @@ fn sessions() -> windows::core::Result<Vec<(String, IAudioSessionControl2)>> {
 /// Programs with sound now, and the outputs. A few milliseconds; a worker thread.
 pub fn read() -> Sound {
     let mut apps: Vec<AppVolume> = Vec::new();
-    for (path, c) in sessions().unwrap_or_default() {
+    for (path, pid, c) in sessions().unwrap_or_default() {
         let Ok(v) = c.cast::<ISimpleAudioVolume>() else { continue };
         let (level, muted) = unsafe { (v.GetMasterVolume().unwrap_or(1.0), v.GetMute().is_ok_and(|b| b.as_bool())) };
         match apps.iter_mut().find(|a| a.path.eq_ignore_ascii_case(&path)) {
@@ -69,7 +73,7 @@ pub fn read() -> Sound {
                 a.level = a.level.max(level);
                 a.muted &= muted;
             }
-            None => apps.push(AppVolume { name: if path.is_empty() { "System sounds".into() } else { program_name(&path) }, path, level, muted }),
+            None => apps.push(AppVolume { name: if path.is_empty() { "System sounds".into() } else { program_name(&path) }, picture: super::tasks::program_picture_source(pid, &path), path, level, muted }),
         }
     }
     // Windows' own sounds last, as in its mixer.
@@ -108,7 +112,7 @@ fn describe(path: &str) -> Option<String> {
 
 /// Sets a program's volume (its sessions together).
 pub fn set_app(path: &str, level: f32) {
-    for (p, c) in sessions().unwrap_or_default() {
+    for (p, _, c) in sessions().unwrap_or_default() {
         if p.eq_ignore_ascii_case(path) {
             if let Ok(v) = c.cast::<ISimpleAudioVolume>() {
                 unsafe {
@@ -123,7 +127,7 @@ pub fn set_app(path: &str, level: f32) {
 }
 
 pub fn mute_app(path: &str, muted: bool) {
-    for (p, c) in sessions().unwrap_or_default() {
+    for (p, _, c) in sessions().unwrap_or_default() {
         if p.eq_ignore_ascii_case(path) {
             if let Ok(v) = c.cast::<ISimpleAudioVolume>() {
                 unsafe {

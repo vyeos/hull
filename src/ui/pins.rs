@@ -6,7 +6,7 @@
 //! opened (or dragged to).
 
 use crate::sys::apps::{self, Entry, Target};
-use crate::sys::tasks::{self, Picture, Task};
+use crate::sys::tasks::{self, Picture, Task, in_package};
 use crate::util;
 
 /// Where a tile on the dock comes from.
@@ -54,11 +54,6 @@ pub fn app_of(exe: Option<&str>, app_id: Option<&str>) -> Option<String> {
 /// A Store app's ID (else a program's path). Pure.
 pub fn is_store(pin: &str) -> bool {
     matches!(apps::classify(pin), Target::Packaged(_))
-}
-
-/// Whether a program runs from inside a Store package (it cannot be started by its path).
-fn in_package(exe: &str) -> bool {
-    exe.to_ascii_lowercase().contains("\\windowsapps\\") || util::file_name(exe).eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
 /// What pinning a window keeps: its Store app's ID for a Store app, else its program's path. None for Hull's own windows

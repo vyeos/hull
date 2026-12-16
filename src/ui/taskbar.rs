@@ -456,11 +456,15 @@ pub fn refresh_tasks() {
         // Keep the order buttons already have; new windows go at the end (as Windows' taskbar does).
         let old: Vec<HWND> = a.taskbar.tasks.iter().map(|t| t.hwnd).collect();
         list.sort_by_key(|t| old.iter().position(|h| *h == t.hwnd).unwrap_or(usize::MAX));
+        let pictures = |a: &App| a.taskbar.pics.values().flatten().count();
+        let had = pictures(a);
         for t in &list {
             a.taskbar.icons.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::small_icon(t.hwnd, t.exe.as_deref()));
             a.taskbar.pics.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::big_picture(t.hwnd, t.exe.as_deref()));
             a.taskbar.app_ids.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::app_id(t.hwnd));
         }
+        // One that came late (a window can set its icon after it opens).
+        let pictured = pictures(a) != had;
         let alive: Vec<isize> = list.iter().map(|t| t.hwnd.0 as isize).collect();
         a.taskbar.icons.retain(|k, _| alive.contains(k));
         a.taskbar.pics.retain(|k, _| alive.contains(k));
@@ -480,7 +484,7 @@ pub fn refresh_tasks() {
         if !same {
             refresh_badges(a);
         }
-        if !same || fg_changed {
+        if !same || fg_changed || pictured {
             gdi::invalidate(a.taskbar.hwnd);
         }
         super::peek::windows_changed(a);

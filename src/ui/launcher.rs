@@ -127,6 +127,7 @@ enum Item {
     Clip(String),
     /// A settings page: its name, and Windows' address or Hull's page ("hull:dock").
     Page(String, String),
+    /// An open window: its title, and what the shell has its picture under.
     Window(HWND, String, Option<String>),
     Theme(usize),
     Prefix(usize),
@@ -333,7 +334,7 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
                 .into_iter()
                 .filter_map(|t| {
                     let app = t.exe.as_deref().map(util::file_name).unwrap_or("").trim_end_matches(".exe").to_string();
-                    match_of(&t.title, &app, &ql).map(|s| (s, Item::Window(t.hwnd, t.title, t.exe)))
+                    match_of(&t.title, &app, &ql).map(|s| (s, Item::Window(t.hwnd, t.title, t.exe.map(|e| crate::sys::tasks::picture_source(t.hwnd, &e)))))
                 })
                 .collect();
             ranked(v, !ql.is_empty())
@@ -634,7 +635,7 @@ fn kbd_width(k: &str) -> f32 {
 fn picture_of(item: &Item) -> Icon {
     match item {
         Item::Entry(e) => picture_source(e).map_or(Icon::None, |s| icons::get(&s, 48)),
-        Item::Window(_, _, Some(exe)) => icons::get(exe, 48),
+        Item::Window(_, _, Some(source)) => icons::get(source, 48),
         _ => Icon::None,
     }
 }

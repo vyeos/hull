@@ -1792,7 +1792,7 @@ fn render(a: &mut App) {
     let controls = config::get().controls;
     q.page = q.page.min(view::pages(&controls) - 1);
     let sound = q.sound.clone();
-    let pics = sound.apps.iter().map(|x| if x.path.is_empty() { super::icons::Icon::None } else { super::icons::get(&x.path, 32) }).collect();
+    let pics = sound.apps.iter().map(|x| if x.path.is_empty() { super::icons::Icon::None } else { super::icons::get(&x.picture, 32) }).collect();
     let mut v = View {
         snap: s.clone(),
         vol: a.taskbar.volume,
@@ -2072,7 +2072,7 @@ pub fn shot(d: Option<Detail>, sel: &str, page: usize) {
         q.nets = Some(Ok(vec![n("Studio", 92, true, true, true), n("Studio guest", 80, true, true, false), n("Cafe Aurora", 64, false, false, false), n("Harbour 5G", 55, true, false, false), n("Annex", 30, true, false, false)]));
         let b = bt::Device::sample;
         q.devices = Some(vec![b("Headphones", bt::Kind::Audio, true, true), b("Desk mouse", bt::Kind::Mouse, true, true), b("Speaker", bt::Kind::Audio, true, false)]);
-        let app = |name: &str, level| mixer::AppVolume { path: name.into(), name: name.into(), level, muted: false };
+        let app = |name: &str, level| mixer::AppVolume { path: name.into(), picture: name.into(), name: name.into(), level, muted: false };
         q.sound = mixer::Sound {
             apps: vec![app("Browser", 0.8), app("Music", 0.55), app("Video call", 1.0)],
             outputs: vec![mixer::Output { id: "1".into(), name: "Speakers".into(), current: true }, mixer::Output { id: "2".into(), name: "Headphones".into(), current: false }],
