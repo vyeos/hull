@@ -418,7 +418,7 @@ pub fn close() {
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-fn sign_in_enabled() -> bool {
+pub fn sign_in_enabled() -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     let mut size = 0u32;
     unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), w!("Hull"), RRF_RT_REG_SZ, None, None, Some(&mut size)).is_ok() }
@@ -701,6 +701,7 @@ fn act(c: Ctl) {
         Ctl::Button("choose_image") => choose_image(),
         Ctl::Button("restart") => restart(&["settings"]),
         Ctl::Button("quit") => super::quit(),
+        Ctl::Button("update") => super::update::press(),
         Ctl::Button(k @ ("open_config" | "open_folder")) => {
             if !config::path().exists() {
                 config::update(|_| {});

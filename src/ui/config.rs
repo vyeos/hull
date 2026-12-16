@@ -36,12 +36,16 @@ pub struct Config {
     pub dock_reserve: bool,
     /// Resting on a window's tile shows its live picture above the dock.
     pub dock_previews: bool,
+    /// Minimized windows show their last picture in the dock's previews and in Alt+Tab; false: their icon or "Minimized".
+    pub dock_preview_minimized: bool,
     /// How much tiles grow under the pointer, pushing their neighbours aside: 0 off, up to 100 (twice the size).
     pub dock_magnify: u32,
     /// A dock on every screen (else on the main one only).
     pub dock_all_monitors: bool,
     /// With a dock on every screen: "all" shows every window on each; "here" only the windows on that screen.
     pub dock_windows: String,
+    /// Minimized windows are left off the dock (Alt+Tab and Task View still have them).
+    pub dock_hide_minimized: bool,
     /// A top bar on every screen.
     pub bar_all_monitors: bool,
     /// How long the dock stays after the pointer leaves it, in ms.
@@ -86,6 +90,9 @@ pub struct Config {
     // [clipboard]
     /// Keep what is copied (text), to paste again from Win+V.
     pub clipboard_history: bool,
+    // [updates]
+    /// Ask GitHub once a day for a newer Hull, and put it in while nobody is at the PC.
+    pub auto_update: bool,
     // [dock] left / right: the top bar's items, at the dock's ends (as on Windows' taskbar).
     pub dock_left: Vec<String>,
     pub dock_right: Vec<String>,
@@ -345,9 +352,11 @@ impl Default for Config {
             dock_auto_hide: false,
             dock_reserve: true,
             dock_previews: true,
+            dock_preview_minimized: false,
             dock_magnify: 0,
             dock_all_monitors: false,
             dock_windows: "all".into(),
+            dock_hide_minimized: false,
             bar_all_monitors: false,
             dock_hide_delay: 500,
             dock_instant: false,
@@ -371,6 +380,7 @@ impl Default for Config {
             dnd: false,
             dock_pinned: Vec::new(),
             clipboard_history: true,
+            auto_update: false,
             dock_left: Vec::new(),
             dock_right: Vec::new(),
             dock_far_left: Vec::new(),
@@ -428,10 +438,12 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.dock_size = d.dock_size;
             c.dock_magnify = d.dock_magnify;
             c.dock_previews = d.dock_previews;
+            c.dock_preview_minimized = d.dock_preview_minimized;
             c.start_button = d.start_button;
             c.start_image = d.start_image;
             c.dock_all_monitors = d.dock_all_monitors;
             c.dock_windows = d.dock_windows;
+            c.dock_hide_minimized = d.dock_hide_minimized;
             c.dock_style = d.dock_style;
             c.dock_align = d.dock_align;
             c.dock_apps = d.dock_apps;
@@ -474,6 +486,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.take_banners = d.take_banners;
             c.take_osd = d.take_osd;
             c.clipboard_history = d.clipboard_history;
+            c.auto_update = d.auto_update;
         }
         _ => return false,
     }
@@ -569,9 +582,11 @@ impl Config {
         o += &format!("auto_hide = {}\nhide_delay = {}   # ms the dock stays after the pointer leaves\ninstant = {}   # true: it comes and goes at once, with no slide and no hide_delay\n", b(self.dock_auto_hide), self.dock_hide_delay, b(self.dock_instant));
         o += &format!("reserve = {}   # true: windows stop above the dock; false: it floats over them\n", b(self.dock_reserve));
         o += &format!("previews = {}   # a window's live picture above its tile, on hover\n", b(self.dock_previews));
+        o += &format!("preview_minimized = {}   # true: minimized windows show their last picture too, here and in Alt+Tab\n", b(self.dock_preview_minimized));
         o += &format!("magnify = {}   # 0 off; up to 100: how much a tile grows under the pointer\n", self.dock_magnify);
         o += &format!("all_monitors = {}   # a dock on every screen\n", b(self.dock_all_monitors));
         o += &format!("windows = {}   # with a dock on every screen: all, here (only that screen's windows)\n", q(&self.dock_windows));
+        o += &format!("hide_minimized = {}   # true: minimized windows are not on the dock\n", b(self.dock_hide_minimized));
         o += &format!("size = {}   # small, medium, large\nstart_button = {}   # windows, search, hull, image, none\nstart_image = {}\n", q(&self.dock_size), q(&self.start_button), q(&self.start_image));
         o += &format!("pinned = {}   # programs' paths, or Store apps' IDs\n", l(&self.dock_pinned));
         o += &format!("apps = {}   # pinned apps and open windows\nedge = {}   # bottom, top, left, right\n", b(self.dock_apps), q(self.dock_edge.name()));
@@ -594,6 +609,8 @@ impl Config {
         o += &format!("dnd = {}   # do not disturb: notifications go quietly to the panel\n", b(self.dnd));
         o += "\n[clipboard]\n";
         o += &format!("history = {}   # Win+V lists what was copied\n", b(self.clipboard_history));
+        o += "\n[updates]\n";
+        o += &format!("automatic = {}   # ask GitHub once a day, and update while nobody is at the PC\n", b(self.auto_update));
         o += "\n[control_centre]\n";
         o += &format!("# {}\n", CONTROLS.iter().map(|c| c.id).collect::<Vec<_>>().join(", "));
         o += "# A size after a colon: s, m, l, xl (\"wifi:m\"). \"|\" begins a new page.\n";
@@ -733,8 +750,10 @@ impl Config {
                 ("dock", "auto_hide") => c.dock_auto_hide = flag(),
                 ("dock", "reserve") => c.dock_reserve = flag(),
                 ("dock", "previews") => c.dock_previews = flag(),
+                ("dock", "preview_minimized") => c.dock_preview_minimized = flag(),
                 ("dock", "all_monitors") => c.dock_all_monitors = flag(),
                 ("dock", "windows") if s == "all" || s == "here" => c.dock_windows = s,
+                ("dock", "hide_minimized") => c.dock_hide_minimized = flag(),
                 ("topbar", "all_monitors") => c.bar_all_monitors = flag(),
                 ("dock", "magnify") => c.dock_magnify = v.parse::<u32>().unwrap_or(0).min(100),
                 ("popups", "osd") if s == "top" || s == "bottom" => c.osd_pos = s,
@@ -769,6 +788,7 @@ impl Config {
                 ("state", "settings_width") => c.settings_size.0 = v.parse().unwrap_or(880).clamp(600, 4000),
                 ("state", "settings_height") => c.settings_size.1 = v.parse().unwrap_or(700).clamp(360, 4000),
                 ("clipboard", "history") => c.clipboard_history = flag(),
+                ("updates", "automatic") => c.auto_update = flag(),
                 ("dock", "left") => c.dock_left = zone(arr()),
                 ("dock", "right") => c.dock_right = zone(arr()),
                 ("dock", "far_left") => c.dock_far_left = zone(arr()),
@@ -966,6 +986,7 @@ mod tests {
         c.center = vec![];
         c.takeover = false;
         c.take_banners = false;
+        c.auto_update = true;
         c.dnd = true;
         c.dock_pinned = vec![r"C:\Windows\notepad.exe".into(), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()];
         c.dock_right = vec!["clock".into(), "tray".into()];
@@ -975,6 +996,7 @@ mod tests {
         c.dock_style = "bar".into();
         c.dock_align = "start".into();
         c.dock_apps = false;
+        (c.dock_hide_minimized, c.dock_preview_minimized) = (true, true);
         c.three_click = "control".into();
         c.corners = "round".into();
         c.material = Material::MicaAlt;

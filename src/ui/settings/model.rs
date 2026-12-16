@@ -175,7 +175,9 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "bar_instant" => c.bar_instant,
         "dock_reserve" => c.dock_reserve,
         "dock_previews" => c.dock_previews,
+        "dock_preview_minimized" => c.dock_preview_minimized,
         "dock_apps" => c.dock_apps,
+        "dock_hide_minimized" => c.dock_hide_minimized,
         "dock_all_monitors" => c.dock_all_monitors,
         "bar_all_monitors" => c.bar_all_monitors,
         "bar_reserve" => c.bar_reserve,
@@ -185,6 +187,7 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "cli_path" => crate::cli::on_path(),
         "dnd" => c.dnd,
         "clipboard_history" => c.clipboard_history,
+        "auto_update" => c.auto_update,
         "take_alt_tab" => c.take_alt_tab,
         "take_win_keys" => c.take_win_keys,
         "take_banners" => c.take_banners,
@@ -202,7 +205,9 @@ pub fn flip(c: &mut Config, key: &str) {
         "bar_instant" => &mut c.bar_instant,
         "dock_reserve" => &mut c.dock_reserve,
         "dock_previews" => &mut c.dock_previews,
+        "dock_preview_minimized" => &mut c.dock_preview_minimized,
         "dock_apps" => &mut c.dock_apps,
+        "dock_hide_minimized" => &mut c.dock_hide_minimized,
         "dock_all_monitors" => &mut c.dock_all_monitors,
         "bar_all_monitors" => &mut c.bar_all_monitors,
         "bar_reserve" => &mut c.bar_reserve,
@@ -210,6 +215,7 @@ pub fn flip(c: &mut Config, key: &str) {
         "takeover" => &mut c.takeover,
         "dnd" => &mut c.dnd,
         "clipboard_history" => &mut c.clipboard_history,
+        "auto_update" => &mut c.auto_update,
         "take_alt_tab" => &mut c.take_alt_tab,
         "take_win_keys" => &mut c.take_win_keys,
         "take_banners" => &mut c.take_banners,
@@ -445,9 +451,13 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
     }
     v.push(Row::Head("Apps"));
     v.push(toggle("dock_apps", "Show apps", "Pinned apps and open windows. Off: only the start button and the items.", "tiles taskbar"));
+    if c.dock_apps {
+        v.push(toggle("dock_hide_minimized", "Hide minimized windows", "The dock shows only windows that are not minimized. Alt+Tab, Task View and a click on a pinned app bring the others back.", "minimised minimize taskbar windows shown"));
+    }
     v.push(seg("dock_size", "Tile size", "How big the tiles are.", "icons small large"));
     v.push(set(Kind::Slider, "dock_magnify", "Grow under the pointer", "Tiles grow as the pointer passes and push their neighbours aside. Off at the far left.", "magnification magnify zoom"));
     v.push(toggle("dock_previews", "Window previews", "Rest on an app's tile to see its window live beside the dock.", "hover thumbnail peek"));
+    v.push(toggle("dock_preview_minimized", "Preview minimized windows", "Minimized windows show their last picture too, in the dock's previews and in Alt+Tab.", "minimised minimize thumbnail peek switcher alt+tab"));
     v.push(Row::Head("Pinned apps"));
     if c.dock_pinned.is_empty() {
         v.push(Row::Note("Nothing is pinned. Right-click an app on the dock and choose Pin to dock."));
@@ -584,6 +594,14 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             v.push(toggle("cli_path", "The hull command in terminals", "Adds Hull's folder to your PATH, so a new terminal (or an agent) can run hull. Start with: hull help.", "command line cli path"));
             v.push(set(Kind::Button("Restart"), "restart", "Restart Hull", "Starts Hull again with these settings.", "relaunch"));
             v.push(set(Kind::Button("Quit"), "quit", "Quit Hull", "Windows' taskbar, Start and the rest come back. Start Hull again from the Start menu.", "exit stop close leave"));
+            v.push(Row::Head("Updates"));
+            if crate::sys::update::installed() {
+                v.push(toggle("auto_update", "Update automatically", "Once a day Hull asks GitHub for a newer version, and puts it in while you are away from the PC. Off: Hull goes online only when you press the button below.", "automatic updates upgrade new version download"));
+                let (title, info, label) = crate::ui::update::row();
+                v.push(set(Kind::Button(label), "update", &title, info, "check for updates upgrade new version download"));
+            } else {
+                v.push(Row::Note("Hull updates itself only where its installer put it. This copy was not installed."));
+            }
             v.push(Row::Head("Settings file"));
             v.push(set(Kind::Button("Open"), "open_config", "hull.toml", "Every setting here lives in this one plain file. Edit it by hand or ask an agent to; Hull applies a saved change at once.", "toml settings file config"));
             v.push(set(Kind::Button("Show"), "open_folder", "Its folder", "Where Hull keeps its files.", "settings folder files"));
@@ -658,10 +676,10 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 46] = [
+    const SETTINGS: [&str; 49] = [
         "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "material", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
-        "dock_all_monitors", "dock_windows", "dock_apps", "dock_size", "dock_magnify", "dock_previews", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
-        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "sign_in", "cli_path",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
+        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "auto_update", "sign_in", "cli_path",
     ];
 
     /// Every setting as it is not when it comes.

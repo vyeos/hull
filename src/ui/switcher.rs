@@ -1,7 +1,8 @@
 //! The Alt+Tab switcher, driven by the keyboard layer: Alt+Tab opens it on the second window and moves on, Shift goes back,
 //! arrows move, releasing Alt (or Enter) switches, Esc cancels. Order: most recently activated first (Hull keeps that list
 //! from the shell hook), then the rest in z-order. A click on a card switches too. A grid of cards, each with a live preview of
-//! its window (a DWM thumbnail; a minimized window shows its icon) under its icon and title; it opens instantly (a key opens it).
+//! its window (a DWM thumbnail; a minimized window shows its icon, or its last picture when the settings say so) under its
+//! icon and title; it opens instantly (a key opens it).
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -132,11 +133,12 @@ fn render(a: &mut App) {
     let mut cards = Vec::new();
     let mut previews: Vec<(HWND, R)> = Vec::new();
     let dest = sw.hwnd;
-    // Each window's shape, for its preview.
+    // Each window's shape, for its preview. Windows keeps a minimized window's last picture, at its full size.
+    let last = super::config::get().dock_preview_minimized;
     let shapes: Vec<Option<(i32, i32)>> = items
         .iter()
         .enumerate()
-        .map(|(i, t)| if i >= first_row * cols && i < (first_row + rows) * cols && !t.minimized { sw.thumbs.source_size(dest, t.hwnd) } else { None })
+        .map(|(i, t)| if i >= first_row * cols && i < (first_row + rows) * cols && (last || !t.minimized) { sw.thumbs.source_size(dest, t.hwnd) } else { None })
         .collect();
     for t in &items {
         let k = t.hwnd.0 as isize;

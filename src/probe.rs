@@ -27,6 +27,7 @@ pub fn run(part: &str, args: &[String]) {
         "startup" => startup(),
         "taskbars" => taskbars(),
         "tray" => tray(args),
+        "update" => update(),
         "all" => {
             for p in ["mode", "tasks", "audio", "brightness", "status", "notify", "startup", "taskbars"] {
                 println!("\n===== {p} =====");
@@ -36,9 +37,20 @@ pub fn run(part: &str, args: &[String]) {
             apps(&["10".to_string()]);
         }
         _ => {
-            eprintln!("unknown part '{part}'. Parts: mode tasks apps files search audio brightness status notify startup taskbars tray all");
+            eprintln!("unknown part '{part}'. Parts: mode tasks apps files search audio brightness status notify startup taskbars tray update all");
         }
     })
+}
+
+/// Asks GitHub, and tries this version's download and its check. Nothing is installed.
+fn update() {
+    use sys::update as u;
+    println!("installed by the installer: {}", u::installed());
+    println!("newer than {}: {:?}", env!("CARGO_PKG_VERSION"), u::newer());
+    if let Some(v) = u::parse(env!("CARGO_PKG_VERSION")) {
+        println!("this version's installer, downloaded and checked: {:?}", u::fetch(v));
+        u::clean();
+    }
 }
 
 fn mode() {

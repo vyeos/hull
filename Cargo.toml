@@ -1,6 +1,6 @@
 [package]
 name = "hull"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 default-run = "hull"
 description = "A Windows shell in Rust: dock, top bar, search, control centre, notifications"
@@ -21,6 +21,9 @@ windows = { version = "0.62", features = [
     # Wi-Fi networks, Bluetooth audio, project to a screen, the trackpad.
     "Win32_NetworkManagement_WiFi",
     "Win32_NetworkManagement_Ndis",
+    # Updates: asking GitHub, and the checksum of what comes.
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_KernelStreaming",
     "Win32_Devices_Display",

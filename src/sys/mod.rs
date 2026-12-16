@@ -26,3 +26,4 @@ pub mod touchpad;
 pub mod wifi;
 pub mod tray;
 pub mod tray_find;
+pub mod update;

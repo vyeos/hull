@@ -56,6 +56,8 @@ material = "mica"        # mica | mica-alt | acrylic | solid: the dock, the bar 
 auto_hide = false
 hide_delay = 500         # ms it stays after the pointer leaves
 instant = false          # auto-hidden, it comes and goes at once: no slide, no hide_delay
+hide_minimized = false   # true: minimized windows are not on the dock
+preview_minimized = false # true: they show their last picture in previews and Alt+Tab
 size = "medium"          # small | medium | large
 start_button = "windows" # windows | search | hull | image | none
 edge = "bottom"          # bottom | top | left | right
@@ -87,6 +89,9 @@ dnd = false              # do not disturb: notifications go quietly to the panel
 
 [clipboard]
 history = true           # Win+V lists what was copied (memory only)
+
+[updates]
+automatic = false        # ask GitHub once a day, and update while nobody is at the PC
 
 [control_centre]
 controls = ["wifi:m", "bluetooth:m", "dark", "volume", "|", "mixer:xl"]  # sizes s, m, l, xl; "|" begins a page
@@ -120,7 +125,7 @@ The Settings window has six pages:
 | Control centre | Which controls it has, and where its button is |
 | Notifications | Do not disturb, where notifications and volume appear |
 | Shortcuts | The trackpad's taps, and every command's keys |
-| System | What Hull replaces, starting at sign-in, the clipboard, the settings file |
+| System | What Hull replaces, starting at sign-in, the clipboard, updates, the settings file |
 
 - **Search** (the field at the top, Ctrl+F, or just type) finds every setting, item, theme and shortcut, with its control
   right there.
@@ -131,6 +136,12 @@ The Settings window has six pages:
 - **Keys**: Tab and the arrows go through everything, Space or Enter presses, left and right change a choice or a slider,
   Delete puts a setting back (or takes an item off), Ctrl+left and right move an item in the picture, Ctrl+Tab or
   Ctrl+1 to 6 change the page, Esc leaves the search, then the window.
+
+**Updates** (Settings > System) are off at first, and Hull then goes online only when you press Check. With "Update
+automatically" on, Hull asks GitHub once a day for a newer release. Once nobody has touched the PC for five minutes and
+nothing is full-screen, it downloads the installer, compares it with the release's `SHA256SUMS` and runs it. The dock and
+the bar are gone for a few seconds, then the new Hull starts. Only a Hull that its installer put there can do this, not the
+portable zip or your own build.
 
 `hull settings <page>` and `hull reset <page>` take the ids `layout`, `look`, `control`, `notifications`, `shortcuts` and
 `system`; the earlier names (`appearance`, `dock`, `topbar`, `items`, `general`) still work.
@@ -288,7 +299,7 @@ Shortcuts with `--win-keys`: Win (search), Win+E (files), Win+D (desktop), Win+R
 Win+N (notifications), Win+Z (snap layouts), Win+M (minimise all), Win+1..9 (dock apps), Win+arrows (snap).
 
 Other commands: `hull selftest <part>` (see below), `hull probe <part>` (tries one part with no UI: mode, tasks, apps, search, audio, brightness, status,
-notify, startup, taskbars, tray, all), `hull startup` (lists startup apps; `--run` starts them, Shell mode only),
+notify, startup, taskbars, tray, update, all), `hull startup` (lists startup apps; `--run` starts them, Shell mode only),
 `hull settings`, `hull stop`, `hull --restore` (brings Explorer's taskbar back if anything went wrong), `hull --shots <folder>` (saves a picture of each
 window and quits; nothing is taken over). `--shots <folder> use-settings` tries the Settings window out, only with
 `APPDATA` pointing at a folder named hull-test.
@@ -359,8 +370,12 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   A browser's profiles share its tile; a site installed as an app has its own.
 - **Window previews** (`[dock] previews`): rest on a tile for 0.4 s and the window's live picture rises above it; the
   next tile's shows at once. Click it to go to the window, × or a middle click closes it.
+- **Preview minimized windows** (`[dock] preview_minimized`, off by default): they show their last picture in the dock's
+  previews and in Alt+Tab, where they otherwise say "Minimized". One never shown yet has a card with its icon.
 - **Magnification** (`[dock] magnify`, 0 to 100, a slider in Settings): tiles grow under the pointer and push their
   neighbours aside.
+- **Hide minimized windows** (`[dock] hide_minimized`, off by default): the dock leaves them out. Alt+Tab and Task View
+  still have them, and so does the menu of their app's tile. A click on a pinned app brings its minimized window back.
 - **Drag a tile** to reorder. **Drag files onto a tile**: held there a moment, its window comes forward; dropped, the
   files open in that app.
 

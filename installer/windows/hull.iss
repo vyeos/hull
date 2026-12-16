@@ -86,6 +86,11 @@ function NeedsAddPath(Dir: String): Boolean;
 var
   Path: String;
 begin
+  // Hull updating itself: whether it is on PATH is a setting of its own, and stays as it is.
+  if ExpandConstant('{param:KEEPPATH|0}') = '1' then begin
+    Result := False;
+    exit;
+  end;
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Path) then begin
     Result := True;
     exit;

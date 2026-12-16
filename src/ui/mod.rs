@@ -55,6 +55,7 @@ pub mod snap_picker;
 pub mod switcher;
 pub mod taskbar;
 pub mod topbar;
+pub mod update;
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -359,6 +360,7 @@ pub fn run(opts: Options) {
     // The command line asks the Hull that runs (not the ones started for pictures or a test).
     if opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots") {
         crate::ipc::serve();
+        update::start();
         spawn("hull-launcher", crate::cli::refresh_launcher);
     }
     crate::log!("ready");
@@ -820,7 +822,7 @@ fn place_bars() {
 /// Nothing shows on the dock now.
 fn dock_empty(a: &App) -> bool {
     let c = config::get();
-    c.dock_is_empty() || (c.start_button == "none" && (3..config::ZONE_COUNT).all(|z| c.zone(z).is_empty()) && c.dock_pinned.is_empty() && a.taskbar.tasks.is_empty())
+    c.dock_is_empty() || (c.start_button == "none" && (3..config::ZONE_COUNT).all(|z| c.zone(z).is_empty()) && c.dock_pinned.is_empty() && !taskbar::any_window(&a.taskbar))
 }
 
 /// The dock or the bar came to hold nothing, or something again: hidden, or back with its strip.
@@ -994,6 +996,16 @@ fn install_open_settings_message() {
     let _ = open_settings_message();
 }
 
+thread_local! {
+    /// The screen a full-screen app covers (see `fullscreen_check`).
+    static FULL: std::cell::Cell<Option<(i32, i32, i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a full-screen app (a game, a video) is in front.
+pub fn fullscreen() -> bool {
+    FULL.with(|f| f.get()).is_some()
+}
+
 /// Hides the bars and the island while a full-screen app (a game, a video) is in front, as Windows' taskbar does.
 pub fn fullscreen_check() {
     let fg = unsafe { GetForegroundWindow() };
@@ -1013,11 +1025,8 @@ pub fn fullscreen_check() {
             (r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom).then_some(s)
         })
         .flatten();
-    thread_local! {
-        static LAST: std::cell::Cell<Option<(i32, i32, i32, i32)>> = const { std::cell::Cell::new(None) };
-    }
     let key = full.map(|r| (r.left, r.top, r.right, r.bottom));
-    if LAST.with(|l| l.replace(key)) == key {
+    if FULL.with(|l| l.replace(key)) == key {
         return;
     }
     crate::log!("full-screen app in front: {}", full.is_some());

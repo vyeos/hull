@@ -226,10 +226,12 @@ fn render(a: &mut App) {
     let scale = p.surf.scale;
     let px = |v: f32| (v * scale).round() as i32;
     let one = wins.len() == 1;
-    let minimized = |w: HWND| unsafe { IsIconic(w).as_bool() };
+    // Minimized windows without a picture here: all of them, unless the settings ask for the last one Windows kept.
+    let last = super::config::get().dock_preview_minimized;
+    let bare: Vec<bool> = wins.iter().map(|w| unsafe { IsIconic(*w).as_bool() } && !(last && p.thumbs.source_size(hwnd, *w).is_some())).collect();
     // One window: the picture's shape follows it. Several: all the same size, in the room beside the dock.
     let (cols, (pw, ph), wins) = if one {
-        let (sw, sh) = if minimized(wins[0]) { (MAX_W, MAX_H * 0.5) } else { p.thumbs.source_size(hwnd, wins[0]).map(|(w, h)| (w as f32, h as f32)).unwrap_or((MAX_W, MAX_H)) };
+        let (sw, sh) = if bare[0] { (MAX_W, MAX_H * 0.5) } else { p.thumbs.source_size(hwnd, wins[0]).map(|(w, h)| (w as f32, h as f32)).unwrap_or((MAX_W, MAX_H)) };
         let k = (MAX_W / sw).min(MAX_H / sh).min(1.0);
         (1, ((sw * k).max(120.0), (sh * k).max(60.0)), wins)
     } else {
@@ -291,10 +293,10 @@ fn render(a: &mut App) {
                     }
                     c.icon(icon::CLOSE, x.cx(), x.cy(), 12.0, if on_close { draw::hex(0xffffff, 1.0) } else { theme::muted() }, 1.8);
                 }
-                // Under the live picture: the panel's well (it shows while DWM fills in, and for a minimized window).
+                // Under the live picture: the panel's well (it shows while DWM fills in, and for a minimized window without one).
                 let pic = pic(*cell);
                 c.rrect(pic.x, pic.y, pic.w, pic.h, 8.0, theme::fill());
-                if minimized(wins[i]) {
+                if bare[i] {
                     c.text("Minimized", pic.x, pic.y, pic.w, pic.h, &Text::new(12.0, theme::muted()).center());
                 }
             }
@@ -309,7 +311,7 @@ fn render(a: &mut App) {
     // The live pictures, at their places in our pixels (DWM draws them over ours).
     let mut live = Vec::new();
     if t >= 0.6 {
-        for (w, cell) in wins.iter().zip(&cells).filter(|(w, _)| !minimized(**w)) {
+        for ((w, cell), _) in wins.iter().zip(&cells).zip(&bare).filter(|(_, bare)| !**bare) {
             let pic = pic(*cell);
             let (sw, sh) = p.thumbs.source_size(hwnd, *w).map(|(w, h)| (w as f32, h as f32)).unwrap_or((MAX_W, MAX_H));
             let (fx, fy, fw, fh) = thumbs::fit(sw, sh, pic.x + slide, pic.y + lift, pic.w, pic.h);

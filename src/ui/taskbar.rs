@@ -120,8 +120,23 @@ impl Tile {
     }
 }
 
-/// The dock's tiles in order, for the windows `keep` allows (pinned apps not running show on every dock).
+/// Whether the settings keep this window off the dock: it is minimized, and those are hidden.
+fn hidden(t: &Task) -> bool {
+    t.minimized && super::config::get().dock_hide_minimized
+}
+
+/// Whether the dock has any window to show.
+pub fn any_window(tb: &Taskbar) -> bool {
+    tb.tasks.iter().any(|t| !hidden(t))
+}
+
+/// The dock's tiles in order, for the windows `keep` allows, without the minimized ones when the settings hide them.
 fn tiles(tb: &Taskbar, pins: &[String], keep: impl Fn(&Task) -> bool) -> Vec<Tile> {
+    all_tiles(tb, pins, |t| !hidden(t) && keep(t))
+}
+
+/// As `tiles`, with the minimized windows whatever the settings say (pinned apps not running show on every dock).
+fn all_tiles(tb: &Taskbar, pins: &[String], keep: impl Fn(&Task) -> bool) -> Vec<Tile> {
     let windows: Vec<&Task> = tb.tasks.iter().filter(|t| keep(t)).collect();
     let of: Vec<(Option<usize>, Option<String>)> = windows
         .iter()
@@ -533,6 +548,12 @@ fn windows_of(a: &App, dock: HWND, hit: Hit) -> Vec<HWND> {
     all.into_iter().find(|t| t.is(hit)).map(|t| t.windows.iter().map(|w| w.hwnd).collect()).unwrap_or_default()
 }
 
+/// All the windows of a tile's app, on every screen, hidden ones too.
+fn all_windows_of(a: &App, hit: Hit) -> Vec<HWND> {
+    let all = all_tiles(&a.taskbar, &super::config::get().dock_pinned, |_| true);
+    all.into_iter().find(|t| t.is(hit)).map(|t| t.windows.iter().map(|w| w.hwnd).collect()).unwrap_or_default()
+}
+
 /// The one of these windows that was used last. `mru` has the latest first. Pure.
 fn latest(windows: &[HWND], mru: &[HWND]) -> Option<HWND> {
     mru.iter().find(|h| windows.contains(h)).or(windows.first()).copied()
@@ -557,8 +578,23 @@ pub fn activate_nth(n: usize) {
                 None => sys::tasks::activate(latest_of(h)),
             }
         }
-        Some(Hit::Pin(i)) => launch_pin(i, &[]),
+        Some(Hit::Pin(i)) => open_pin(i),
         _ => {}
+    }
+}
+
+/// A click on the `i`th pinned app, which shows no window: its minimized window comes back when the settings hide those
+/// (the one used last), else it starts.
+fn open_pin(i: usize) {
+    let pins = super::config::get().dock_pinned;
+    let back = with_app(|a| {
+        let windows: Vec<HWND> = all_tiles(&a.taskbar, &pins, hidden).into_iter().filter(|t| t.pin == Some(i)).flat_map(|t| t.windows).map(|w| w.hwnd).collect();
+        latest(&windows, &a.mru)
+    })
+    .flatten();
+    match back {
+        Some(h) => sys::tasks::activate(h),
+        None => launch_pin(i, &[]),
     }
 }
 
@@ -1219,7 +1255,7 @@ fn on_click(hwnd: HWND, x: i32, y: i32, right: bool) {
         }
         Hit::Task(_) | Hit::Pin(_) if right => tile_menu(hwnd, hit),
         Hit::Task(h) => click_task(h),
-        Hit::Pin(i) => launch_pin(i, &[]),
+        Hit::Pin(i) => open_pin(i),
     }
 }
 
@@ -1245,8 +1281,9 @@ fn tile_menu(dock: HWND, hit: Hit) {
     let own = super::pins::own_exe();
     let Some((key, pinned, window, windows, name, logo)) = with_app(|a| {
         let tb = &a.taskbar;
-        let all = tiles(tb, &pins, |_| true);
-        let tile = all.iter().find(|t| t.is(hit))?.clone();
+        // The app's hidden minimized windows too: they can be brought back from here.
+        let all = all_tiles(tb, &pins, |_| true);
+        let tile = all.iter().find(|t| t.is(hit) || matches!(hit, Hit::Pin(i) if t.pin == Some(i)))?.clone();
         let id_of = |t: &Task| tb.app_ids.get(&(t.hwnd.0 as isize)).cloned().flatten();
         let key = tile.pin.and_then(|i| pins.get(i).cloned()).or_else(|| tile.task.as_ref().and_then(|t| super::pins::key_of(t.exe.as_deref(), id_of(t).as_deref(), &own)));
         let name = match (&key, &tile.task) {
@@ -1371,6 +1408,7 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
     const HSHELL_WINDOWCREATED: usize = 1;
     const HSHELL_WINDOWDESTROYED: usize = 2;
     const HSHELL_WINDOWACTIVATED: usize = 4;
+    const HSHELL_GETMINRECT: usize = 5;
     const HSHELL_REDRAW: usize = 6;
     const HSHELL_APPCOMMAND: usize = 12;
     const HSHELL_RUDEAPPACTIVATED: usize = 0x8004;
@@ -1387,7 +1425,14 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
             with_app(|a| gdi::invalidate(a.taskbar.hwnd));
             super::topbar::refresh();
             super::fullscreen_check();
+            // The window in front may have been minimized, or come back: its tile goes or returns now, not at the next
+            // fallback refresh.
+            if super::config::get().dock_hide_minimized {
+                refresh_tasks_soon();
+            }
         }
+        // A window is being minimized or restored.
+        HSHELL_GETMINRECT if super::config::get().dock_hide_minimized => refresh_tasks_soon(),
         HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_REDRAW | HSHELL_FLASH => refresh_tasks_soon(),
         HSHELL_APPCOMMAND => {
             // Only reaches us when no other shell took the key (Shell mode): the media and volume keys.
@@ -1412,6 +1457,9 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
 fn on_tick() {
     super::idle::tick();
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if N.load(std::sync::atomic::Ordering::Relaxed) % 60 == 59 {
+        super::update::tick();
+    }
     // The file edited by hand (Settings applies its own changes at once): every other second, as asking the disk is the
     // dearest thing done here while idle.
     if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 1 {
@@ -1538,9 +1586,9 @@ fn move_tile(h: Hit, before: Option<Hit>) {
             let Hit::Task(w) = h else { return };
             with_app(|a| {
                 // The app's windows go together.
-                let mine = windows_of(a, HWND::default(), Hit::Task(w));
+                let mine = all_windows_of(a, Hit::Task(w));
                 let next = match before {
-                    Some(h @ Hit::Task(_)) => windows_of(a, HWND::default(), h),
+                    Some(h @ Hit::Task(_)) => all_windows_of(a, h),
                     _ => Vec::new(),
                 };
                 let tb = &mut a.taskbar;

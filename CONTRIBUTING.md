@@ -64,7 +64,7 @@ does it underneath. Read the part you are about to change: much of this is undoc
 - **It stays out of the way.** Nothing runs while nothing happens: no polling where Windows can tell us, no drawing when
   nothing changed. Slow calls go to a worker thread, never on the UI thread.
 - **It stays small.** A new dependency needs a good reason. Hull has one: the `windows` crate and its family.
-- **It stays private.** No network requests, and notification texts, window titles and network names never go to the log.
+- **It stays private.** No network requests but the updates somebody asked for (`src/sys/update.rs`), and notification texts, window titles and network names never go to the log.
 - **Motion is short** (under 300 ms), and nothing a key opens animates.
 - **Words are plain.** Say what a thing does, in the interface and in the code.
 

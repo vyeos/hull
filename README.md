@@ -17,7 +17,7 @@ A dock, a top bar, one search box, a control centre, notifications and Task View
 </p>
 
 - **Small.** One 3.5 MB program. No Electron, no web view, no background services.
-- **Private.** It makes no network requests of its own: no telemetry, no account, no update pings.
+- **Private.** No telemetry, no account. Hull goes online only to update itself, and only if you ask it to.
 - **Reversible.** Quit Hull and Windows' taskbar, Start and everything else is back as it was, even after a crash.
 - **Yours.** Nine themes, every edge of the screen, and one plain settings file that applies as you save it.
 
@@ -26,7 +26,9 @@ A dock, a top bar, one search box, a control centre, notifications and Task View
 Download [**hull-windows-x64-setup.exe**](https://github.com/vyeos/hull/releases/latest/download/hull-windows-x64-setup.exe)
 and run it. It needs Windows 11 on an x64 PC, and no administrator rights.
 
-Or from a terminal (run it again to update):
+To update, press **Check** in Settings > System, or switch on **Update automatically** there (it is off at first).
+
+Or install from a terminal (run it again to update):
 
 ```powershell
 irm https://raw.githubusercontent.com/vyeos/hull/main/scripts/install.ps1 | iex
