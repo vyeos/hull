@@ -1162,6 +1162,12 @@ pub fn drop_hover(dock: HWND, tile: Option<Hit>) {
     });
 }
 
+/// The tray icons on the dock under `pt`, in order: their places in the tray and on the screen, in pixels.
+pub fn tray_icons_at(a: &App, pt: (i32, i32)) -> Vec<(usize, RECT)> {
+    let Some(v) = a.taskbar.views.iter().find(|v| super::topbar::over(&v.rest, pt, 6)) else { return Vec::new() };
+    v.hits.iter().filter_map(|(r, h)| if let Hit::Item(super::topbar::Hit::Tray(i)) = h { Some((*i, to_screen(v, *r))) } else { None }).collect()
+}
+
 /// A tile's place on the screen, in pixels, on one dock, while it shows.
 fn tile_rect(dock: HWND, hit: Hit) -> Option<RECT> {
     with_app(|a| {
@@ -1420,7 +1426,9 @@ fn on_tick() {
     if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 == 4 {
         with_app(|a| a.taskbar.pics.retain(|_, p| p.is_some()));
     }
-    sys::tray::tick();
+    if sys::tray::tick() {
+        super::traysync::look(std::time::Duration::from_millis(300));
+    }
     sys::appbar::keep_hidden();
     super::topbar::refresh();
     super::island::tick();
@@ -1435,9 +1443,28 @@ fn on_tick() {
     let _ = (n, hwnd);
     // Re-read the slower status every 30 seconds.
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 == 29 {
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n % 30 == 29 {
         super::quick::refresh_async();
     }
+    if n % 120 == 119 {
+        super::traysync::look(std::time::Duration::ZERO);
+    }
+}
+
+/// The tray's icons changed: whatever shows them (the bar, the dock, the arrow's panel) draws again.
+pub fn tray_changed() {
+    let on_dock = super::config::get().zone_of("tray").is_some_and(|z| z > 2);
+    with_app(|a| {
+        gdi::invalidate(a.topbar.hwnd);
+        if on_dock {
+            gdi::invalidate(a.taskbar.hwnd);
+        }
+        // After them: they sort the icons between themselves and the panel.
+        if a.topbar.flyout_open() {
+            gdi::invalidate(a.topbar.flyout_hwnd());
+        }
+    });
 }
 
 fn on_mail() {
@@ -1763,7 +1790,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         super::WM_HULL_TRAY => {
-            with_app(|a| gdi::invalidate(a.topbar.hwnd));
+            tray_changed();
             // Balloons programs asked for become Hull banners.
             let balloons: Vec<tray::Balloon> = tray::MODEL.with(|m| std::mem::take(&mut m.borrow_mut().balloons));
             for b in balloons {

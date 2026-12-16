@@ -74,6 +74,32 @@ pub fn shell_item(parse_name: &str, max: u32) -> Option<Arc<Image>> {
     }
 }
 
+/// A picture as an icon, which the caller owns.
+pub fn to_icon(i: &Image) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+    // Icons keep their colours whole, not multiplied by how see-through they are.
+    let mut px = i.px.clone();
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a > 0 {
+            for c in &mut p[..3] {
+                *c = (*c as u32 * 255 / a).min(255) as u8;
+            }
+        }
+    }
+    // All of it shows, as far as its own transparency goes (rows of a mask end on 16 bits).
+    let mask = vec![0u8; (i.w.div_ceil(16) * 2 * i.h) as usize];
+    unsafe {
+        let colour = CreateBitmap(i.w as i32, i.h as i32, 1, 32, Some(px.as_ptr() as *const _));
+        let mask = CreateBitmap(i.w as i32, i.h as i32, 1, 1, Some(mask.as_ptr() as *const _));
+        let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmColor: colour, hbmMask: mask, ..Default::default() });
+        let _ = DeleteObject(colour.into());
+        let _ = DeleteObject(mask.into());
+        icon.ok()
+    }
+}
+
 /// A picture file, scaled down to fit `max` pixels.
 pub fn from_file(path: &str, max: u32) -> Option<Arc<Image>> {
     decode(&std::fs::read(path).ok()?, max)

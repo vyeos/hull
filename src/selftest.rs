@@ -125,6 +125,7 @@ pub fn run(part: &str, args: &[String]) {
     match part {
         "tray" => tray(args.iter().any(|a| a == "--alone")),
         "tray-client" => tray_client(),
+        "tray-silent" => tray_silent(),
         "keys" => keys(args.iter().any(|a| a == "--edge")),
         "dummy" => dummy(),
         "launch" => launch(args.iter().any(|a| a == "--with-ui")),
@@ -209,11 +210,92 @@ fn tray_client() {
     pump_for(200);
 }
 
+const SILENT_UID: u32 = 9;
+
+/// The other test program: adds its icon once and never hears that there is a new tray, as programs made with
+/// native-windows-gui do (its window goes by their name, so that Hull knows how it takes clicks). Ends when clicked.
+fn tray_silent() {
+    use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+    static CLICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_USER + 102 {
+            if l.0 as u32 == WM_LBUTTONUP {
+                CLICKED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let hwnd = make_window(w!("NativeWindowsGuiWindow"), w!("Hull silent tray test"), Some(proc_), WS_OVERLAPPED, WS_EX_TOOLWINDOW, (0, 0, 0, 0));
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: SILENT_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_USER + 102,
+        hIcon: unsafe { LoadIconW(None, IDI_WARNING).unwrap_or_default() },
+        ..Default::default()
+    };
+    for (i, c) in "Hull silent test".encode_utf16().enumerate() {
+        nid.szTip[i] = c;
+    }
+    println!("added {}", unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() });
+    let _ = std::io::stdout().flush();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(40) && !CLICKED.load(std::sync::atomic::Ordering::SeqCst) {
+        pump_for(50);
+    }
+    if CLICKED.load(std::sync::atomic::Ordering::SeqCst) {
+        println!("clicked");
+        let _ = std::io::stdout().flush();
+    }
+    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+}
+
+/// The icon of a program that does not answer (`silent`, running since before Hull's tray) is found in Windows' tray, with
+/// its picture, and takes a click.
+fn tray_silent_found(silent: &mut Child, lines: &Arc<Mutex<Vec<String>>>) {
+    use sys::tray::{Click, MODEL};
+    let pid = silent.id();
+    let place = || MODEL.with(|m| m.borrow().icons.iter().position(|i| util::window_pid(i.owner_hwnd()) == pid));
+    let sent = place().is_some();
+    let (icons, guids) = sys::tray::known();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(sys::tray_find::missing(&icons, &guids));
+    });
+    let mut found = None;
+    while found.is_none() && t.elapsed() < Duration::from_secs(10) {
+        pump_for(5);
+        found = rx.try_recv().ok();
+    }
+    let took = t.elapsed().as_millis();
+    let found = found.unwrap_or_default();
+    let all = found.len();
+    let ours = found.into_iter().find(|f| f.icon.is_some_and(|(h, _)| util::window_pid(HWND(sys::tray::widen(h) as *mut _)) == pid));
+    let ok = ours.is_some_and(|f| {
+        let (h, uid) = f.icon.unwrap_or_default();
+        util::with_mta(|| MODEL.with(|m| m.borrow_mut().adopt(h, uid, f.callback, &f.tip, || sys::image::decode(&f.picture, 16).and_then(|i| sys::image::to_icon(&i)))))
+    });
+    let picture = place().is_some_and(|i| MODEL.with(|m| m.borrow().icons[i].icon.is_some()));
+    check("an icon its program does not send again is found", !sent && ok && picture, format!("{took} ms, {all} missing in all, picture {picture}, sent by itself {sent}"));
+    if let Some(i) = place() {
+        sys::tray::click(i, Click::Left, 100, 100);
+        pump_for(500);
+    }
+    let heard = lines.lock().unwrap().iter().any(|l| l == "clicked");
+    check("and takes a click, and goes when its program removes it", heard && place().is_none(), format!("clicked {heard}, gone {}", place().is_none()));
+    let _ = silent.kill();
+}
+
 /// `alone`: answer programs without Explorer, as in Shell mode (Explorer misses the icons until the test ends and tells
 /// programs to add them again).
 fn tray(alone: bool) {
     use sys::tray::{Click, MODEL};
     let sink = make_window(w!("HullTraySink"), w!(""), Some(plain_proc), WS_POPUP, WS_EX_TOOLWINDOW, (0, 0, 0, 0));
+    let (mut silent, silent_lines) = helper("tray-silent");
+    pump_for(1500);
     let ours = match sys::tray::start(sink, WM_APP + 1, !alone) {
         Ok(h) => h,
         Err(e) => {
@@ -251,6 +333,12 @@ fn tray(alone: bool) {
     );
     let with_icon = MODEL.with(|m| m.borrow().icons.iter().filter(|i| i.icon.is_some()).count());
     check("icon pictures are copied", with_icon > 0, format!("{with_icon} of {n} have a picture"));
+
+    if alone {
+        let _ = silent.kill();
+    } else {
+        tray_silent_found(&mut silent, &silent_lines);
+    }
 
     let (mut child, lines) = helper("tray-client");
     let cpid = child.id();

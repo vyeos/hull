@@ -105,6 +105,14 @@ because `FindWindow` returns windows in z-order and ours is topmost.
   with `DrawIconEx`. Copy it with `CopyIcon` straight away, because the owner can destroy it at any time.
 - Balloons (`NIF_INFO`): Windows 10/11 normally turn these into toasts. As a tray host we receive the text and must show it ourselves.
 
+- Not every program hears `TaskbarCreated`: Stremio, and anything made with native-windows-gui, adds its icon once. Started
+  before Hull, its icon was in Windows' tray and never in Hull's. Explorer does not list its icons, but it keeps one key for
+  each there ever was (`HKCU\Control Panel\NotifyIconSettings`: program, `UID` or `IconGuid`, tooltip, a PNG), and
+  `Shell_NotifyIconGetRect` tells whether a window has that icon now, also while Explorer's taskbar is hidden. Hull asks
+  about every window of the programs that run (20 to 280 ms, on a worker), tells the ones it lacks `TaskbarCreated` once
+  more, and fills in what still does not come. Only the click message is missing then: it is known for that toolkit, and
+  for others a click opens the program.
+
 **Unknown:** RustyFiles' `tray_wire` notes that the trailing fields of the 24H2/26H2 wire format have not been captured. Hull
 parses the documented part only and never drops a message it cannot parse: it relays the raw bytes.
 

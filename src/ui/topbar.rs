@@ -166,15 +166,16 @@ pub struct Topbar {
     promoted: Vec<String>,
     promoted_read: Option<std::time::Instant>,
     flyout: Flyout,
-    /// A tray icon being dragged between the bar and the flyout.
+    /// A tray icon being dragged: between the bar and the flyout, or to another place among the others.
     drag: Option<TrayDrag>,
-    /// The bar's tray would take the icon being dragged (drawn with the accent).
-    tray_drop: bool,
+    /// The bar's tray would take the icon being dragged, in front of the one at this place (drawn with the accent).
+    tray_drop: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct TrayDrag {
-    idx: usize,
+    /// The icon's window and number: its place in the tray changes when another program adds or removes one.
+    who: (u32, u32),
     from_bar: bool,
     /// Where the press was (screen pixels); the drag starts once the pointer has moved a little.
     start: (i32, i32),
@@ -189,9 +190,9 @@ struct Flyout {
     hover: Option<usize>,
     anchor: Anchor,
     icons: Vec<usize>,
-    /// The panel on screen (pixels), and whether an icon dragged from the bar is over it.
+    /// The panel on screen (pixels), and the place in it an icon being dragged over it would take.
     panel: RECT,
-    drop_hot: bool,
+    drop_at: Option<usize>,
     /// The last press was the second of a double click.
     dbl: bool,
 }
@@ -215,9 +216,9 @@ impl Topbar {
             exes: HashMap::new(),
             promoted: Vec::new(),
             promoted_read: None,
-            flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_hot: false },
+            flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_at: None },
             drag: None,
-            tray_drop: false,
+            tray_drop: None,
         }
     }
 
@@ -408,7 +409,8 @@ fn app_name(h: HWND) -> String {
 }
 
 /// Which tray icons go on the bar (indexes into the tray model) and which into the flyout: the settings' per-program
-/// choices first, then all of them or the ones Windows itself shows on its taskbar.
+/// choices first, then all of them or the ones Windows itself shows on its taskbar. Both in the order they were dragged
+/// into, the ones never placed last.
 fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>) {
     let all = cfg.tray == "all";
     if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > 15) {
@@ -416,7 +418,9 @@ fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>)
         tb.promoted_read = Some(std::time::Instant::now());
     }
     let (mut bar, mut more) = (Vec::new(), Vec::new());
-    for (i, exe) in tray_icons(tb) {
+    let mut icons = tray_icons(tb);
+    icons.sort_by_key(|(_, exe)| cfg.tray_place(exe));
+    for (i, exe) in icons {
         let on_bar = if cfg.tray_show.contains(&exe) {
             true
         } else if cfg.tray_hide.contains(&exe) {
@@ -433,17 +437,21 @@ fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>)
 fn tray_icons(tb: &mut Topbar) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     tray::MODEL.with(|m| {
-        for (i, it) in m.borrow().icons.iter().enumerate() {
+        let m = m.borrow();
+        // A window's number can be another program's once it is gone.
+        tb.exes.retain(|owner, _| m.icons.iter().any(|i| i.owner == *owner));
+        for (i, it) in m.icons.iter().enumerate() {
             // Windows' own battery, volume and network are in the control centre's button.
             if it.hidden || it.is_windows_own() {
                 continue;
             }
-            let exe = tb
-                .exes
-                .entry(it.owner)
-                .or_insert_with(|| util::process_path(util::window_pid(it.owner_hwnd())).map(|p| util::file_name(&p).to_lowercase()).unwrap_or_default())
-                .clone();
-            out.push((i, exe));
+            if !tb.exes.contains_key(&it.owner) {
+                // One that cannot be read now is asked for again the next time.
+                if let Some(p) = util::process_path(util::window_pid(it.owner_hwnd())) {
+                    tb.exes.insert(it.owner, util::file_name(&p).to_lowercase());
+                }
+            }
+            out.push((i, tb.exes.get(&it.owner).cloned().unwrap_or_default()));
         }
     });
     out
@@ -485,7 +493,7 @@ pub struct Ctx {
     launcher_open: bool,
     clock: String,
     island_w: f32,
-    tray_drop: bool,
+    tray_drop: Option<usize>,
     airplane: bool,
     mic_off: bool,
     hotspot: bool,
@@ -724,8 +732,8 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
             hits.push((slot, Hit::Media));
         }
         "tray" => {
-            if cx.tray_drop {
-                // An icon from the flyout would land here.
+            if cx.tray_drop.is_some() {
+                // An icon being dragged would land here.
                 let rad = if cx.on_dock { 10.0 } else { 12.0 };
                 c.rrect(slot.x, slot.y, slot.w, slot.h, rad, theme::accent().alpha(0.14));
                 c.rrect_line(slot.x, slot.y, slot.w, slot.h, rad, theme::accent(), 1.2);
@@ -740,6 +748,12 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 });
                 hits.push((r, Hit::Tray(idx)));
                 tx += TRAY;
+            }
+            if let Some(at) = cx.tray_drop {
+                // And between these two.
+                let r = cx.slot(x + at.min(cx.on_bar.len().min(12)) as f32 * TRAY - 1.0, 2.0, cc);
+                let (dx, dy) = if v { (cx.half - 9.0, 0.0) } else { (0.0, cx.half - 9.0) };
+                c.rrect(r.x + dx, r.y + dy, r.w - dx * 2.0, r.h - dy * 2.0, 1.0, theme::accent());
             }
             if cx.more {
                 let r = cx.slot(tx, TRAY, cc);
@@ -1307,6 +1321,7 @@ fn open_flyout(anchor: Anchor, activate: bool) {
         gdi::invalidate(a.topbar.hwnd);
         gdi::invalidate(a.taskbar.hwnd);
     });
+    super::traysync::look(std::time::Duration::ZERO);
     draw::show(fh, true, activate);
     if activate {
         sys::tasks::activate(fh);
@@ -1320,10 +1335,29 @@ const TIMER_HELD: usize = 1;
 /// A click on a tray icon, for its program. The menu it opens goes where the pointer is, as on Windows' taskbar, and the
 /// dock or bar (and the tray's panel) stay out until that closes.
 fn tray_click(i: usize, what: tray::Click, flyout: bool) {
-    let Some(owner) = tray::MODEL.with(|m| m.borrow().icons.get(i).map(|t| t.owner_hwnd())) else { return };
+    let Some((owner, callback)) = tray::MODEL.with(|m| m.borrow().icons.get(i).map(|t| (t.owner_hwnd(), t.callback))) else { return };
+    if callback == 0 {
+        // Taken from what Windows keeps (see `traysync`), and how its program wants to hear of clicks is not known.
+        return open_program(owner);
+    }
     super::trayhold::begin(util::window_pid(owner), flyout);
     let (x, y) = cursor();
     tray::click(i, what, x, y);
+}
+
+/// Opens the program a window is of: its window when one is open, else as if started again, which makes most programs that
+/// live in the tray show theirs.
+fn open_program(owner: HWND) {
+    let pid = util::window_pid(owner);
+    if let Some(h) = with_app(|a| a.taskbar.tasks.iter().find(|t| t.pid == pid).map(|t| t.hwnd)).flatten() {
+        return sys::tasks::activate(h);
+    }
+    let Some(path) = util::process_path(pid) else { return };
+    super::spawn("hull-tray-open", move || {
+        if let Err(e) = sys::apps::run_program(&path, "") {
+            crate::log!("tray: {e}");
+        }
+    });
 }
 
 /// Where a tray icon is on the screen, for programs that ask (they open their panels there): on the bar or the dock, in the
@@ -1366,7 +1400,31 @@ pub fn tray_state() -> Vec<(String, &'static str)> {
 /// The program a tray icon belongs to (file name, lower case).
 fn exe_of_icon(tb: &Topbar, idx: usize) -> Option<String> {
     let owner = tray::MODEL.with(|m| m.borrow().icons.get(idx).map(|t| t.owner))?;
-    tb.exes.get(&owner).filter(|e| !e.is_empty()).cloned()
+    tb.exes.get(&owner).cloned()
+}
+
+/// What names an icon for as long as it is there, and where in the tray it is now.
+fn who_is(idx: usize) -> Option<(u32, u32)> {
+    tray::MODEL.with(|m| m.borrow().icons.get(idx).map(|t| (t.owner, t.uid)))
+}
+
+fn where_now(who: (u32, u32)) -> Option<usize> {
+    tray::MODEL.with(|m| m.borrow().icons.iter().position(|t| (t.owner, t.uid) == who))
+}
+
+/// The place among icons laid out in rows (or columns, `vert`) of `per` that a drop at `pt` is in front of: before the first
+/// one whose middle is past the pointer, in the pointer's own row. Pure.
+fn place_among(rects: &[RECT], pt: (i32, i32), vert: bool, per: usize) -> usize {
+    for (row, rs) in rects.chunks(per.max(1)).enumerate() {
+        let last = (row + 1) * per.max(1) >= rects.len();
+        let end = rs.iter().map(|r| if vert { r.right } else { r.bottom }).max().unwrap_or(0);
+        if !last && (if vert { pt.0 } else { pt.1 }) >= end {
+            continue;
+        }
+        let before = rs.iter().position(|r| if vert { pt.1 < (r.top + r.bottom) / 2 } else { pt.0 < (r.left + r.right) / 2 });
+        return row * per.max(1) + before.unwrap_or(rs.len());
+    }
+    0
 }
 
 fn cursor() -> (i32, i32) {
@@ -1377,8 +1435,34 @@ fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
-/// Where a dragged icon is: over the flyout's panel, and over a bar.
-fn drop_targets(a: &App, (x, y): (i32, i32)) -> (bool, bool) {
+/// Where a dragged icon would go: the place in the flyout's panel it is over, or the place among the bar's (or the dock's).
+fn drop_targets(a: &App, pt: (i32, i32)) -> (Option<usize>, Option<usize>) {
+    let (over_flyout, over_bar) = over_targets(a, pt);
+    if over_flyout {
+        let f = &a.topbar.flyout;
+        let px = |v: f32| ((v - FM) * f.surf.scale) as i32;
+        let rects: Vec<RECT> = f.hits.iter().map(|(r, _)| gdi::rect(f.panel.left + px(r.x), f.panel.top + px(r.y), f.panel.left + px(r.right()), f.panel.top + px(r.bottom()))).collect();
+        return (Some(place_among(&rects, pt, false, FCOLS)), None);
+    }
+    if !over_bar {
+        return (None, None);
+    }
+    let cfg = config::get();
+    let on_dock = cfg.zone_of("tray").is_some_and(|z| z > 2);
+    let icons = if on_dock { super::taskbar::tray_icons_at(a, pt) } else { bar_icons_at(a, pt) };
+    let rects: Vec<RECT> = icons.into_iter().map(|i| i.1).collect();
+    let edge = if on_dock { cfg.dock_edge } else { cfg.bar_edge };
+    (None, Some(place_among(&rects, pt, edge.vertical(), usize::MAX / 2)))
+}
+
+/// The tray icons on the bar under `pt`, in order: their places in the tray and on the screen, in pixels.
+fn bar_icons_at(a: &App, pt: (i32, i32)) -> Vec<(usize, RECT)> {
+    let Some(v) = a.topbar.views.iter().find(|v| over(&v.rest, pt, 6)) else { return Vec::new() };
+    v.hits.iter().filter_map(|(r, h)| if let Hit::Tray(i) = h { Some((*i, to_screen(v, *r))) } else { None }).collect()
+}
+
+/// Whether a point is over the flyout's panel, and over the bar with the tray.
+fn over_targets(a: &App, (x, y): (i32, i32)) -> (bool, bool) {
     let f = &a.topbar.flyout;
     let r = f.panel;
     let over_flyout = f.pres.open && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -1402,7 +1486,7 @@ pub fn drag_move() -> bool {
         if moved < need {
             return true;
         }
-        let Some(hi) = tray_icon(d.idx) else { return true };
+        let Some(hi) = where_now(d.who).and_then(tray_icon) else { return true };
         with_app(|a| {
             a.topbar.drag = Some(TrayDrag { active: true, ..d });
             for v in &mut a.topbar.views {
@@ -1417,10 +1501,9 @@ pub fn drag_move() -> bool {
         }
     }
     let ok = with_app(|a| {
-        let (over_flyout, over_bar) = drop_targets(a, pt);
-        let (fh, bh) = (d.from_bar && over_flyout, !d.from_bar && over_bar);
-        if a.topbar.flyout.drop_hot != fh {
-            a.topbar.flyout.drop_hot = fh;
+        let (fh, bh) = drop_targets(a, pt);
+        if a.topbar.flyout.drop_at != fh {
+            a.topbar.flyout.drop_at = fh;
             gdi::invalidate(a.topbar.flyout.hwnd);
         }
         if a.topbar.tray_drop != bh {
@@ -1428,7 +1511,7 @@ pub fn drag_move() -> bool {
             gdi::invalidate(a.topbar.hwnd);
             gdi::invalidate(a.taskbar.hwnd);
         }
-        fh || bh
+        fh.is_some() || bh.is_some()
     })
     .unwrap_or(false);
     super::ghost::move_to(pt.0, pt.1, ok);
@@ -1443,21 +1526,31 @@ pub fn drag_end() -> bool {
         return false;
     }
     super::ghost::hide();
-    let (to_flyout, to_bar, exe) = with_app(|a| {
+    let cfg = config::get();
+    let (to_flyout, to_bar, exe, there) = with_app(|a| {
         let (f, b) = drop_targets(a, pt);
-        a.topbar.flyout.drop_hot = false;
-        a.topbar.tray_drop = false;
+        a.topbar.flyout.drop_at = None;
+        a.topbar.tray_drop = None;
         gdi::invalidate(a.topbar.hwnd);
+        gdi::invalidate(a.taskbar.hwnd);
         gdi::invalidate(a.topbar.flyout.hwnd);
-        (d.from_bar && f, !d.from_bar && b, exe_of_icon(&a.topbar, d.idx))
+        let (bar, more) = split_tray(&mut a.topbar, &cfg);
+        let there: Vec<String> = if f.is_some() { more } else { bar }.into_iter().map(|i| exe_of_icon(&a.topbar, i).unwrap_or_default()).collect();
+        (f, b, where_now(d.who).and_then(|i| exe_of_icon(&a.topbar, i)), there)
     })
-    .unwrap_or((false, false, None));
-    if let Some(exe) = exe.filter(|_| to_flyout || to_bar) {
-        let hide = to_flyout;
+    .unwrap_or_default();
+    if let (Some(exe), Some(at)) = (exe, to_flyout.or(to_bar)) {
+        let hide = to_flyout.is_some();
+        // In front of the next one of another program; a program's own icons stay together.
+        let before = there.iter().skip(at).find(|e| **e != exe && !e.is_empty()).cloned();
+        let there: Vec<String> = there.into_iter().filter(|e| !e.is_empty()).collect();
         config::update(|c| {
-            c.tray_show.retain(|e| *e != exe);
-            c.tray_hide.retain(|e| *e != exe);
-            if hide { c.tray_hide.push(exe.clone()) } else { c.tray_show.push(exe.clone()) }
+            if hide == d.from_bar {
+                c.tray_show.retain(|e| *e != exe);
+                c.tray_hide.retain(|e| *e != exe);
+                if hide { c.tray_hide.push(exe.clone()) } else { c.tray_show.push(exe.clone()) }
+            }
+            c.place_tray(&exe, &there, before.as_deref());
         });
         crate::log!("tray: an icon was dragged {}", if hide { "into the flyout" } else { "onto the bar" });
         with_app(|a| {
@@ -1466,23 +1559,23 @@ pub fn drag_end() -> bool {
         });
         super::settings::refresh();
     }
-    if to_flyout {
+    if to_flyout.is_some() {
         // Stays open, as the tray it now is in.
         if let Some(fh) = with_app(|a| a.topbar.flyout.hwnd) {
             draw::show(fh, true, true);
             sys::tasks::activate(fh);
         }
-    } else if d.from_bar || to_bar {
+    } else if d.from_bar || to_bar.is_some() {
         close_flyout();
     }
     true
 }
 
-/// A press on a bar (or the dock): a tray icon can be dragged into the flyout.
+/// A press on a bar (or the dock): a tray icon can be dragged into the flyout, or to another place among the others.
 pub fn tray_press(h: Option<Hit>) {
     with_app(|a| {
         a.topbar.drag = match h {
-            Some(Hit::Tray(i)) => Some(TrayDrag { idx: i, from_bar: true, start: cursor(), active: false }),
+            Some(Hit::Tray(i)) => who_is(i).map(|who| TrayDrag { who, from_bar: true, start: cursor(), active: false }),
             _ => None,
         };
     });
@@ -1516,7 +1609,8 @@ fn render_flyout(a: &mut App) {
     let (w, h) = flyout_size(icons.len());
     let k = f.pres.t.value();
     let hover = f.hover;
-    let hot = f.drop_hot;
+    let drop_at = f.drop_at;
+    let hot = drop_at.is_some();
     let mut hits = Vec::new();
     let (ox, oy) = f.anchor.origin(w, h, FM);
     let (tx, ty) = f.anchor.toward(4.0 * (1.0 - k));
@@ -1540,6 +1634,11 @@ fn render_flyout(a: &mut App) {
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 }
                 hits.push((r, idx));
+            }
+            if let Some(at) = drop_at.filter(|_| !icons.is_empty()) {
+                // At the end of a full row it is after that row's last one.
+                let (col, row) = if at > 0 && at % FCOLS == 0 && at == icons.len() { (FCOLS, at / FCOLS - 1) } else { (at % FCOLS, at / FCOLS) };
+                c.rrect(FM + FPAD + col as f32 * FCELL - 1.0, FM + FPAD + row as f32 * FCELL + 7.0, 2.0, FCELL - 14.0, 1.0, theme::accent());
             }
         });
     });
@@ -1572,7 +1671,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_LBUTTONDOWN => {
             let (x, y) = util::lparam_point(lparam);
             if let Some((i, _)) = flyout_hit(x, y) {
-                with_app(|a| a.topbar.drag = Some(TrayDrag { idx: i, from_bar: false, start: cursor(), active: false }));
+                with_app(|a| a.topbar.drag = who_is(i).map(|who| TrayDrag { who, from_bar: false, start: cursor(), active: false }));
                 unsafe {
                     SetCapture(hwnd);
                 }
@@ -1803,5 +1902,26 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_icon_goes_between_two() {
+        // Two rows of three, 10 pixels each.
+        let r: Vec<RECT> = (0..5).map(|i| gdi::rect(i % 3 * 10, i / 3 * 10, i % 3 * 10 + 10, i / 3 * 10 + 10)).collect();
+        assert_eq!(place_among(&r, (2, 5), false, 3), 0);
+        assert_eq!(place_among(&r, (8, 5), false, 3), 1);
+        assert_eq!(place_among(&r, (99, 5), false, 3), 3, "the end of the first row");
+        assert_eq!(place_among(&r, (12, 15), false, 3), 4);
+        assert_eq!(place_among(&r, (99, 99), false, 3), 5);
+        assert_eq!(place_among(&[], (5, 5), false, 3), 0);
+        // Along one bar, however far from it the pointer is.
+        let col: Vec<RECT> = (0..3).map(|i| gdi::rect(0, i * 10, 10, i * 10 + 10)).collect();
+        assert_eq!(place_among(&col, (50, 12), true, usize::MAX / 2), 1);
+        assert_eq!(place_among(&col, (50, 99), true, usize::MAX / 2), 3);
     }
 }

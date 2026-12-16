@@ -70,6 +70,9 @@ pub struct Config {
     pub tray: String,
     pub tray_show: Vec<String>,
     pub tray_hide: Vec<String>,
+    /// The order tray icons were dragged into, on the bar and behind the arrow alike: programs that are not running keep
+    /// their place. The ones not here come after, as they came.
+    pub tray_order: Vec<String>,
     // [popups]
     /// Volume, brightness and confirmations: "top" (just below the bar) or "bottom" (just above the dock).
     pub osd_pos: String,
@@ -362,6 +365,7 @@ impl Default for Config {
             tray: "windows".into(),
             tray_show: Vec::new(),
             tray_hide: Vec::new(),
+            tray_order: Vec::new(),
             osd_pos: "top".into(),
             note_pos: "top".into(),
             dnd: false,
@@ -450,6 +454,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.tray = d.tray;
             c.tray_show = d.tray_show;
             c.tray_hide = d.tray_hide;
+            c.tray_order = d.tray_order;
         }
         "control" => c.controls = d.controls,
         "shortcuts" => {
@@ -582,7 +587,7 @@ impl Config {
         o += &format!("# Items: {}\n", BAR_ITEMS.iter().map(|b| item_name(b.0)).collect::<Vec<_>>().join(", "));
         o += &format!("left = {}\ncenter = {}\nright = {}\n", z(&self.left), z(&self.center), z(&self.right));
         o += &format!("tray = {}   # windows (Windows' choice), all\n", q(&self.tray));
-        o += &format!("tray_show = {}   # programs always on the bar, e.g. [\"discord.exe\"]\ntray_hide = {}   # programs always behind the arrow\n", l(&self.tray_show), l(&self.tray_hide));
+        o += &format!("tray_show = {}   # programs always on the bar, e.g. [\"discord.exe\"]\ntray_hide = {}   # programs always behind the arrow\ntray_order = {}   # the order they were dragged into\n", l(&self.tray_show), l(&self.tray_hide), l(&self.tray_order));
         o += "\n[popups]\n";
         o += &format!("osd = {}   # volume, brightness, confirmations: top (below the bar), bottom (above the dock)\n", q(&self.osd_pos));
         o += &format!("notifications = {}   # top (from the island), top-right, bottom-right\n", q(&self.note_pos));
@@ -639,6 +644,35 @@ impl Config {
             5 => &mut self.dock_far_left,
             _ => &mut self.dock_far_right,
         }
+    }
+
+    /// Puts a program's tray icon in front of `before`'s (None: after the last one), among the programs `there` in the order
+    /// they show. Programs that are not running keep their place among the others. Pure.
+    pub fn place_tray(&mut self, exe: &str, there: &[String], before: Option<&str>) {
+        let mut order = std::mem::take(&mut self.tray_order);
+        order.retain(|e| e != exe);
+        // Those that show and were never placed: each after the one it shows after.
+        let mut at = 0;
+        for e in there.iter().filter(|e| *e != exe) {
+            match order.iter().position(|o| o == e) {
+                Some(i) => at = i + 1,
+                None => {
+                    order.insert(at, e.clone());
+                    at += 1;
+                }
+            }
+        }
+        let to = match before {
+            Some(b) => order.iter().position(|o| o == b),
+            None => there.iter().rev().find(|e| *e != exe).and_then(|l| order.iter().position(|o| o == l)).map(|i| i + 1),
+        };
+        order.insert(to.unwrap_or(order.len()), exe.to_string());
+        self.tray_order = order;
+    }
+
+    /// Where a program comes in the order the tray was put in (last, when it was never placed). Pure.
+    pub fn tray_place(&self, exe: &str) -> usize {
+        self.tray_order.iter().position(|e| e == exe).unwrap_or(usize::MAX)
     }
 
     /// Moves an item to the end of a zone (None removes it). An item is in one place at a time.
@@ -720,6 +754,7 @@ impl Config {
                 ("topbar", "right") => c.right = zone(arr()),
                 ("topbar", "tray") => c.tray = s,
                 ("topbar", "tray_show") => c.tray_show = arr().into_iter().map(|x| x.to_lowercase()).collect(),
+                ("topbar", "tray_order") => c.tray_order = arr().into_iter().map(|x| x.to_lowercase()).collect(),
                 ("topbar", "tray_hide") => c.tray_hide = arr().into_iter().map(|x| x.to_lowercase()).collect(),
                 ("takeover", "enabled") => c.takeover = flag(),
                 ("takeover", "alt_tab") => c.take_alt_tab = flag(),
@@ -926,6 +961,7 @@ mod tests {
         c.font = "Inter".into();
         c.icon_color = Some(0xf59e0b);
         c.tray_show = vec!["discord.exe".into()];
+        c.tray_order = vec!["steam.exe".into(), "discord.exe".into()];
         (c.dock_instant, c.bar_instant) = (true, true);
         c.center = vec![];
         c.takeover = false;
@@ -984,6 +1020,29 @@ mod tests {
         // Unknown controls are dropped when read.
         let p = Config::parse("[control_centre]\ncontrols = [\"wifi\", \"teleport\"]\n");
         assert_eq!(p.controls, vec!["wifi"]);
+    }
+
+    #[test]
+    fn tray_icons_keep_the_place_they_were_given() {
+        let mut c = Config::default();
+        let shows = |c: &Config, v: &[&str]| {
+            let mut v = list(v);
+            v.sort_by_key(|e| c.tray_place(e));
+            v
+        };
+        // Nothing placed yet: as they came. Epic goes between the two.
+        c.place_tray("epic", &list(&["steam", "drive"]), Some("drive"));
+        assert_eq!(shows(&c, &["steam", "drive", "epic"]), ["steam", "epic", "drive"]);
+        // Epic quits and is started again, last in the tray: it is where it was.
+        assert_eq!(shows(&c, &["drive", "steam"]), ["steam", "drive"]);
+        assert_eq!(shows(&c, &["drive", "steam", "epic"]), ["steam", "epic", "drive"]);
+        // The others change places while it is not running: it stays next to the one it was after.
+        c.place_tray("drive", &list(&["steam", "drive"]), Some("steam"));
+        assert_eq!(shows(&c, &["steam", "drive", "epic"]), ["drive", "steam", "epic"]);
+        // At the end, after one that was never placed.
+        c.place_tray("steam", &list(&["drive", "epic", "new"]), None);
+        assert_eq!(shows(&c, &["new", "steam", "epic", "drive"]), ["drive", "epic", "new", "steam"]);
+        assert_eq!(Config::parse(&c.to_toml()), c);
     }
 
     #[test]

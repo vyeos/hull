@@ -44,6 +44,7 @@ pub mod popup;
 pub mod screens;
 pub mod power_menu;
 pub mod trayhold;
+pub mod traysync;
 pub mod warm;
 pub mod quick;
 pub mod remote;
@@ -308,6 +309,8 @@ pub fn run(opts: Options) {
         if let Err(e) = sys::tray::start(tb_hwnd, WM_HULL_TRAY, !shell) {
             crate::log!("tray host failed: {e}");
         }
+        // Once the programs that listen have sent theirs.
+        traysync::look(std::time::Duration::from_millis(2500));
     }
     let media_keys = opts.osd && (opts.hide_taskbar || shell);
     // Hull shows volume and brightness itself: Windows' own pop-up stays minimized.

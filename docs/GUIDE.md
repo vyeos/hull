@@ -80,6 +80,7 @@ right = ["tray", "awake", "control", "bell"]
 tray = "windows"         # windows (Windows' choice, the rest behind an arrow) | all
 tray_show = []           # programs always on the bar, e.g. ["discord.exe"]
 tray_hide = []           # programs always behind the arrow
+tray_order = []          # the order tray icons were dragged into
 
 [popups]
 dnd = false              # do not disturb: notifications go quietly to the panel
@@ -298,7 +299,7 @@ window and quits; nothing is taken over). `--shots <folder> use-settings` tries 
 
 | Command | What it proves |
 |---|---|
-| `hull selftest tray` | Programs' `Shell_NotifyIcon` calls reach Hull (icon, tip, picture), a click reaches the program, removal works; `--alone` answers without Explorer, as in Shell mode |
+| `hull selftest tray` | Programs' `Shell_NotifyIcon` calls reach Hull (icon, tip, picture), a click reaches the program, removal works; an icon its program sent before Hull started, and never again, is found; `--alone` answers without Explorer, as in Shell mode |
 | `hull selftest keys --edge` | Win, Win+R (and typing a search), Win+A, Win+N, Win+arrows, Win+Z, Alt+Tab (open, cancel, switch, switch back), Win+1, Win+D, Win+E, drag-to-edge; no taken key reaches the app; no key left held |
 | `hull selftest launch` | A Store app, a desktop app from its shortcut and a Control Panel item start and show their windows |
 | `hull selftest takeover` | Every part on with Explorer hidden underneath (see above) |
@@ -396,7 +397,9 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   say.
 - **Tray icons** take a click, a double click and a right click as on Windows' taskbar. While a menu or panel an icon
   opened is showing, the dock or the bar (and the arrow's panel) stays out. Explorer's own old battery, sound and network
-  icons are left out; `hull tray` lists every icon and where it is.
+  icons are left out; `hull tray` lists every icon and where it is. Drag an icon to put it anywhere among the others, or
+  in or out of the arrow's panel: its program keeps that place, also when it is closed and started again. An icon that
+  Windows has and Hull was not told of (some programs send theirs only once) is found and shown too.
 - Drag one from the bar onto the arrow's flyout to hide it there, or from the flyout onto the bar.
 - **Items** (desktops, the app in front, the clock, search, now playing, tray, Wi-Fi and the rest, the bell and the
   control centre's toggles) go on the bar or the dock (see "Where things go"). Drag them along the bar or the dock to order them, from one to the other, or well away (half

@@ -220,6 +220,31 @@ impl TrayModel {
         true
     }
 
+    /// Fills in an icon its program did not send (or sent in part), from what Windows keeps about it. Returns whether that
+    /// changed anything.
+    pub fn adopt(&mut self, owner: u32, uid: u32, callback: u32, tip: &str, picture: impl FnOnce() -> Option<HICON>) -> bool {
+        let pos = self.icons.iter().position(|i| i.owner == owner && i.uid == uid);
+        let mut changed = pos.is_none();
+        let at = pos.unwrap_or_else(|| {
+            self.icons.push(TrayIcon { owner, uid, guid: None, callback: 0, icon: None, tip: String::new(), version: 0, hidden: false });
+            self.icons.len() - 1
+        });
+        let it = &mut self.icons[at];
+        if it.icon.is_none() {
+            it.icon = picture();
+            changed |= it.icon.is_some();
+        }
+        if it.callback == 0 && callback != 0 {
+            it.callback = callback;
+            changed = true;
+        }
+        if it.tip.is_empty() {
+            it.tip = tip.to_string();
+        }
+        self.generation += changed as u64;
+        changed
+    }
+
     /// Icons whose owner window is gone (the program crashed without removing them).
     pub fn drop_dead(&mut self) -> bool {
         let before = self.icons.len();
@@ -265,7 +290,7 @@ pub fn explorer_tray(ours: Option<HWND>) -> Option<HWND> {
     }
 }
 
-fn taskbar_created_msg() -> u32 {
+pub fn taskbar_created_msg() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
@@ -303,6 +328,21 @@ fn announce_to_programs(ours: HWND) {
     }
 }
 
+/// Whether Hull hosts the tray beside Explorer's.
+pub fn relaying() -> bool {
+    HOST.with(|h| h.borrow().as_ref().is_some_and(|h| h.relay))
+}
+
+/// The icons Hull has in full (a picture, and a way to click them): their windows and numbers, and the GUIDs of those that
+/// go by one.
+pub fn known() -> (Vec<(u32, u32)>, Vec<[u8; 16]>) {
+    MODEL.with(|m| {
+        let m = m.borrow();
+        let full = || m.icons.iter().filter(|i| i.icon.is_some() && i.callback != 0);
+        (full().map(|i| (i.owner, i.uid)).collect(), full().filter_map(|i| i.guid).collect())
+    })
+}
+
 /// Starts the tray host on this thread (it must pump messages). `notify` receives `notify_msg` whenever the icons change.
 pub fn start(notify: HWND, notify_msg: u32, relay: bool) -> windows::core::Result<HWND> {
     unsafe {
@@ -333,20 +373,23 @@ unsafe extern "system" fn plain_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 }
 
 /// Keeps our window first in line (Explorer restarting puts a new `Shell_TrayWnd` in front) and drops icons of dead programs.
-/// Call about once a second.
-pub fn tick() {
-    let Some(ours) = HOST.with(|h| h.borrow().as_ref().map(|h| h.hwnd)) else { return };
+/// Call about once a second. True when Explorer's had been in front: icons may have gone to it meanwhile.
+pub fn tick() -> bool {
+    let Some(ours) = HOST.with(|h| h.borrow().as_ref().map(|h| h.hwnd)) else { return false };
+    let mut behind = false;
     unsafe {
         // Raise ours again only when Explorer's new tray got in front (Explorer restarted). Another host in front (RustyFiles'
         // dock) is left there: both relay to Explorer, and two hosts fighting for the front would make icons hop between them.
         let first = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
         if first != ours && util::is_explorer_window(first) {
             let _ = SetWindowPos(ours, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            behind = true;
         }
     }
     if MODEL.with(|m| m.borrow_mut().drop_dead()) {
         announce();
     }
+    behind
 }
 
 /// Stops the host: our window first, then the broadcast, so programs re-add their icons to whoever is the tray now.
@@ -570,6 +613,19 @@ mod tests {
         let del = parse_notify(&block(NIM_DELETE, 5, 1, 0, "")).unwrap();
         model.apply(&del, |_| None);
         assert!(model.icons.is_empty());
+    }
+
+    #[test]
+    fn an_icon_nobody_sent_is_filled_in_once() {
+        let mut model = TrayModel::default();
+        assert!(model.adopt(5, 1, 0x466, "A", || None));
+        assert_eq!((model.icons.len(), model.icons[0].callback, model.icons[0].tip.as_str()), (1, 0x466, "A"));
+        assert!(!model.adopt(5, 1, 0x9, "B", || None), "nothing new");
+        // Its program says something about it after all.
+        let modify = parse_notify(&block(NIM_MODIFY, 5, 1, NIF_MESSAGE | NIF_TIP, "B")).unwrap();
+        model.apply(&modify, |_| None);
+        assert_eq!((model.icons.len(), model.icons[0].tip.as_str()), (1, "B"));
+        assert_ne!(model.icons[0].callback, 0x466, "the program's own word counts");
     }
 
     #[test]
