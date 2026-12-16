@@ -171,6 +171,8 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "clock_24h" => c.clock_24h,
         "dock_auto_hide" => c.dock_auto_hide,
         "bar_auto_hide" => c.bar_auto_hide,
+        "dock_instant" => c.dock_instant,
+        "bar_instant" => c.bar_instant,
         "dock_reserve" => c.dock_reserve,
         "dock_previews" => c.dock_previews,
         "dock_apps" => c.dock_apps,
@@ -196,6 +198,8 @@ pub fn flip(c: &mut Config, key: &str) {
         "clock_24h" => &mut c.clock_24h,
         "dock_auto_hide" => &mut c.dock_auto_hide,
         "bar_auto_hide" => &mut c.bar_auto_hide,
+        "dock_instant" => &mut c.dock_instant,
+        "bar_instant" => &mut c.bar_instant,
         "dock_reserve" => &mut c.dock_reserve,
         "dock_previews" => &mut c.dock_previews,
         "dock_apps" => &mut c.dock_apps,
@@ -426,7 +430,10 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
         toggle("dock_auto_hide", "Hide until I touch the edge", "The dock slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.dock_auto_hide {
-        v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it.", "delay auto-hide"));
+        v.push(toggle("dock_instant", "Show and hide instantly", "The dock is there the moment the pointer touches the edge and gone the moment it leaves: no slide, no wait.", "instant at once animation speed fast delay auto-hide"));
+        if !c.dock_instant {
+            v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it.", "delay auto-hide"));
+        }
     } else {
         v.push(toggle("dock_reserve", "Keep windows off it", "Windows stop at the dock. Off: it floats over them.", "take up space reserve float maximised"));
     }
@@ -467,7 +474,10 @@ fn bar_rows(c: &Config, st: &State) -> Vec<Row> {
         toggle("bar_auto_hide", "Hide until I touch the edge", "The bar slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.bar_auto_hide {
-        v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it.", "delay auto-hide"));
+        v.push(toggle("bar_instant", "Show and hide instantly", "The bar is there the moment the pointer touches the edge and gone the moment it leaves: no slide, no wait.", "instant at once animation speed fast delay auto-hide"));
+        if !c.bar_instant {
+            v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it.", "delay auto-hide"));
+        }
     } else {
         v.push(toggle("bar_reserve", "Keep windows off it", "Windows stop at the bar. Off: it floats over them.", "take up space reserve float maximised"));
     }
@@ -648,9 +658,9 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 44] = [
-        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "material", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
-        "dock_all_monitors", "dock_windows", "dock_apps", "dock_size", "dock_magnify", "dock_previews", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
+    const SETTINGS: [&str; 46] = [
+        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "material", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_size", "dock_magnify", "dock_previews", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
         "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "sign_in", "cli_path",
     ];
 

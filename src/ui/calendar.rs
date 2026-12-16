@@ -155,6 +155,19 @@ pub fn open() {
     with_app(|a| gdi::invalidate(a.topbar.hwnd));
 }
 
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.calendar.open || !a.calendar.t.done() {
+        return;
+    }
+    a.calendar.open = true;
+    a.calendar.t.set(1.0);
+    render(a);
+    a.calendar.open = false;
+    a.calendar.t.set(0.0);
+    render(a);
+}
+
 pub fn close() {
     with_app(|a| {
         let c = &mut a.calendar;
@@ -195,8 +208,7 @@ fn render(a: &mut App) {
     if !c.open && c.t.done() {
         gdi::hide(c.hwnd);
         if c.surf.w > 0 {
-            c.surf.release();
-            super::idle::trim_soon();
+            c.surf.rest();
         }
         return;
     }

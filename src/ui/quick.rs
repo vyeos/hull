@@ -230,7 +230,6 @@ pub struct Quick {
     looking: bool,
     pin: Option<(String, bool)>,
     sound: mixer::Sound,
-    pics: std::collections::HashMap<String, Option<sys::tasks::Picture>>,
     projection: Option<extra::Projection>,
     screens: u32,
     layouts: Vec<extra::Layout>,
@@ -290,7 +289,6 @@ impl Quick {
             looking: false,
             pin: None,
             sound: Default::default(),
-            pics: Default::default(),
             projection: None,
             screens: 1,
             layouts: Vec::new(),
@@ -632,6 +630,18 @@ fn open_at(animate: bool, items: &[&str]) {
     draw::show(hwnd, true, true);
     sys::tasks::activate(hwnd);
     with_app(|a| redraw(a));
+}
+
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.quick.pres.open || !a.quick.pres.gone() {
+        return;
+    }
+    a.quick.h.set(0.0);
+    a.quick.pres.show(false);
+    render(a);
+    a.quick.pres.hide(false);
+    render(a);
 }
 
 /// A control on the bar with a page of its own: opens the control centre there, or closes it when that page shows.
@@ -1735,8 +1745,7 @@ fn render(a: &mut App) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if q.surf.w > 0 {
-            q.surf.release();
-            super::idle::trim_soon();
+            q.surf.rest();
         }
         q.editing = false;
         q.detail = None;
@@ -1783,7 +1792,7 @@ fn render(a: &mut App) {
     let controls = config::get().controls;
     q.page = q.page.min(view::pages(&controls) - 1);
     let sound = q.sound.clone();
-    let pics = sound.apps.iter().map(|x| if x.path.is_empty() { None } else { *q.pics.entry(x.path.clone()).or_insert_with(|| sys::tasks::file_picture(&x.path, 32)) }).collect();
+    let pics = sound.apps.iter().map(|x| if x.path.is_empty() { super::icons::Icon::None } else { super::icons::get(&x.path, 32) }).collect();
     let mut v = View {
         snap: s.clone(),
         vol: a.taskbar.volume,

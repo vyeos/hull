@@ -208,8 +208,7 @@ pub fn commit() {
     let picked = with_app(|a| {
         gdi::hide(a.switcher.hwnd);
         a.switcher.thumbs.clear();
-        a.switcher.surf.release();
-        super::idle::trim_soon();
+        a.switcher.surf.rest();
         a.switcher.items.get(a.switcher.sel).map(|t| t.hwnd)
     })
     .flatten();
@@ -222,8 +221,7 @@ pub fn cancel() {
     with_app(|a| {
         gdi::hide(a.switcher.hwnd);
         a.switcher.thumbs.clear();
-        a.switcher.surf.release();
-        super::idle::trim_soon();
+        a.switcher.surf.rest();
     });
 }
 

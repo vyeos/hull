@@ -8,7 +8,6 @@
 //! The text box is Hull's own (no EDIT control): typed characters arrive as `WM_CHAR`, Backspace and Ctrl+Backspace delete,
 //! Ctrl+V pastes.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -18,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::anim::{self, Curve, Tween};
 use super::draw::{self, R, Surface, Text, icon, theme};
 use super::commands::{self, Command};
+use super::icons::{self, Icon};
 use super::{App, calc, config, gdi, looks, with_app};
 use crate::sys::apps::{self, Entry};
-use crate::sys::tasks::Picture;
 use crate::util;
 
 const W: f32 = 640.0;
@@ -156,7 +155,6 @@ pub struct Launcher {
     caret: bool,
     surf: Surface,
     rows: Vec<(R, usize)>,
-    pics: HashMap<String, Option<Picture>>,
     origin: (i32, i32),
     /// The window that was in front: what is picked from the clipboard is pasted there.
     before: HWND,
@@ -176,7 +174,6 @@ impl Launcher {
             caret: true,
             surf: Surface::new(hwnd),
             rows: Vec::new(),
-            pics: HashMap::new(),
             origin: (0, 0),
             before: HWND::default(),
         }
@@ -237,9 +234,8 @@ pub fn close() {
             let _ = KillTimer(Some(a.launcher.hwnd), TIMER_CARET);
             let _ = ShowWindow(a.launcher.hwnd, SW_HIDE);
         }
-        // Its picture goes; the next open draws a new one (a millisecond or two).
-        a.launcher.surf.release();
-        super::idle::trim_soon();
+        // Its picture goes; the next open draws a new one.
+        a.launcher.surf.rest();
         gdi::invalidate(a.taskbar.hwnd);
     });
 }
@@ -461,23 +457,10 @@ fn render(a: &mut App) {
     let n = l.results.len();
     let shown = n.clamp(1, ROWS);
     let h = INPUT_H + 1.0 + 8.0 + ROW * shown as f32 + 8.0 + 1.0 + FOOT;
-    // Pictures for the visible rows, fetched once per name.
     let sc = l.scroll.value();
     let first = (sc / ROW).floor().max(0.0) as usize;
     let frac = sc - first as f32 * ROW;
     let scrolling = !l.scroll.done();
-    for item in l.results.iter().skip(first).take(ROWS + 1) {
-        match item {
-            Item::Entry(e) if !l.pics.contains_key(&e.name) => {
-                let p = picture_source(e).and_then(|s| crate::sys::tasks::file_picture(&s, 48));
-                l.pics.insert(e.name.clone(), p);
-            }
-            Item::Window(_, _, Some(exe)) if !l.pics.contains_key(exe) => {
-                l.pics.insert(exe.clone(), crate::sys::tasks::file_picture(exe, 48));
-            }
-            _ => {}
-        }
-    }
     let query = l.query.clone();
     let mode = split(&query).0;
     let cfg = config::get();
@@ -485,7 +468,6 @@ fn render(a: &mut App) {
     let sel = l.sel;
     let results: Vec<Item> = l.results.iter().skip(first).take(ROWS + 1).cloned().collect();
     let list = R::new(M, M + INPUT_H + 1.0 + 8.0, W, ROW * shown as f32);
-    let pics = &l.pics;
     let mut rows = Vec::new();
     l.surf.draw(W + M * 2.0, h + M * 2.0, |c| {
         c.panel(M, M, W, h, 16.0);
@@ -541,10 +523,7 @@ fn render(a: &mut App) {
             let ib = R::new(r.x + 10.0, r.cy() - 13.0, 26.0, 26.0);
             let (kind, sub) = match item {
                 Item::Entry(e) => {
-                    match pics.get(&e.name).copied().flatten() {
-                        Some(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 24.0, 1.0),
-                        None => c.letter_tile(&e.name, ib, 7.0),
-                    }
+                    picture(c, ib, picture_of(item), &e.name);
                     (if e.is_app { "App" } else { "File" }, if e.is_app { String::new() } else { folder_of(e) })
                 }
                 Item::Cmd(cmd) => {
@@ -563,11 +542,8 @@ fn render(a: &mut App) {
                     glyph(c, ib, icon::SETTINGS);
                     ("Settings", String::new())
                 }
-                Item::Window(_, title, exe) => {
-                    match exe.as_ref().and_then(|e| pics.get(e)).copied().flatten() {
-                        Some(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 24.0, 1.0),
-                        None => c.letter_tile(title, ib, 7.0),
-                    }
+                Item::Window(_, title, _) => {
+                    picture(c, ib, picture_of(item), title);
                     ("Window", String::new())
                 }
                 Item::Theme(t) => {
@@ -652,6 +628,42 @@ fn render(a: &mut App) {
 
 fn kbd_width(k: &str) -> f32 {
     (draw::measure(k, &Text::new(11.0, theme::muted()).mono()) + 10.0).max(20.0)
+}
+
+/// The shell's picture of a row (None: rows of its kind have none).
+fn picture_of(item: &Item) -> Icon {
+    match item {
+        Item::Entry(e) => picture_source(e).map_or(Icon::None, |s| icons::get(&s, 48)),
+        Item::Window(_, _, Some(exe)) => icons::get(exe, 48),
+        _ => Icon::None,
+    }
+}
+
+/// A row's picture in `b`: plain while it is on its way, the first letter of its name when there is none.
+fn picture(c: &mut draw::Canvas, b: R, p: Icon, name: &str) {
+    match p {
+        Icon::Ready(p) => c.picture(p, b.x + 1.0, b.y + 1.0, 24.0, 1.0),
+        Icon::Coming => c.rrect(b.x, b.y, b.w, b.h, 7.0, theme::fill()),
+        Icon::None => c.letter_tile(name, b, 7.0),
+    }
+}
+
+/// Asks for the pictures of the rows that show when it opens, and of the next few.
+pub fn fetch_pictures(a: &App) {
+    for item in a.launcher.results.iter().take(ROWS * 3) {
+        picture_of(item);
+    }
+}
+
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.launcher.open {
+        return;
+    }
+    a.launcher.open = true;
+    render(a);
+    a.launcher.open = false;
+    a.launcher.surf.rest();
 }
 
 /// A small tile with an icon, for what has no picture of its own.

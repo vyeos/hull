@@ -212,6 +212,17 @@ pub fn toggle_panel() {
     with_app(|a| gdi::invalidate(a.topbar.hwnd));
 }
 
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.notif.pres.open || !a.notif.pres.gone() {
+        return;
+    }
+    a.notif.pres.show(false);
+    render(a);
+    a.notif.pres.hide(false);
+    render(a);
+}
+
 pub fn close(animate: bool) {
     with_app(|a| {
         if !a.notif.pres.open {
@@ -244,8 +255,7 @@ fn render(a: &mut App) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if n.surf.w > 0 {
-            n.surf.release();
-            super::idle::trim_soon();
+            n.surf.rest();
         }
         return;
     }

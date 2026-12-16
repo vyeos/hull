@@ -151,6 +151,19 @@ pub fn open(header: (String, String, Option<Mark>), entries: Vec<Entry>, at: At,
     crate::sys::tasks::activate(hwnd);
 }
 
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.menu.open || !a.menu.t.done() {
+        return;
+    }
+    a.menu.open = true;
+    a.menu.t.set(1.0);
+    render(a);
+    a.menu.open = false;
+    a.menu.t.set(0.0);
+    render(a);
+}
+
 /// Closes it (the close animation runs; `closed` runs now).
 pub fn close() {
     let closed = with_app(|a| {
@@ -176,9 +189,7 @@ fn render(a: &mut App) {
     if !m.open && m.t.done() {
         gdi::hide(m.hwnd);
         if m.surf.w > 0 {
-            // Its picture is gone: what it used goes back to Windows.
-            m.surf.release();
-            super::idle::trim_soon();
+            m.surf.rest();
         }
         return;
     }

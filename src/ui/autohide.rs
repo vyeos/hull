@@ -5,8 +5,9 @@
 //! dragged, to take it. While something is dragged both bars are out, whatever the settings.
 //!
 //! A strip two pixels thick, invisible, lies along each hidden bar's edge: the pointer touching it wakes the polling
-//! (every 80 ms) that shows the bar and hides it again; once both bars are hidden and still, the polling stops, so an
-//! auto-hidden bar costs nothing while the pointer is elsewhere. Opening the launcher or a panel by key wakes it too.
+//! (every 80 ms; every 15 for a bar that comes and goes at once) that shows the bar and hides it again; once both bars are
+//! hidden and still, the polling stops, so an auto-hidden bar costs nothing while the pointer is elsewhere. Opening the
+//! launcher or a panel by key wakes it too.
 
 use std::time::{Duration, Instant};
 
@@ -40,18 +41,19 @@ impl Reveal {
         self.enabled && !self.t.done()
     }
 
-    fn want(&mut self, show: bool, linger_ms: u32) -> bool {
+    /// `instant`: at once, with no slide and no wait.
+    fn want(&mut self, show: bool, linger_ms: u32, instant: bool) -> bool {
         if show {
             self.out_since = None;
             if self.t.target() < 0.5 {
-                self.t.to(1.0, 200, Curve::Out);
+                if instant { self.t.set(1.0) } else { self.t.to(1.0, 200, Curve::Out) }
                 return true;
             }
             return false;
         }
         let since = *self.out_since.get_or_insert_with(Instant::now);
-        if self.t.target() > 0.5 && since.elapsed() >= Duration::from_millis(linger_ms as u64) {
-            self.t.to(0.0, 160, Curve::Out);
+        if self.t.target() > 0.5 && (instant || since.elapsed() >= Duration::from_millis(linger_ms as u64)) {
+            if instant { self.t.set(0.0) } else { self.t.to(0.0, 160, Curve::Out) }
             return true;
         }
         false
@@ -86,7 +88,9 @@ fn screens_with(bottom: bool) -> Vec<RECT> {
 unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
+            // Looked at now, not at the next turn of the polling: the bar starts to move as the pointer arrives.
             wake();
+            poll();
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -139,18 +143,25 @@ fn place_edges() {
     });
 }
 
+/// How often the pointer is looked at while a hidden bar is out, in ms: every frame for one that goes at once.
+fn pace() -> u32 {
+    let c = super::config::get();
+    if (c.dock_auto_hide && c.dock_instant) || (c.bar_auto_hide && c.bar_instant) { 15 } else { 80 }
+}
+
 /// Starts the polling (the pointer reached an edge, or a key opened something a hidden bar belongs to).
 pub fn wake() {
     if POLLING.with(|p| p.replace(true)) {
         return;
     }
-    with_app(|a| unsafe {
-        if a.dock_reveal.enabled || a.bar_reveal.enabled {
-            let _ = SetTimer(Some(a.taskbar.hwnd), TIMER_AUTOHIDE, 80, None);
-        } else {
-            POLLING.with(|p| p.set(false));
-        }
+    let on = with_app(|a| {
+        let on = a.dock_reveal.enabled || a.bar_reveal.enabled;
+        on && unsafe { SetTimer(Some(a.taskbar.hwnd), TIMER_AUTOHIDE, pace(), None) } != 0
     });
+    // Not started (nothing hides, or Hull was in the middle of something): the next touch of the edge tries again.
+    if on != Some(true) {
+        POLLING.with(|p| p.set(false));
+    }
 }
 
 fn sleep_(a: &App) {
@@ -181,7 +192,7 @@ pub fn configure(a: &mut App) {
     unsafe {
         if dock || bar {
             POLLING.with(|p| p.set(true));
-            let _ = SetTimer(Some(a.taskbar.hwnd), TIMER_AUTOHIDE, 80, None);
+            let _ = SetTimer(Some(a.taskbar.hwnd), TIMER_AUTOHIDE, pace(), None);
         } else {
             let _ = KillTimer(Some(a.taskbar.hwnd), TIMER_AUTOHIDE);
         }
@@ -230,7 +241,7 @@ pub fn poll() {
             let over = at_edge(&ds, cfg.dock_edge, &pt, 2) || (shown && at_edge(&ds, cfg.dock_edge, &pt, t));
             let keep = a.launcher.open || a.peek.showing() || host == Some(Host::Dock) || (shown && menu);
             held |= dragging || (!dock_empty && keep);
-            if a.dock_reveal.want(dragging || (!dock_empty && (over || keep)), cfg.dock_hide_delay) {
+            if a.dock_reveal.want(dragging || (!dock_empty && (over || keep)), cfg.dock_hide_delay, cfg.dock_instant) {
                 gdi::invalidate(a.taskbar.hwnd);
             }
         }
@@ -240,7 +251,7 @@ pub fn poll() {
             let over = at_edge(&bs, cfg.bar_edge, &pt, 2) || (shown && at_edge(&bs, cfg.bar_edge, &pt, t));
             let keep = host == Some(Host::Bar) || (shown && menu);
             held |= dragging || (!bar_empty && keep);
-            if a.bar_reveal.want(dragging || (!bar_empty && (over || keep)), cfg.bar_hide_delay) {
+            if a.bar_reveal.want(dragging || (!bar_empty && (over || keep)), cfg.bar_hide_delay, cfg.bar_instant) {
                 gdi::invalidate(a.topbar.hwnd);
                 gdi::invalidate(a.island.hwnd);
             }
@@ -256,6 +267,14 @@ pub fn poll() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_once_or_after_a_while() {
+        let mut r = Reveal { enabled: true, ..Reveal::new() };
+        assert!(!r.want(false, 60_000, false), "it stays for a while");
+        assert!(r.want(false, 60_000, true) && r.value() == 0.0 && !r.moving(), "gone, with nothing in between");
+        assert!(r.want(true, 60_000, true) && r.value() == 1.0 && !r.moving());
+    }
 
     #[test]
     fn edges() {

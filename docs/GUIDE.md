@@ -55,6 +55,7 @@ material = "mica"        # mica | mica-alt | acrylic | solid: the dock, the bar 
 [dock]
 auto_hide = false
 hide_delay = 500         # ms it stays after the pointer leaves
+instant = false          # auto-hidden, it comes and goes at once: no slide, no hide_delay
 size = "medium"          # small | medium | large
 start_button = "windows" # windows | search | hull | image | none
 edge = "bottom"          # bottom | top | left | right
@@ -70,6 +71,7 @@ pinned = []              # programs' paths, or Store apps' IDs ("Microsoft.Windo
 [topbar]
 auto_hide = false
 hide_delay = 500
+instant = false
 edge = "top"             # top | bottom | left | right
 # Items: desktops, app, island, clock, search, media, tray, awake, control (the control centre), bell, and most of the control centre's controls
 left = ["desktops", "app"]
@@ -431,8 +433,9 @@ Written, not yet tried on a second screen (this machine has one).
 ## Idle, and if Hull dies
 
 Hull draws nothing while the screen is off, redraws only what changed, and an auto-hidden bar wakes from a two-pixel
-strip at its edge instead of polling the mouse. After start-up and after Task View or Settings close, it gives unused
-memory back to Windows. Measured idle (15 Dec 2026, nobody at the PC): 5 to 7 million cycles a second, about 0.3% of one core.
+strip at its edge instead of polling the mouse. Every panel is drawn once, unseen, right after Hull starts (`ui/warm.rs`),
+and the memory they need, about 60 MB in all, is kept from being paged out while Hull is idle (`ui/idle.rs`), so the first
+click after a long while is answered as fast as any other. `hull selftest speed` measures it. Measured idle (15 Dec 2026, nobody at the PC): 5 to 7 million cycles a second, about 0.3% of one core.
 
 A guard process (`hull --guard`, started by Hull) waits for Hull to end. If it did not end cleanly, the guard brings back
 Explorer's taskbar, the work area and the snap settings; after a crash at least a minute in, it starts Hull again once.

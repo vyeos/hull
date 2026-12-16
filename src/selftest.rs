@@ -7,6 +7,8 @@
 //!   accepts only during a self-test. `--edge` also drags the test window to the top edge (drag-to-edge snapping).
 //! - `launch`: starts a Store app, a desktop app from its shortcut and a Control Panel item the way the launcher does,
 //!   waits for their windows and closes them.
+//! - `speed`: how long panels take to open, straight after they were used and after a rest, as the settings file has Hull
+//!   look; and how long the UI thread is ever busy while nothing is asked of it. Takes nothing over.
 //! - `banner`: Hull runs with banners on; a test notification is posted through Windows, Hull's banner must show it; the
 //!   notification is removed again.
 //!
@@ -138,6 +140,7 @@ pub fn run(part: &str, args: &[String]) {
         }
         "banner" => banner(),
         "panels" => panels(),
+        "speed" => speed(),
         "show-desktop" => {
             unsafe {
                 let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -145,7 +148,7 @@ pub fn run(part: &str, args: &[String]) {
             show_desktop_check(HWND::default());
             finish();
         }
-        _ => println!("hull selftest tray | keys [--edge] | launch | banner"),
+        _ => println!("hull selftest tray | keys [--edge] | launch | banner | panels | speed"),
     }
 }
 
@@ -1175,6 +1178,79 @@ fn panels() {
     ui::run(ui::Options { win_keys: true, no_startup: true, quit_after: Some(60), sample_notes: 14, ..Default::default() });
     let _ = driver.join();
     sys::keys::accept_test_input(false);
+    finish();
+}
+
+/// Page faults of this process so far: memory it touched that Windows had to bring back.
+fn faults() -> u32 {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    let mut m = PROCESS_MEMORY_COUNTERS::default();
+    let n = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    unsafe {
+        let _ = GetProcessMemoryInfo(windows::Win32::System::Threading::GetCurrentProcess(), &mut m, n);
+    }
+    m.PageFaultCount
+}
+
+/// Runs `f` on the UI thread: how long it waited for its turn, how long it took (ms), and the page faults meanwhile.
+fn timed(f: impl FnOnce() + Send + 'static) -> Option<(f64, f64, u32)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = Instant::now();
+    ui::ui_call(move || {
+        let (start, before) = (Instant::now(), faults());
+        f();
+        let _ = tx.send(((start - asked).as_secs_f64() * 1000.0, start.elapsed().as_secs_f64() * 1000.0, faults() - before));
+    });
+    rx.recv_timeout(Duration::from_secs(10)).ok()
+}
+
+fn speed() {
+    let driver = std::thread::spawn(|| {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(12)); // the index is ready and start-up has settled
+        for id in ["search", "control", "notifications", "calendar", "power-menu"] {
+            let open = |rest: u64| {
+                std::thread::sleep(Duration::from_millis(rest));
+                let t = timed(move || {
+                    ui::commands::run(id);
+                });
+                std::thread::sleep(Duration::from_millis(600));
+                // Pressed again, it closes.
+                let _ = timed(move || {
+                    if ui::commands::is_open(id) == Some(true) {
+                        ui::commands::run(id);
+                    }
+                });
+                t.unwrap_or_default()
+            };
+            let first = open(500);
+            let warm: Vec<_> = (0..4).map(|_| open(700)).collect();
+            let rested: Vec<_> = (0..3).map(|_| open(7000)).collect();
+            let show = |v: &[(f64, f64, u32)]| v.iter().map(|t| format!("{:.1} ms ({} faults)", t.1, t.2)).collect::<Vec<_>>().join(", ");
+            let mut used: Vec<f64> = warm.iter().map(|t| t.1).collect();
+            used.sort_by(f64::total_cmp);
+            let most = used[used.len() / 2] * 1.6 + 12.0;
+            let cold = rested.iter().chain([&first]).map(|t| t.1).fold(0.0, f64::max);
+            check(&format!("{id} opens as fast the first time and after a rest"), cold < most, format!("first {}; in use {}; after a rest {}", show(&[first]), show(&warm), show(&rested)));
+        }
+        // Nothing is asked of Hull now: whatever holds the UI thread would hold a click up too.
+        let mut waits: Vec<f64> = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            waits.extend(timed(|| {}).map(|t| t.0));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        waits.sort_by(|a, b| b.total_cmp(a));
+        check("nothing holds the UI thread while idle", waits.first().is_some_and(|w| *w < 16.0), format!("longest waits of {}: {:?} ms", waits.len(), waits.iter().take(8).map(|w| (w * 10.0).round() / 10.0).collect::<Vec<_>>()));
+        unsafe {
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(300), use_config: true, ..Default::default() });
+    let _ = driver.join();
     finish();
 }
 

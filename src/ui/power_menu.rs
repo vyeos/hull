@@ -143,13 +143,20 @@ pub fn toggle(sel: Option<usize>) {
     crate::sys::tasks::activate(hwnd);
 }
 
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if !a.power.open {
+        render(a);
+        a.power.surf.rest();
+    }
+}
+
 pub fn close() {
     with_app(|a| {
         if a.power.open {
             a.power.open = false;
             gdi::hide(a.power.hwnd);
-            a.power.surf.release();
-            super::idle::trim_soon();
+            a.power.surf.rest();
         }
     });
 }

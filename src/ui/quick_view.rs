@@ -58,7 +58,7 @@ pub struct View {
     pub looking: bool,
     pub pin: Option<(String, bool)>,
     pub sound: mixer::Sound,
-    pub pics: Vec<Option<sys::tasks::Picture>>,
+    pub pics: Vec<super::icons::Icon>,
     pub mic: Option<bool>,
     pub projection: Option<extra::Projection>,
     pub screens: u32,
@@ -645,10 +645,12 @@ fn app_row(c: &mut draw::Canvas, v: &View, i: usize, r: R, hits: &mut Vec<(R, Ac
     let mute = Act::AppMute(i);
     let ib = R::new(r.x, r.cy() - 12.0, 24.0, 24.0);
     c.with_transform(press_scale(v, mute), ib.cx(), ib.cy(), 0.0, 0.0, |c| {
-        match v.pics.get(i).copied().flatten() {
-            Some(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
-            None if a.path.is_empty() => c.icon(icon::WINDOWS, ib.cx(), ib.cy(), 15.0, theme::text_2(), 1.7),
-            None => c.letter_tile(&a.name, ib, 7.0),
+        use super::icons::Icon;
+        match v.pics.get(i).copied().unwrap_or(Icon::None) {
+            Icon::Ready(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
+            Icon::Coming => c.rrect(ib.x, ib.y, ib.w, ib.h, 7.0, theme::fill()),
+            Icon::None if a.path.is_empty() => c.icon(icon::WINDOWS, ib.cx(), ib.cy(), 15.0, theme::text_2(), 1.7),
+            Icon::None => c.letter_tile(&a.name, ib, 7.0),
         }
         if a.muted {
             c.icon(icon::MUTE_X, ib.cx() - 4.0, ib.cy(), 18.0, theme::DANGER, 2.0);

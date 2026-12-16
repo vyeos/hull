@@ -182,8 +182,7 @@ pub fn close() {
         if a.snap.open {
             a.snap.open = false;
             gdi::hide(a.snap.hwnd);
-            a.snap.surf.release();
-            super::idle::trim_soon();
+            a.snap.surf.rest();
         }
     });
 }

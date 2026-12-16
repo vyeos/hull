@@ -763,6 +763,13 @@ impl Surface {
     pub fn release(&mut self) {
         self.drop_target();
         self.sheet = None;
+        self.rest();
+    }
+
+    /// Lets go of the picture alone, which is nearly all of the memory (a panel that has closed). The drawing target and the
+    /// blur under it stay: they are what takes time to make, and the panel has to be there at the next click.
+    pub fn rest(&mut self) {
+        self.bitmaps.clear();
         unsafe {
             if !self.bmp.is_invalid() {
                 SelectObject(self.dc, self.old);

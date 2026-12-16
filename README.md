@@ -127,7 +127,7 @@ notification banners. Explorer keeps running out of sight, because Store apps ne
 Windows' own. A small guard process watches Hull; if Hull ever dies, it brings the taskbar back.
 
 Hull's windows are drawn with Direct2D and DirectWrite, only when something changes. At rest it uses about 1% of one core or
-less, and 35 to 50 MB of memory on the PC it is made on.
+less. It keeps about 60 MB of memory for itself, so that it answers at once however long it was idle.
 
 [The guide](docs/GUIDE.md) has every part and setting in detail. [RESEARCH.md](docs/RESEARCH.md) is what was learnt about
 how a Windows shell works, which is mostly written down nowhere else.

@@ -1451,9 +1451,11 @@ fn on_mail() {
             Mail::Index(entries) => {
                 crate::log!("search index ready: {} entries", entries.len());
                 with_app(|a| a.index = entries);
-                // Start-up is done: what it needed once goes back to Windows.
                 super::idle::trim_soon();
                 super::launcher::requery();
+                // The pictures search shows first are fetched now, not when it opens.
+                with_app(|a| super::launcher::fetch_pictures(a));
+                super::warm::settle();
             }
             Mail::Quick(snap) => {
                 with_app(|a| {
@@ -1753,6 +1755,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 super::island::TIMER_ISLAND => super::island::on_timer(),
                 anim::TIMER_ANIM => anim::tick(),
                 super::autohide::TIMER_AUTOHIDE => super::autohide::poll(),
+                super::warm::TIMER_WARM => super::warm::step(),
                 super::shots::TIMER_SHOT if super::film::on() => super::film::step(),
                 super::shots::TIMER_SHOT => super::shots::step(),
                 _ => {}

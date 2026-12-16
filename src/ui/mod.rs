@@ -32,6 +32,7 @@ pub mod island;
 pub mod launcher;
 pub mod notif;
 pub mod drop;
+pub mod icons;
 pub mod idle;
 pub mod overview;
 pub mod peek;
@@ -43,6 +44,7 @@ pub mod popup;
 pub mod screens;
 pub mod power_menu;
 pub mod trayhold;
+pub mod warm;
 pub mod quick;
 pub mod remote;
 pub mod quick_view;
@@ -357,6 +359,7 @@ pub fn run(opts: Options) {
         spawn("hull-launcher", crate::cli::refresh_launcher);
     }
     crate::log!("ready");
+    warm::start();
     install_open_settings_message();
     let mut msg = MSG::default();
     unsafe {

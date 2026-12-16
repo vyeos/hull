@@ -167,6 +167,19 @@ pub fn open() {
     crate::sys::tasks::activate(hwnd);
 }
 
+/// Draws it once, unseen (see `warm`).
+pub fn warm(a: &mut App) {
+    if a.clip.open || !a.clip.t.done() {
+        return;
+    }
+    a.clip.open = true;
+    a.clip.t.set(1.0);
+    render(a);
+    a.clip.open = false;
+    a.clip.t.set(0.0);
+    render(a);
+}
+
 pub fn close() {
     with_app(|a| {
         if a.clip.open {
@@ -272,8 +285,7 @@ fn render(a: &mut App) {
     if !c.open && c.t.done() {
         gdi::hide(c.hwnd);
         if c.surf.w > 0 {
-            c.surf.release();
-            super::idle::trim_soon();
+            c.surf.rest();
         }
         return;
     }

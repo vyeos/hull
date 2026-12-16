@@ -46,6 +46,8 @@ pub struct Config {
     pub bar_all_monitors: bool,
     /// How long the dock stays after the pointer leaves it, in ms.
     pub dock_hide_delay: u32,
+    /// Auto-hidden, the dock comes and goes at once: no slide, and no wait once the pointer has left it.
+    pub dock_instant: bool,
     /// "small", "medium" or "large".
     pub dock_size: String,
     /// "windows", "search" or "image".
@@ -54,6 +56,7 @@ pub struct Config {
     // [topbar]
     pub bar_auto_hide: bool,
     pub bar_hide_delay: u32,
+    pub bar_instant: bool,
     /// Shown always, the top bar takes its strip of the screen; false: it floats over windows.
     pub bar_reserve: bool,
     /// "islands": each part of the bar is a floating pill of its own; "bar": one bar across the screen, the date and time
@@ -344,11 +347,13 @@ impl Default for Config {
             dock_windows: "all".into(),
             bar_all_monitors: false,
             dock_hide_delay: 500,
+            dock_instant: false,
             dock_size: "medium".into(),
             start_button: "windows".into(),
             start_image: String::new(),
             bar_auto_hide: false,
             bar_hide_delay: 500,
+            bar_instant: false,
             bar_reserve: true,
             bar_style: "islands".into(),
             left: list(&["desktops", "app"]),
@@ -414,6 +419,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
         "dock" => {
             c.dock_auto_hide = d.dock_auto_hide;
             c.dock_hide_delay = d.dock_hide_delay;
+            c.dock_instant = d.dock_instant;
             c.dock_reserve = d.dock_reserve;
             c.dock_size = d.dock_size;
             c.dock_magnify = d.dock_magnify;
@@ -430,6 +436,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
         "topbar" => {
             c.bar_auto_hide = d.bar_auto_hide;
             c.bar_hide_delay = d.bar_hide_delay;
+            c.bar_instant = d.bar_instant;
             c.bar_reserve = d.bar_reserve;
             c.bar_style = d.bar_style;
             c.show_app_name = d.show_app_name;
@@ -554,7 +561,7 @@ impl Config {
         o += &format!("text_size = {}   # percent, 80..130\n", self.text_size);
         o += &format!("clock_24h = {}\nshow_app_name = {}\nreduce_motion = {}\nmaterial = {}   # mica, mica-alt, acrylic, solid\n", b(self.clock_24h), b(self.show_app_name), b(self.reduce_motion), q(self.material.id()));
         o += "\n[dock]\n";
-        o += &format!("auto_hide = {}\nhide_delay = {}   # ms the dock stays after the pointer leaves\n", b(self.dock_auto_hide), self.dock_hide_delay);
+        o += &format!("auto_hide = {}\nhide_delay = {}   # ms the dock stays after the pointer leaves\ninstant = {}   # true: it comes and goes at once, with no slide and no hide_delay\n", b(self.dock_auto_hide), self.dock_hide_delay, b(self.dock_instant));
         o += &format!("reserve = {}   # true: windows stop above the dock; false: it floats over them\n", b(self.dock_reserve));
         o += &format!("previews = {}   # a window's live picture above its tile, on hover\n", b(self.dock_previews));
         o += &format!("magnify = {}   # 0 off; up to 100: how much a tile grows under the pointer\n", self.dock_magnify);
@@ -568,7 +575,7 @@ impl Config {
         o += &format!("left = {}   # the top bar's items, beside the dock's apps\nright = {}\n", z(&self.dock_left), z(&self.dock_right));
         o += &format!("far_left = {}   # and at the far ends of its edge\nfar_right = {}\n", z(&self.dock_far_left), z(&self.dock_far_right));
         o += "\n[topbar]\n";
-        o += &format!("auto_hide = {}\nhide_delay = {}\n", b(self.bar_auto_hide), self.bar_hide_delay);
+        o += &format!("auto_hide = {}\nhide_delay = {}\ninstant = {}   # true: it comes and goes at once, with no slide and no hide_delay\n", b(self.bar_auto_hide), self.bar_hide_delay, b(self.bar_instant));
         o += &format!("reserve = {}   # true: windows stop below the bar; false: it floats over them\n", b(self.bar_reserve));
         o += &format!("style = {}   # islands (each part a pill of its own), bar (one bar across)\n", q(&self.bar_style));
         o += &format!("all_monitors = {}   # a top bar on every screen\nedge = {}   # top, bottom, left, right\n", b(self.bar_all_monitors), q(self.bar_edge.name()));
@@ -701,6 +708,8 @@ impl Config {
                 ("topbar", "reserve") => c.bar_reserve = flag(),
                 ("topbar", "style") if s == "bar" || s == "islands" => c.bar_style = s,
                 ("dock", "hide_delay") => c.dock_hide_delay = ms(500),
+                ("dock", "instant") => c.dock_instant = flag(),
+                ("topbar", "instant") => c.bar_instant = flag(),
                 ("dock", "size") => c.dock_size = s,
                 ("dock", "start_button") => c.start_button = s,
                 ("dock", "start_image") => c.start_image = s,
@@ -917,6 +926,7 @@ mod tests {
         c.font = "Inter".into();
         c.icon_color = Some(0xf59e0b);
         c.tray_show = vec!["discord.exe".into()];
+        (c.dock_instant, c.bar_instant) = (true, true);
         c.center = vec![];
         c.takeover = false;
         c.take_banners = false;
