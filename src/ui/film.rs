@@ -354,7 +354,7 @@ fn act(line: &str) {
         }
         "note" => {
             let p = |i: usize| parts.get(i).unwrap_or(&"").to_string();
-            super::island::note(super::notif::Item { id: 0, app: p(0), title: p(1), body: p(2), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: p(0), title: p(1), body: p(2), ..Default::default() });
             super::island::hold();
             super::popup::hold();
         }
@@ -365,7 +365,7 @@ fn act(line: &str) {
             super::notif::SAMPLES.store(true, Ordering::SeqCst);
             with_app(|a| {
                 let id = 9000 + a.notif.items.len() as u32;
-                a.notif.items.push(super::notif::Item { id, app: p(0), title: p(1), body: p(2), logo: None, app_id: String::new() });
+                a.notif.items.push(super::notif::Item { id, app: p(0), title: p(1), body: p(2), ..Default::default() });
             });
         }
         // ramp 0.4 0.8 30: the volume; sweep 1100 1700 60: the pointer along the dock.

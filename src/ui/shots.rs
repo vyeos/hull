@@ -1,7 +1,7 @@
 //! `hull --shots <folder> [part]`: opens each of Hull's windows in turn and saves a picture of that window alone, then quits. For
 //! checking the design without capturing the rest of the screen. Layered windows are saved from the picture Hull drew;
 //! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "settings",
-//! "themes", "material" (from the screen), "apps", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
+//! "themes", "material" (from the screen), "apps", "notes", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
 
 use super::material::Material;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -174,7 +174,7 @@ fn steps() -> Vec<Step> {
             super::popup::hold();
         }),
         step_(&[(Win::SceneTop, "scene-bar-note")], || {
-            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), ..Default::default() });
             super::island::hold();
         }),
         step_(&[(Win::SceneTop, "scene-islands-volume")], || {
@@ -183,20 +183,20 @@ fn steps() -> Vec<Step> {
             super::popup::hold();
         }),
         step_(&[(Win::SceneTop, "scene-islands-note")], || {
-            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), ..Default::default() });
             super::island::hold();
         }),
         step_(&[(Win::SceneTop, "scene-note-top-right")], || {
             super::popup::clear();
             super::island::on_timer();
             look(|c| c.note_pos = "top-right".into())();
-            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), ..Default::default() });
             super::popup::hold();
         }),
         step_(&[(Win::SceneBottom, "scene-bottom")], || {
             super::popup::clear();
             look(|c| { c.note_pos = "bottom-right".into(); c.osd_pos = "bottom".into(); })();
-            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), ..Default::default() });
             super::island::hint(super::draw::icon::CUP, "Keeping awake");
             super::popup::hold();
         }),
@@ -293,7 +293,7 @@ fn steps() -> Vec<Step> {
                 a.notif.items = [("Hull", "Studio is here", "The top bar, island and dock are drawn with Direct2D."), ("Calendar", "Design review", "Today at 15:00 · 30 min"), ("Mail", "Build passed", "Every self-test is green.")]
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (app, title, body))| super::notif::Item { id: 9000 + i as u32, app: app.into(), title: title.into(), body: body.into(), logo: None, app_id: String::new() })
+                    .map(|(i, (app, title, body))| super::notif::Item { id: 9000 + i as u32, app: app.into(), title: title.into(), body: body.into(), ..Default::default() })
                     .collect();
             });
             super::notif::toggle_panel();
@@ -308,7 +308,7 @@ fn steps() -> Vec<Step> {
             super::notif::close(false);
             with_app(|a| {
                 a.notif.items = (0..14)
-                    .map(|i| super::notif::Item { id: 9100 + i, app: ["Calendar", "Mail", "Hull"][i as usize % 3].into(), title: format!("Sample notification {}", i + 1), body: "A sample for the picture.".into(), logo: None, app_id: String::new() })
+                    .map(|i| super::notif::Item { id: 9100 + i, app: ["Calendar", "Mail", "Hull"][i as usize % 3].into(), title: format!("Sample notification {}", i + 1), body: "A sample for the picture.".into(), ..Default::default() })
                     .collect();
             });
             super::notif::toggle_panel();
@@ -391,7 +391,7 @@ fn steps() -> Vec<Step> {
         }),
         step_(&[(Win::Island, "island-5-notification")], || {
             super::overview::close();
-            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), logo: None, app_id: String::new() });
+            super::island::note(super::notif::Item { id: 0, app: "Hull".into(), title: "Studio is here".into(), body: "A sample notification for the picture.".into(), ..Default::default() });
             super::island::hold();
         }),
     ]);
@@ -710,6 +710,42 @@ fn search_steps() -> Vec<Step> {
 }
 
 /// Everything Hull draws on, with each material.
+/// Notifications with their apps' own icons: the card in the corner, then the panel.
+fn notes_steps() -> Vec<Step> {
+    let notes = || -> Vec<super::notif::Item> {
+        [
+            ("Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Snipping Tool", "Screenshot copied to clipboard", "Automatically saved to screenshots folder."),
+            ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", "A sample notification", "With a body too long for the one line there is for it, so that it has to end early."),
+            ("", "Mail", "Build passed", "From an app without an icon."),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, app, title, body))| super::notif::Item {
+            id: 9000 + i as u32,
+            app: app.into(),
+            title: title.into(),
+            body: body.into(),
+            logo: crate::sys::image::shell_item(&format!("shell:AppsFolder\\{id}"), 96).filter(|_| !id.is_empty()),
+            app_id: id.into(),
+            ..Default::default()
+        })
+        .collect()
+    };
+    vec![
+        step_(&[(Win::SceneBottom, "notes-card")], move || {
+            super::notif::SAMPLES.store(true, std::sync::atomic::Ordering::SeqCst);
+            look(|c| c.note_pos = "bottom-right".into())();
+            super::island::note(notes().remove(0));
+            super::popup::hold();
+        }),
+        step_(&[(Win::Notif, "notes-panel")], move || {
+            super::popup::clear();
+            with_app(|a| a.notif.items = notes());
+            super::notif::toggle_panel();
+        }),
+    ]
+}
+
 fn material_steps() -> Vec<Step> {
     let mut v = vec![step_(&[], || {
         BUSY.with(|b| b.set(true));
@@ -812,6 +848,7 @@ pub fn step() {
                     }),
                     step_(&[], super::menu::close),
                 ],
+                "notes" => notes_steps(),
                 "use-settings" => vec![step_(&[], || {
                     let bad = super::settings::try_out();
                     println!("settings tried out: {}", if bad.is_empty() { "everything does what it should".into() } else { bad.join("\n  ") });

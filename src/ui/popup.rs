@@ -255,7 +255,7 @@ fn render(a: &mut App, kind: Kind) {
     }
 }
 
-fn on_click(kind: Kind, x: i32, y: i32) {
+fn on_click(kind: Kind, x: i32, y: i32, right: bool) {
     let note = with_app(|a| {
         let p = of(a, kind);
         let (dx, dy) = p.surf.dip(x, y);
@@ -265,10 +265,11 @@ fn on_click(kind: Kind, x: i32, y: i32) {
         }
     })
     .flatten();
-    // Its app comes forward and the card goes; one with no app to open stays as it is.
+    // Its app comes forward and the card goes (the next one waiting shows); one with no app to open stays as it is.
     if let Some(it) = note {
-        if super::notif::open(&it) {
-            with_app(|a| hide(a, Kind::Toast));
+        let opened = if right { super::notif::edit(&it) } else { super::notif::open(&it) };
+        if opened {
+            on_timer(kind);
         }
     }
 }
@@ -286,9 +287,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_NCHITTEST => draw::panel_hit(hwnd, lparam, M),
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = util::lparam_point(lparam);
-            on_click(kind, x, y);
+            on_click(kind, x, y, msg == WM_RBUTTONUP);
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),

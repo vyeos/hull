@@ -343,7 +343,9 @@ pub fn draw_content(c: &mut draw::Canvas, pill: R, show: &Show, lv: f32) {
                 c.text(&label, pill.right() - 50.0, pill.y, 36.0, pill.h, &Text::new(12.0, theme::text_2()).mono().num().right());
             }
             Show::Note(it) => {
-                let tile = R::new(pill.x + 14.0, pill.y + 14.0, 36.0, 36.0);
+                // In the middle of the pill's full height (it grows from the top).
+                let side = super::notif::ICON;
+                let tile = R::new(pill.x + 12.0, pill.y + (64.0 - side) / 2.0, side, side);
                 match &it.logo {
                     Some(img) => c.image(img, tile, 10.0, 1.0),
                     None => c.letter_tile(&it.app, tile, 10.0),
@@ -390,7 +392,7 @@ thread_local! {
     static NOTE: std::cell::RefCell<Option<Item>> = const { std::cell::RefCell::new(None) };
 }
 
-fn on_click(x: i32, y: i32) {
+fn on_click(x: i32, y: i32, right: bool) {
     let what = with_app(|a| {
         let (dx, dy) = a.island.surf.dip(x, y);
         if !a.island.pill.contains(dx, dy) {
@@ -401,7 +403,7 @@ fn on_click(x: i32, y: i32) {
                 NOTE.with(|n| *n.borrow_mut() = Some(it.clone()));
                 2
             }
-            Show::Idle => 1,
+            Show::Idle if !right => 1,
             _ => 0,
         }
     })
@@ -424,7 +426,8 @@ fn on_click(x: i32, y: i32) {
         2 => {
             // Its app comes forward and it goes; one with no app to open stays as it is.
             if let Some(it) = NOTE.with(|n| n.borrow_mut().take()) {
-                if super::notif::open(&it) {
+                let opened = if right { super::notif::edit(&it) } else { super::notif::open(&it) };
+                if opened {
                     on_timer();
                 }
             }
@@ -440,9 +443,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             with_app(render);
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = util::lparam_point(lparam);
-            on_click(x, y);
+            on_click(x, y, msg == WM_RBUTTONUP);
             LRESULT(0)
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {

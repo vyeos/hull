@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoAllowSetForegroundWindow, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HSTRING, PCWSTR};
@@ -118,7 +118,7 @@ unsafe fn take(p: windows::core::PWSTR) -> String {
     s
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let s = take(p);
@@ -249,6 +249,9 @@ pub fn activate_packaged(aumid: &str) -> Result<(), String> {
     unsafe {
         let mgr: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
             .map_err(|e| format!("activation manager: {e}"))?;
+        // It is another process, so it may bring the app to the front only when told so: else the app opens behind the
+        // window in use.
+        let _ = CoAllowSetForegroundWindow(&mgr, None);
         mgr.ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE)
             .map(|_| ())
             .map_err(|e| format!("could not start {aumid}: {e}"))

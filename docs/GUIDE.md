@@ -316,6 +316,7 @@ window and quits; nothing is taken over). `--shots <folder> use-settings` tries 
 | `hull selftest takeover` | Every part on with Explorer hidden underneath (see above) |
 | `hull selftest exit-explorer`, `shell`, `store`, `restore-explorer` | The Shell-mode trial: ends Explorer, checks Hull as the shell and Store-app starts, brings Explorer back |
 | `hull selftest banner` | A notification posted through Windows shows in the island with its app's logo (the test removes it again) |
+| `hull selftest notes` | A click on a notification (corner card, island, panel) brings its app to the front, whether it has to start, is behind another window or minimized, for a desktop and a Store app; a right click on a screenshot's brings up Snipping Tool (Character Map, Calculator and Snipping Tool must be closed) |
 | `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
 
 The key test types with `SendInput`; its input carries a marker that the keyboard layer accepts only while a self-test
@@ -405,7 +406,8 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
 
 - **Clicking a notification** (its corner card, the island, or a card in the notification centre) opens the app it
   came from and dismisses it. Hull brings up the app's open window, or starts the app; with no app it can find, the
-  click does nothing. The notification centre opens under the bell (top right), scrolls with the wheel, by dragging,
+  click does nothing. **A right click on a screenshot's notification** opens the picture in Snipping Tool's editor
+  (when Snipping Tool saved it to the Screenshots folder; else Snipping Tool alone). The notification centre opens under the bell (top right), scrolls with the wheel, by dragging,
   by its scroll bar, and with PgUp/PgDn/Home/End.
 - **The clock** (or the island, when it shows nothing) opens a month calendar under it. ‹ › or the wheel change the
   month, the month's name goes back to today, and Esc closes it. The week starts on the day Windows' region settings

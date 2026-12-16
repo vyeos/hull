@@ -26,6 +26,8 @@ const PAD: f32 = 14.0;
 const HEAD: f32 = 48.0;
 const CARD: f32 = 78.0;
 const GAP: f32 = 8.0;
+/// An app's icon on a notification, here and on the pop-up (DIPs).
+pub const ICON: f32 = 42.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Item {
@@ -37,11 +39,13 @@ pub struct Item {
     pub logo: Option<std::sync::Arc<crate::sys::image::Image>>,
     /// The app's ID, to find its tile on the dock ("" when not known).
     pub app_id: String,
+    /// When it arrived, as Windows' 100-ns ticks since 1601 (0: not from Windows' list).
+    pub when: i64,
 }
 
 impl Item {
     fn from_toast(t: &Toast) -> Item {
-        Item { id: t.id, app: t.app.clone(), title: t.title.clone(), body: t.body.clone(), logo: t.logo.clone(), app_id: t.app_id.clone() }
+        Item { id: t.id, app: t.app.clone(), title: t.title.clone(), body: t.body.clone(), logo: t.logo.clone(), app_id: t.app_id.clone(), when: t.when }
     }
 }
 
@@ -143,7 +147,7 @@ pub fn load_samples(n: usize) {
     SAMPLES.store(true, std::sync::atomic::Ordering::SeqCst);
     with_app(|a| {
         a.notif.items = (0..n)
-            .map(|i| Item { id: 9000 + i as u32, app: ["Calendar", "Mail", "Hull"][i % 3].into(), title: format!("Sample notification {}", i + 1), body: "Shown by a self-test.".into(), logo: None, app_id: String::new() })
+            .map(|i| Item { id: 9000 + i as u32, app: ["Calendar", "Mail", "Hull"][i % 3].into(), title: format!("Sample notification {}", i + 1), body: "Shown by a self-test.".into(), ..Default::default() })
             .collect();
         gdi::invalidate(a.notif.panel);
     });
@@ -184,7 +188,7 @@ pub fn on_list(list: Vec<Toast>) {
 
 pub fn banner_from_balloon(b: Balloon) {
     if with_app(|a| notes_on(a)).unwrap_or(false) {
-        super::island::note(Item { id: 0, app: b.app, title: b.title, body: b.text, logo: None, app_id: String::new() });
+        super::island::note(Item { app: b.app, title: b.title, body: b.text, ..Default::default() });
     }
 }
 
@@ -334,10 +338,10 @@ fn render(a: &mut App) {
                         let r = R::new(x0, y, inner, CARD);
                         c.rrect(r.x, r.y, r.w, r.h, 12.0, theme::fill());
                         c.rrect_line(r.x, r.y, r.w, r.h, 12.0, theme::border(), 1.0);
-                        let tile = R::new(r.x + 12.0, r.y + 12.0, 28.0, 28.0);
+                        let tile = R::new(r.x + 14.0, r.cy() - ICON / 2.0, ICON, ICON);
                         match &it.logo {
-                            Some(img) => c.image(img, tile, 7.0, 1.0),
-                            None => c.letter_tile(&it.app, tile, 8.0),
+                            Some(img) => c.image(img, tile, 10.0, 1.0),
+                            None => c.letter_tile(&it.app, tile, 10.0),
                         }
                         // Dismiss (on hover).
                         let x = R::new(r.right() - 30.0, r.y + 8.0, 22.0, 22.0);
@@ -348,11 +352,11 @@ fn render(a: &mut App) {
                         if y >= top - 1.0 {
                             cards.push((r, x, it.id));
                         }
-                        let tx = tile.right() + 10.0;
+                        let tx = tile.right() + 12.0;
                         let tw = r.right() - tx - 12.0;
-                        c.text(&it.app, tx, r.y + 10.0, tw, 16.0, &Text::new(11.0, theme::faint()).w(500));
-                        c.text(&it.title, tx, r.y + 26.0, tw, 18.0, &Text::new(13.0, theme::text()).w(600));
-                        c.text(&it.body, tx, r.y + 45.0, tw, 30.0, &Text::new(12.0, theme::muted()).wrap());
+                        c.text(&it.app, tx, r.y + 13.0, tw, 16.0, &Text::new(11.0, theme::faint()).w(500));
+                        c.text(&it.title, tx, r.y + 29.0, tw, 18.0, &Text::new(13.0, theme::text()).w(600));
+                        c.text(&it.body, tx, r.y + 48.0, tw, 28.0, &Text::new(12.0, theme::muted()).wrap());
                     }
                     y += CARD + GAP;
                 }
@@ -435,7 +439,8 @@ pub fn open(item: &Item) -> bool {
             .tasks
             .iter()
             .map(|t| {
-                let id = a.taskbar.app_ids.get(&(t.hwnd.0 as isize)).cloned().flatten();
+                // A window says whose it is only some time after it opens: asked again when it had not.
+                let id = a.taskbar.app_ids.get(&(t.hwnd.0 as isize)).cloned().flatten().or_else(|| crate::sys::tasks::app_id(t.hwnd));
                 let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &own);
                 let name = key.as_deref().map(|k| super::pins::name(k, &a.index)).unwrap_or_default();
                 (t.exe.clone(), id, name)
@@ -452,19 +457,90 @@ pub fn open(item: &Item) -> bool {
     let ok = match found {
         None => false,
         Some(Ok(h)) => {
-            crate::sys::tasks::activate(h);
+            // Of several, the one used last.
+            crate::sys::tasks::activate(super::taskbar::latest_of(h));
             true
         }
         Some(Err(Some(entry))) => crate::sys::apps::launch_entry(&entry).map_err(|e| crate::log!("notifications: {e}")).is_ok(),
         Some(Err(None)) => crate::sys::apps::launch(&crate::sys::apps::classify(&item.app_id)).map_err(|e| crate::log!("notifications: {e}")).is_ok(),
     };
     if ok {
-        close(false);
-        if item.id != 0 {
-            dismiss(Some(item.id));
-        }
+        done(item);
     }
     ok
+}
+
+/// What a notification was about has opened: the panel closes and the notification goes.
+fn done(item: &Item) {
+    close(false);
+    if item.id != 0 {
+        dismiss(Some(item.id));
+    }
+}
+
+/// Windows' Snipping Tool: its notifications are about the screenshot just taken.
+const SNIPPING_TOOL: &str = "Microsoft.ScreenSketch_";
+
+/// A right click on a notification. A screenshot's opens the picture in Snipping Tool's editor (Snipping Tool alone when
+/// the picture was not saved); others do nothing: returns false.
+pub fn edit(item: &Item) -> bool {
+    if !item.app_id.starts_with(SNIPPING_TOOL) {
+        return false;
+    }
+    let Some(file) = screenshot_of(item.when) else { return open(item) };
+    match crate::sys::apps::open_uri(&editor_address(&file.to_string_lossy())) {
+        Ok(()) => {
+            done(item);
+            true
+        }
+        Err(e) => {
+            crate::log!("notifications: {e}");
+            open(item)
+        }
+    }
+}
+
+/// What opens a saved picture in Snipping Tool's editor: the address its own notifications carry, which Windows does not
+/// hand on with them. (Opening the file with the app shows an empty window.) Pure.
+fn editor_address(file: &str) -> String {
+    let path: String = file.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("ms-screensketch:edit?&filePath={path}&isTemporary=false&saved=true&source=Toast")
+}
+
+/// The saved screenshots, and when each was taken.
+fn screenshots() -> Vec<(std::path::PathBuf, i64)> {
+    let dir = crate::sys::apps::known_folder(&windows::Win32::UI::Shell::FOLDERID_Screenshots);
+    dir.and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| ["png", "jpg", "jpeg"].iter().any(|k| x.eq_ignore_ascii_case(k))))
+        .filter_map(|e| Some((e.path(), ticks(e.metadata().ok()?.created().ok()?))))
+        .collect()
+}
+
+/// When the latest one was taken (read by the self-test).
+pub fn latest_screenshot() -> Option<i64> {
+    screenshots().iter().map(|f| f.1).max()
+}
+
+/// The saved screenshot a notification that arrived at `when` is about.
+fn screenshot_of(when: i64) -> Option<std::path::PathBuf> {
+    let files = screenshots();
+    nearest(&files.iter().map(|f| f.1).collect::<Vec<_>>(), when).map(|i| files[i].0.clone())
+}
+
+/// A time as Windows' 100-ns ticks since 1601.
+fn ticks(t: std::time::SystemTime) -> i64 {
+    const TO_1970: i64 = 116_444_736_000_000_000;
+    t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| TO_1970 + (d.as_nanos() / 100) as i64)
+}
+
+/// Which of the files made at these times a notification that arrived at `when` is about: the closest, at most ten seconds
+/// apart (None: none of them is). Pure.
+fn nearest(made: &[i64], when: i64) -> Option<usize> {
+    const APART: u64 = 10 * 10_000_000;
+    made.iter().map(|m| m.abs_diff(when)).enumerate().filter(|(_, d)| *d <= APART).min_by_key(|(_, d)| *d).map(|(i, _)| i)
 }
 
 /// Clears them all (the command line).
@@ -598,6 +674,19 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             }
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            let (x, y) = util::lparam_point(lparam);
+            let card = with_app(|a| {
+                let (dx, dy) = a.notif.surf.dip(x, y);
+                let id = a.notif.cards.iter().find(|(r, _, _)| r.contains(dx, dy)).map(|c| c.2)?;
+                a.notif.items.iter().find(|i| i.id == id).cloned()
+            })
+            .flatten();
+            if let Some(it) = card {
+                edit(&it);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             let delta = util::hiword(wparam.0) as i16 as f32;
             with_app(|a| {
@@ -649,6 +738,18 @@ mod tests {
 
     fn entry(name: &str, target: Target) -> Entry {
         Entry { name: name.into(), target, is_app: true, link: None }
+    }
+
+    #[test]
+    fn a_screenshot_is_found_by_when_it_was_taken() {
+        const S: i64 = 10_000_000;
+        assert_eq!(nearest(&[100 * S, 160 * S, 163 * S], 164 * S), Some(2), "the closest");
+        assert_eq!(nearest(&[100 * S, 160 * S], 101 * S), Some(0), "an older notification: its own");
+        assert_eq!(nearest(&[100 * S], 130 * S), None, "not saved");
+        assert_eq!(nearest(&[], 0), None);
+        assert_eq!(editor_address(r"C:\Bilder\Bild ü&1.png"), "ms-screensketch:edit?&filePath=C%3A%5CBilder%5CBild%20%C3%BC%261.png&isTemporary=false&saved=true&source=Toast");
+        let day = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        assert_eq!(ticks(day), 116_444_736_010_000_000);
     }
 
     #[test]

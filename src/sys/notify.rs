@@ -85,14 +85,15 @@ fn logo_of(info: &windows::ApplicationModel::AppInfo) -> Option<std::sync::Arc<s
     if let Some(l) = LOGOS.with(|m| m.borrow().get(&key).cloned()) {
         return l;
     }
-    let l = info
-        .DisplayInfo()
-        .ok()
-        .and_then(|d| d.GetLogo(windows::Foundation::Size { Width: 64.0, Height: 64.0 }).ok())
-        .and_then(|r| super::image::read_stream(&r.into()))
-        .and_then(|b| super::image::decode(&b, 64))
-        // Desktop programs have no logo there: the icon Windows shows for them in its app list.
-        .or_else(|| (!key.is_empty()).then(|| super::image::shell_item(&format!("shell:AppsFolder\\{key}"), 64)).flatten());
+    // The icon Windows shows in its app list, as on the dock. The logo a Store app gives for itself has wide empty
+    // margins (Snipping Tool's fills a third of its picture), so it is only for the apps that are not in that list.
+    let l = (!key.is_empty()).then(|| super::image::shell_item(&format!("shell:AppsFolder\\{key}"), 96)).flatten().or_else(|| {
+        info.DisplayInfo()
+            .ok()
+            .and_then(|d| d.GetLogo(windows::Foundation::Size { Width: 64.0, Height: 64.0 }).ok())
+            .and_then(|r| super::image::read_stream(&r.into()))
+            .and_then(|b| super::image::decode(&b, 64))
+    });
     LOGOS.with(|m| m.borrow_mut().insert(key, l.clone()));
     l
 }

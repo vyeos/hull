@@ -11,6 +11,8 @@
 //!   look; and how long the UI thread is ever busy while nothing is asked of it. Takes nothing over.
 //! - `banner`: Hull runs with banners on; a test notification is posted through Windows, Hull's banner must show it; the
 //!   notification is removed again.
+//! - `notes`: a click on a notification brings its app to the front, from each place one shows and whether the app runs, is
+//!   minimized or has to start.
 //!
 //! Everything the tests change is put back: windows they open are closed, windows they move are restored, keys are released.
 
@@ -140,6 +142,7 @@ pub fn run(part: &str, args: &[String]) {
             }
         }
         "banner" => banner(),
+        "notes" => notes(),
         "panels" => panels(),
         "speed" => speed(),
         "show-desktop" => {
@@ -149,7 +152,7 @@ pub fn run(part: &str, args: &[String]) {
             show_desktop_check(HWND::default());
             finish();
         }
-        _ => println!("hull selftest tray | keys [--edge] | launch | banner | panels | speed"),
+        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | speed"),
     }
 }
 
@@ -1339,6 +1342,111 @@ fn speed() {
     });
     ui::run(ui::Options { no_startup: true, quit_after: Some(300), use_config: true, ..Default::default() });
     let _ = driver.join();
+    finish();
+}
+
+/// A click on a notification, wherever it shows (the card in the corner, the island, the panel), brings its app to the
+/// front with the keyboard: a window behind another, a minimized one, and an app that has to start.
+fn notes() {
+    let (mut dummy_proc, dummy_out) = helper("dummy");
+    let driver = std::thread::spawn(move || {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid() && dummy_out.lock().unwrap().iter().any(|l| l == "ready")) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(3000)); // the list of apps is read
+        ui::notif::SAMPLES.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dummy = unsafe { FindWindowW(w!("HullTestWindow"), None) }.unwrap_or_default();
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        let click = |x: i32, y: i32, right: bool| {
+            for flags in if right { [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] } else { [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] } {
+                unsafe {
+                    let _ = SetCursorPos(x, y);
+                    let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, dwExtraInfo: sys::keys::TEST_MARK, ..Default::default() } } };
+                    SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        };
+        for (app, app_id, exe) in [("Character Map", "", "charmap.exe"), ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "ApplicationFrameHost.exe")] {
+            let window = || sys::tasks::list().into_iter().find(|t| if app == "Calculator" { t.title == app } else { t.exe.as_deref().is_some_and(|e| util::file_name(e).eq_ignore_ascii_case(exe)) }).map(|t| t.hwnd);
+            if window().is_some() {
+                check(&format!("{app} is closed to begin with"), false, "it is open: left alone");
+                continue;
+            }
+            for place in ["card", "island", "panel"] {
+                for state in ["not running", "behind", "minimized"] {
+                    if state == "minimized" && let Some(h) = window() {
+                        sys::tasks::minimize(h);
+                        wait_until(1500, || unsafe { IsIconic(h).as_bool() });
+                    }
+                    focus(dummy);
+                    std::thread::sleep(Duration::from_millis(1300)); // the dock's list is read every second
+                    let item = ui::notif::Item { id: 9100, app: app.into(), title: "Hull self-test".into(), body: "A click opens its app.".into(), app_id: app_id.into(), ..Default::default() };
+                    let (class, show): (_, Box<dyn FnOnce() + Send>) = match place {
+                        "card" => (w!("HullToast"), Box::new(move || ui::popup::note(item))),
+                        "island" => (w!("HullIsland"), Box::new(move || ui::island::note(item))),
+                        _ => (
+                            w!("HullNotifPanel"),
+                            Box::new(move || {
+                                ui::with_app(|a| a.notif.items = vec![item]);
+                                ui::notif::toggle_panel();
+                            }),
+                        ),
+                    };
+                    let _ = timed(show);
+                    let shown = wait_until(2000, || visible(class));
+                    std::thread::sleep(Duration::from_millis(500));
+                    let r = frame(ours(class));
+                    // The island hangs from the top of its window.
+                    let y = if place == "island" { r.top + (r.bottom - r.top) / 4 } else { (r.top + r.bottom) / 2 };
+                    click((r.left + r.right) / 2, y, false);
+                    let front = wait_until(6000, || window().is_some_and(|h| fg() == h && !unsafe { IsIconic(h).as_bool() }));
+                    std::thread::sleep(Duration::from_millis(900));
+                    let stays = window().is_some_and(|h| fg() == h);
+                    check(&format!("{place}: {app} {state}"), shown && front && stays, format!("shown {shown}, came to the front {front}, stayed {stays}; in front: {} ({})", exe_of(fg()), util::class_name(fg())));
+                }
+                if let Some(h) = window() {
+                    sys::tasks::close(h);
+                    wait_until(3000, || window().is_none());
+                }
+            }
+        }
+        // A right click on a screenshot's notification: the latest one saved here opens in Snipping Tool's editor.
+        let snips = || sys::tasks::list().into_iter().filter(|t| t.exe.as_deref().is_some_and(|e| util::file_name(e).eq_ignore_ascii_case("SnippingTool.exe"))).map(|t| t.hwnd).collect::<Vec<_>>();
+        match ui::notif::latest_screenshot() {
+            Some(when) if snips().is_empty() => {
+                focus(dummy);
+                let item = ui::notif::Item { id: 9100, app: "Snipping Tool".into(), title: "Hull self-test".into(), body: "A right click opens the editor.".into(), app_id: "Microsoft.ScreenSketch_8wekyb3d8bbwe!App".into(), when, ..Default::default() };
+                let _ = timed(move || ui::popup::note(item));
+                wait_until(2000, || visible(w!("HullToast")));
+                std::thread::sleep(Duration::from_millis(500));
+                let r = frame(ours(w!("HullToast")));
+                click((r.left + r.right) / 2, (r.top + r.bottom) / 2, true);
+                let front = wait_until(12_000, || snips().contains(&fg()));
+                std::thread::sleep(Duration::from_millis(1500));
+                check("a right click on a screenshot's notification opens Snipping Tool in front", front && snips().contains(&fg()), format!("came to the front {front}; in front: {} ({})", exe_of(fg()), util::class_name(fg())));
+                if std::env::args().any(|a| a == "--keep") {
+                    std::thread::sleep(Duration::from_secs(15)); // to look at it
+                }
+                for h in snips() {
+                    sys::tasks::close(h);
+                }
+            }
+            Some(_) => _ = check("Snipping Tool is closed to begin with", false, "it is open: left alone"),
+            None => println!("no saved screenshot here: the editor is not tried"),
+        }
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { banners: true, no_startup: true, quit_after: Some(180), ..Default::default() });
+    let _ = driver.join();
+    let _ = dummy_proc.kill();
     finish();
 }
 
