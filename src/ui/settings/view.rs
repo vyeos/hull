@@ -22,6 +22,7 @@ const FOOT: f32 = 50.0;
 pub fn render(a: &mut App) {
     let cfg = config::get();
     let pins: Vec<String> = cfg.dock_pinned.iter().map(|p| crate::ui::pins::name(p, &a.index)).collect();
+    a.settings.s.copies = crate::ui::clipboard::counts(a);
     let Settings { hwnd, surf, s } = &mut a.settings;
     let hwnd = *hwnd;
     if s.pres.gone() {

@@ -187,6 +187,9 @@ pub struct State {
     swallow: bool,
     /// Programs with tray icons, read when the window opens.
     tray_programs: Vec<String>,
+    /// Saved clipboard entries, and how many of them are pinned; whether deleting them all was asked for once.
+    copies: (usize, usize),
+    ask_delete: bool,
     fonts: Vec<String>,
     /// The command whose new shortcut is awaited, and what was said about the last one.
     recording: Option<&'static str>,
@@ -262,6 +265,8 @@ impl Settings {
                 whole: false,
                 swallow: false,
                 tray_programs: Vec::new(),
+                copies: (0, 0),
+                ask_delete: false,
                 fonts: Vec::new(),
                 recording: None,
                 key_note: None,
@@ -327,6 +332,7 @@ pub fn open() {
         let st = &mut a.settings;
         st.s.sign_in = signed;
         st.s.tray_programs = programs;
+        st.s.ask_delete = false;
         if !st.s.pres.open {
             let s = gdi::screen();
             st.s.size = size;
@@ -497,6 +503,8 @@ fn act(c: Ctl) {
     if !matches!(c, Ctl::Key(_)) {
         stop_recording();
     }
+    // Anything else takes the question back.
+    let asked = with(|s| std::mem::take(&mut s.ask_delete)).unwrap_or(false);
     match c {
         Ctl::Section(i) => go(i, None),
         Ctl::Go(i, dock) => go(i, dock),
@@ -707,6 +715,10 @@ fn act(c: Ctl) {
         Ctl::Button("restart") => restart(&["settings"]),
         Ctl::Button("quit") => super::quit(),
         Ctl::Button("update") => super::update::press(),
+        Ctl::Button("delete_copies") if asked => super::clipboard::delete_all(),
+        Ctl::Button("delete_copies") => {
+            with(|s| s.ask_delete = true);
+        }
         Ctl::Button(k @ ("open_config" | "open_folder")) => {
             if !config::path().exists() {
                 config::update(|_| {});

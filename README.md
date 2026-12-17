@@ -82,7 +82,7 @@ you want them.
 | **Task View** | Every window, live, and your virtual desktops |
 | **Alt+Tab** | With live previews, and <kbd>Alt</kbd> <kbd>`</kbd> for one app's windows |
 | **Snap layouts** | <kbd>Win</kbd> <kbd>Z</kbd>, or drag a window to the top |
-| **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Kept in memory only, and what password managers mark private is skipped |
+| **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Texts and pictures, with a preview and a search. Saved encrypted on your PC; what password managers mark private is skipped |
 | **Tray icons** | All your programs' icons, on the bar or behind an arrow |
 | **Volume and brightness** | A small pop-up of Hull's instead of Windows' |
 | **Trackpad** | Three-finger tap for search, four for notifications |

@@ -80,6 +80,9 @@ pub fn item_label(id: &str) -> &'static str {
 pub const TRAY_OPTS: [&str; 3] = ["Windows' choice", "On the bar", "Behind arrow"];
 const DELAYS: [u32; 4] = [200, 500, 1000, 2000];
 const SIZES: [u32; 4] = [90, 100, 110, 120];
+const CLIP_ITEMS: [u32; 5] = [50, 100, 200, 500, 1000];
+/// In days; 0: always.
+const CLIP_DAYS: [u32; 5] = [1, 7, 30, 365, 0];
 
 /// What a row is about, for its explanation, its mark and putting it back.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,6 +248,8 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
         "start_button" => &["Windows", "Search", "Hull", "Picture", "None"],
         "tray" => &["Windows' choice", "All"],
         "text_size" => &["90%", "100%", "110%", "120%"],
+        "clipboard_items" => &["50", "100", "200", "500", "1000"],
+        "clipboard_days" => &["1 day", "1 week", "1 month", "1 year", "Always"],
         _ => &[],
     }
 }
@@ -276,6 +281,10 @@ pub fn seg_value(c: &Config, key: &str) -> usize {
         "start_button" => of(&c.start_button, &START, 0),
         "tray" => (c.tray == "all") as usize,
         "text_size" => nearest(c.text_size, &SIZES),
+        "clipboard_items" => nearest(c.clipboard_items, &CLIP_ITEMS),
+        // "Always" is not near to a day.
+        "clipboard_days" if c.clipboard_days == 0 => 4,
+        "clipboard_days" => nearest(c.clipboard_days, &CLIP_DAYS[..4]),
         _ => 0,
     }
 }
@@ -297,6 +306,8 @@ pub fn set_seg(c: &mut Config, key: &str, i: usize) {
         "start_button" => c.start_button = START[i.min(4)].into(),
         "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
         "text_size" => c.text_size = SIZES[i.min(3)],
+        "clipboard_items" => c.clipboard_items = CLIP_ITEMS[i.min(4)],
+        "clipboard_days" => c.clipboard_days = CLIP_DAYS[i.min(4)],
         _ => {}
     }
 }
@@ -383,6 +394,8 @@ pub fn reset(c: &mut Config, what: What) {
         "dock_delay" => c.dock_hide_delay = d.dock_hide_delay,
         "bar_delay" => c.bar_hide_delay = d.bar_hide_delay,
         "text_size" => c.text_size = d.text_size,
+        "clipboard_items" => c.clipboard_items = d.clipboard_items,
+        "clipboard_days" => c.clipboard_days = d.clipboard_days,
         k if !seg_options(k).is_empty() => set_seg(c, k, seg_value(&d, k)),
         // The two that are not in the file are never "changed".
         "sign_in" | "cli_path" => {}
@@ -583,10 +596,21 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             }
             v.push(Row::Head("Hull itself"));
             v.push(toggle("sign_in", "Start when I sign in", "Adds Hull to your startup programs.", "startup boot login autostart"));
-            v.push(toggle("clipboard_history", "Clipboard history", "Win+V lists the text you copied while Hull runs. Kept in memory only, never saved; what password managers mark private is skipped.", "copy paste"));
             v.push(toggle("cli_path", "The hull command in terminals", "Adds Hull's folder to your PATH, so a new terminal (or an agent) can run hull. Start with: hull help.", "command line cli path"));
             v.push(set(Kind::Button("Restart"), "restart", "Restart Hull", "Starts Hull again with these settings.", "relaunch"));
             v.push(set(Kind::Button("Quit"), "quit", "Quit Hull", "Windows' taskbar, Start and the rest come back. Start Hull again from the Start menu.", "exit stop close leave"));
+            v.push(Row::Head("Clipboard"));
+            v.push(toggle("clipboard_history", "Clipboard history", "Win+V lists the texts and pictures you copied. They are saved on this PC, encrypted for your Windows account, so they are still there after a restart. What password managers mark private is skipped. Off: nothing new is kept.", "copy paste save"));
+            if c.clipboard_history {
+                v.push(seg("clipboard_items", "Keep at most", "How many copies are kept; the oldest go first. Pinned ones stay and do not count.", "clipboard history entries limit number copies"));
+                v.push(seg("clipboard_days", "Keep for", "Copies you have not used for this long are deleted. Pinned ones stay.", "clipboard history time days limit delete expire"));
+            }
+            let (kept, pinned) = st.copies;
+            if kept > 0 {
+                let label = if st.ask_delete { "Really delete?" } else { "Delete all" };
+                let info = format!("{kept} on this PC, {pinned} of them pinned. This deletes every one, pinned ones too, and cannot be undone.");
+                v.push(set(Kind::Button(label), "delete_copies", "Saved copies", info, "clipboard history clear delete remove forget"));
+            }
             v.push(Row::Head("Updates"));
             if crate::sys::update::installed() {
                 v.push(toggle("auto_update", "Update automatically", "Once a day Hull asks GitHub for a newer version, and puts it in while you are away from the PC. Off: Hull goes online only when you press the button below.", "automatic updates upgrade new version download"));
@@ -669,10 +693,10 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 48] = [
+    const SETTINGS: [&str; 50] = [
         "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
         "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
-        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "auto_update", "sign_in", "cli_path",
+        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "auto_update", "sign_in", "cli_path",
     ];
 
     /// Every setting as it is not when it comes.

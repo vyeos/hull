@@ -87,7 +87,9 @@ tray_order = []          # the order tray icons were dragged into
 dnd = false              # do not disturb: notifications go quietly to the panel
 
 [clipboard]
-history = true           # Win+V lists what was copied (memory only)
+history = true           # Win+V lists what was copied
+max_entries = 200        # 10 to 1000; pinned ones do not count
+keep_days = 30           # 0: always; pinned ones stay
 
 [updates]
 automatic = false        # ask GitHub once a day, and update while nobody is at the PC
@@ -199,7 +201,7 @@ the theme's corners too.
 | `/` | Files only |
 | `@` | Open windows |
 | `,` | Windows' settings and Hull's |
-| `;` | The clipboard history |
+| `;` | The clipboard history: Enter pastes, Shift+Enter pastes plain text, Ctrl+C only copies |
 | `#` | Themes |
 | `?` | This list |
 
@@ -291,7 +293,8 @@ Win+N (notifications), Win+Z (snap layouts), Win+M (minimise all), Win+1..9 (doc
 Other commands: `hull selftest <part>` (see below), `hull probe <part>` (tries one part with no UI: mode, tasks, apps, search, audio, brightness, status,
 notify, startup, taskbars, tray, update, all), `hull startup` (lists startup apps; `--run` starts them, Shell mode only),
 `hull settings`, `hull stop`, `hull --restore` (brings Explorer's taskbar back if anything went wrong), `hull --shots <folder>` (saves a picture of each
-window and quits; nothing is taken over). `--shots <folder> use-settings` tries the Settings window out, only with
+window and quits; nothing is taken over). `--shots <folder> use-clipboard`, run twice with `LOCALAPPDATA` naming a folder with `hull-test` in its path, tells whether
+saved clipboard entries come back. `--shots <folder> use-settings` tries the Settings window out, only with
 `APPDATA` pointing at a folder named hull-test.
 
 ## Self-tests
@@ -393,10 +396,19 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   Notifications still wait in the panel, their app has its dot on the dock, and the bell shows a no-entry sign. The
   notification centre has a button for it too. It stays on across restarts.
   Windows may still play a notification's sound.
-- **Clipboard history** (Win+V; Settings > System): the text copied while Hull runs, newest first. Pick an entry to paste
-  it into the window you were typing in. Pin keeps an entry; the bin removes one; Clear removes everything not pinned.
-  It opens under the text cursor when there is one. Kept in memory only, never saved. Entries marked private by the
-  program that copied them (password managers do this) are skipped. Text only. With it off, Win+V is Windows' own.
+- **Clipboard history** (Win+V; Settings > System): the texts and pictures copied while Hull runs. The list is on the
+  left, pinned ones first, then newest first; all of the chosen one is on the right. A colour shows as one, code in a
+  code font, and a link can be opened. Files copied in Explorer are not kept.
+  - Type to search. A click or Enter pastes into the window you were typing in, with the formatting it was copied with;
+    Shift+click or Shift+Enter pastes the text alone; Ctrl+C puts it on the clipboard and pastes nothing.
+  - Arrows choose, Ctrl+Up and Ctrl+Down scroll the right side, Ctrl+P pins. Delete (or the bin) removes one and Clear
+    everything that is not pinned; both ask first.
+  - Entries are still there after Hull restarts or updates. They are files in `%LOCALAPPDATA%\Hull\clipboard`, encrypted
+    for your Windows account: other accounts cannot read them, programs you run yourself could. What a program marks
+    private (password managers do this) is never kept.
+  - Settings > System sets how many are kept (200) and for how long after you last used them (a month); pinned ones stay
+    and do not count. Pictures together take at most 512 MB. *Delete all* there removes every one.
+  - With it off, nothing new is kept and Win+V is Windows' own. What was saved stays until you delete it.
 
 ## Notifications, the calendar, moving things
 

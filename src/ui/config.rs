@@ -85,8 +85,11 @@ pub struct Config {
     /// Apps kept on the dock, in order: a program's path, or a Store app's ID (`Publisher.App_hash!App`).
     pub dock_pinned: Vec<String>,
     // [clipboard]
-    /// Keep what is copied (text), to paste again from Win+V.
+    /// Keep what is copied (texts and pictures), to paste again from Win+V.
     pub clipboard_history: bool,
+    /// The most entries kept, and for how many days (0: always). Pinned ones stay and do not count.
+    pub clipboard_items: u32,
+    pub clipboard_days: u32,
     // [updates]
     /// Ask GitHub once a day for a newer Hull, and put it in while nobody is at the PC.
     pub auto_update: bool,
@@ -376,6 +379,8 @@ impl Default for Config {
             dnd: false,
             dock_pinned: Vec::new(),
             clipboard_history: true,
+            clipboard_items: 200,
+            clipboard_days: 30,
             auto_update: false,
             dock_left: Vec::new(),
             dock_right: Vec::new(),
@@ -481,6 +486,8 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.take_banners = d.take_banners;
             c.take_osd = d.take_osd;
             c.clipboard_history = d.clipboard_history;
+            c.clipboard_items = d.clipboard_items;
+            c.clipboard_days = d.clipboard_days;
             c.auto_update = d.auto_update;
         }
         _ => return false,
@@ -604,6 +611,7 @@ impl Config {
         o += &format!("dnd = {}   # do not disturb: notifications go quietly to the panel\n", b(self.dnd));
         o += "\n[clipboard]\n";
         o += &format!("history = {}   # Win+V lists what was copied\n", b(self.clipboard_history));
+        o += &format!("max_entries = {}   # 10 to 1000; pinned ones do not count\nkeep_days = {}   # 0: always; pinned ones stay\n", self.clipboard_items, self.clipboard_days);
         o += "\n[updates]\n";
         o += &format!("automatic = {}   # ask GitHub once a day, and update while nobody is at the PC\n", b(self.auto_update));
         o += "\n[control_centre]\n";
@@ -782,6 +790,8 @@ impl Config {
                 ("state", "settings_width") => c.settings_size.0 = v.parse().unwrap_or(880).clamp(600, 4000),
                 ("state", "settings_height") => c.settings_size.1 = v.parse().unwrap_or(700).clamp(360, 4000),
                 ("clipboard", "history") => c.clipboard_history = flag(),
+                ("clipboard", "max_entries") => c.clipboard_items = v.parse().unwrap_or(c.clipboard_items).clamp(10, 1000),
+                ("clipboard", "keep_days") => c.clipboard_days = v.parse().unwrap_or(c.clipboard_days).min(3650),
                 ("updates", "automatic") => c.auto_update = flag(),
                 ("dock", "left") => c.dock_left = zone(arr()),
                 ("dock", "right") => c.dock_right = zone(arr()),
@@ -981,6 +991,7 @@ mod tests {
         c.takeover = false;
         c.take_banners = false;
         c.auto_update = true;
+        (c.clipboard_items, c.clipboard_days) = (500, 0);
         c.dnd = true;
         c.dock_pinned = vec![r"C:\Windows\notepad.exe".into(), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()];
         c.dock_right = vec!["clock".into(), "tray".into()];

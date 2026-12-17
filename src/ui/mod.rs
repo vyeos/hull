@@ -336,7 +336,9 @@ pub fn run(opts: Options) {
     crate::log!("brightness events: {}", if followed { "on" } else { "not available" });
 
     idle::follow_screen(tb_hwnd);
-    // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on.
+    // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on. Saved entries are the real Hull's: a
+    // self-test and a Hull started for pictures leave them alone.
+    clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     let clip_on = config::get().clipboard_history;
     sys::clip::listen(tb_hwnd, clip_on);
     drop::register(tb_hwnd);
@@ -418,6 +420,7 @@ pub fn shutdown() {
         crate::util::end_process(1);
     });
     sys::power::keep_awake(false);
+    sys::clip_store::flush();
     sys::keys::uninstall();
     sys::tray::stop();
     // Every screen's dock and bar gives its strip back.
@@ -911,16 +914,13 @@ pub fn apply_config(c: &config::Config, first: bool) {
         place_bars();
     }
     taskbar::load_start_image(c);
-    // Clipboard history switched on or off.
+    // Clipboard history switched on or off. Off, nothing new is kept; what was kept stays until it is deleted.
     thread_local! {
         static CLIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     }
     if CLIP.with(|l| l.replace(Some(c.clipboard_history))).is_some_and(|was| was != c.clipboard_history) {
         if let Some(h) = with_app(|a| a.taskbar.hwnd) {
             sys::clip::listen(h, c.clipboard_history);
-        }
-        if !c.clipboard_history {
-            clipboard::forget();
         }
     }
     quick::apply_state(c);

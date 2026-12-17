@@ -396,6 +396,46 @@ pub fn measure(s: &str, t: &Text) -> f32 {
     m.widthIncludingTrailingWhitespace
 }
 
+/// Text laid out to be drawn many times (a long one, scrolled), with parts of it marked.
+pub struct Block {
+    layout: IDWriteTextLayout,
+    pub h: f32,
+    /// What is marked, from the block's corner.
+    marks: Vec<R>,
+}
+
+impl Block {
+    /// How far down the first marked part is.
+    pub fn first_mark(&self) -> Option<f32> {
+        self.marks.first().map(|r| r.y)
+    }
+}
+
+/// Where parts of a layout are (start and length in UTF-16 units), from its corner.
+fn places(l: &IDWriteTextLayout, parts: &[(u32, u32)]) -> Vec<R> {
+    let mut out = Vec::new();
+    for (at, n) in parts {
+        // One that goes over the end of a line is in more than one place.
+        let mut m = [DWRITE_HIT_TEST_METRICS::default(); 8];
+        let mut got = 0u32;
+        unsafe {
+            let _ = l.HitTestTextRange(*at, *n, 0.0, 0.0, Some(&mut m), &mut got);
+        }
+        // What the end of a line was cut off from has no place in it.
+        out.extend(m.iter().take(got as usize).filter(|m| !m.isTrimmed.as_bool()).map(|m| R::new(m.left, m.top, m.width, m.height)));
+    }
+    out
+}
+
+/// Lays `s` out in lines `w` wide, with `marks` (start and length in UTF-16 units) marked.
+pub fn block(s: &str, t: &Text, w: f32, marks: &[(u32, u32)]) -> Option<Block> {
+    let layout = layout(s, &t.wrap(), w, 1e6)?;
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe { layout.GetMetrics(&mut m) }.ok()?;
+    let marks = places(&layout, marks);
+    Some(Block { layout, h: m.height, marks })
+}
+
 // ----------------------------------------------------------------------------------------------------------------- icons
 
 /// Hairline icons on a 24-unit grid, as SVG path data (stroke 1.8, round caps). `F:` at the start means filled.
@@ -475,6 +515,10 @@ pub mod icon {
     pub const MINIMIZE: &str = "M6.5 12h11";
     pub const RESTORE: &str = "M8 9.5h4.5a2.5 2.5 0 0 1 2.5 2.5v4.5a2.5 2.5 0 0 1-2.5 2.5H8a2.5 2.5 0 0 1-2.5-2.5V12a2.5 2.5 0 0 1 2.5-2.5zM9.5 5.5H16a3 3 0 0 1 3 3V15";
     pub const CLIPBOARD: &str = "M9 4.5h6v2.5H9z M9 5.5H7a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 17 5.5h-2 M9 12h6M9 15.5h4";
+    /// Copied text, a link, code.
+    pub const TEXT: &str = "M5 7h14M5 12h14M5 17h8";
+    pub const LINK: &str = "M10 14a4 4 0 0 0 5.700 0l3.100-3.100a4 4 0 0 0-5.700-5.700L12 6.300 M14 10a4 4 0 0 0-5.700 0l-3.100 3.100a4 4 0 0 0 5.700 5.700L12 17.700";
+    pub const CODE: &str = "M8.500 7.500L4 12l4.500 4.500M15.500 7.500L20 12l-4.500 4.500";
     pub const UNDO: &str = "M9 14L4 9L9 4 M4 9H14.5A5.5 5.5 0 0 1 14.5 20H11";
     pub const RESET: &str = "M5 12a7 7 0 1 0 2.1-5 M5 4.5V8h3.5";
     pub const TRASH: &str = "M5 7h14 M10 4.5h4 M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.5h5.4a1.5 1.5 0 0 0 1.5-1.5L17 7 M10.5 11v5.5M13.5 11v5.5";
@@ -774,6 +818,11 @@ impl Surface {
         self.w = 0;
         self.h = 0;
         LAST.with(|l| l.borrow_mut().remove(&(self.hwnd.0 as isize)));
+    }
+
+    /// Lets go of the drawing copy of one picture (a big one that shows no more).
+    pub fn forget_image(&mut self, img: &crate::sys::image::Image) {
+        self.bitmaps.remove(&-(img.id as isize));
     }
 
     fn drop_target(&mut self) {
@@ -1100,6 +1149,11 @@ impl Canvas<'_> {
         self.brush
     }
 
+    /// Pixels per DIP.
+    pub fn scale(&self) -> f32 {
+        self.px
+    }
+
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
         unsafe { self.rt.FillRectangle(&rf(x, y, w, h), self.paint(c)) }
     }
@@ -1241,6 +1295,33 @@ impl Canvas<'_> {
         unsafe {
             self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &l, self.paint(t.color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
+    }
+
+    /// The colour behind text that a search found.
+    fn mark(&mut self, r: R) {
+        self.rrect(r.x - 1.0, r.y, r.w + 2.0, r.h, 3.0, theme::accent().alpha(0.32));
+    }
+
+    /// One line of text with parts of it marked (start and length in UTF-16 units).
+    pub fn text_marked(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, t: &Text, marks: &[(u32, u32)]) {
+        if !marks.is_empty() && w > 0.0 {
+            if let Some(l) = layout(s, t, w, h) {
+                self.push_clip(R::new(x, y, w, h));
+                for r in places(&l, marks) {
+                    self.mark(R::new(x + r.x, y + r.y, r.w, r.h));
+                }
+                self.pop_clip();
+            }
+        }
+        self.text(s, x, y, w, h, t);
+    }
+
+    /// A laid out text with its corner at `(x, y)`.
+    pub fn block(&mut self, b: &Block, x: f32, y: f32, c: Color) {
+        for r in &b.marks {
+            self.mark(R::new(x + r.x, y + r.y, r.w, r.h));
+        }
+        unsafe { self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &b.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NONE) };
     }
 
     /// An icon from [`icon`], `size` DIPs square, centred on `(cx, cy)`.

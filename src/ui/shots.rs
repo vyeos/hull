@@ -1,6 +1,6 @@
 //! `hull --shots <folder> [part]`: opens each of Hull's windows in turn and saves a picture of that window alone, then quits. For
 //! checking the design without capturing the rest of the screen. Layered windows are saved from the picture Hull drew;
-//! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "settings",
+//! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "clipboard", "settings",
 //! "themes", "apps", "notes", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -720,6 +720,34 @@ fn search_steps() -> Vec<Step> {
     v
 }
 
+/// The clipboard's panel with sample entries: what a text can be, a picture, a search, the question, then the same entries in
+/// the search palette and in Settings.
+fn clipboard_steps() -> Vec<Step> {
+    use super::clipboard::{self, shot_choose, shot_search};
+    let mut v = vec![step_(&[], clipboard::shot_open)];
+    for (name, starts) in [("picture", ""), ("text", "Studio"), ("long", "1. A"), ("code", "fn "), ("link", "https"), ("colour", "#7c")] {
+        v.push(step_(&[], move || shot_choose(starts, false)));
+        v.push(step_(&[(Win::Clip, &format!("clipboard-{name}"))], || {}));
+    }
+    v.push(step_(&[(Win::Clip, "clipboard-delete")], || shot_choose("https", true)));
+    v.push(step_(&[], || shot_choose("https", false)));
+    for (name, q) in [("search", "sample"), ("search-nothing", "zebra")] {
+        v.push(step_(&[], move || shot_search(q)));
+        v.push(step_(&[(Win::Clip, &format!("clipboard-{name}"))], || {}));
+    }
+    v.push(step_(&[], clipboard::close));
+    for (name, q) in [("palette", ";"), ("palette-search", ";sample")] {
+        v.push(step_(&[(Win::Launcher, &format!("clipboard-{name}"))], move || super::launcher::open_with(q)));
+    }
+    v.push(step_(&[], || {
+        super::launcher::close();
+        super::settings::open();
+    }));
+    v.push(step_(&[], || super::settings::shot("system", 500.0)));
+    v.push(step_(&[(Win::Settings, "clipboard-settings")], || {}));
+    v
+}
+
 /// Notifications with their apps' own icons: the card in the corner, then the panel.
 fn notes_steps() -> Vec<Step> {
     let notes = || -> Vec<super::notif::Item> {
@@ -811,6 +839,7 @@ pub fn step() {
                 "battery" => battery_steps(),
                 "round" => hint_steps(),
                 "search" => search_steps(),
+                "clipboard" => clipboard_steps(),
                 "settings" => settings_steps(),
                 "themes" => theme_steps(),
                 // Nothing but the dock and the bar, as the settings have them, for measuring.
@@ -825,6 +854,7 @@ pub fn step() {
                     step_(&[], super::menu::close),
                 ],
                 "notes" => notes_steps(),
+                "use-clipboard" => vec![step_(&[], super::clipboard::try_out), step_(&[], || {})],
                 "use-settings" => vec![step_(&[], || {
                     let bad = super::settings::try_out();
                     println!("settings tried out: {}", if bad.is_empty() { "everything does what it should".into() } else { bad.join("\n  ") });

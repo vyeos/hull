@@ -192,6 +192,18 @@ pub fn try_out() -> Vec<String> {
         off && click(Ctl::Control(i)) && get().controls.last().is_some_and(|c| c == "wifi")
     });
     check("there were controls", n > 0);
+    // Saved copies: deleted at the second press, when nothing else was pressed in between.
+    crate::ui::clipboard::shot_items();
+    let kept = || with_app(|a| crate::ui::clipboard::counts(a).0).unwrap_or(0);
+    let all = Ctl::Button("delete_copies");
+    open_at("system");
+    draw();
+    with(|s| s.scroll = 500.0);
+    check("how many copies are kept", click(Ctl::Seg("clipboard_items", 0)) && get().clipboard_items == 50);
+    check("and for how long", click(Ctl::Seg("clipboard_days", 4)) && get().clipboard_days == 0);
+    check("deleting them asks first", kept() > 5 && click(all) && kept() > 5);
+    check("something else takes that back", click(Ctl::Seg("clipboard_days", 2)) && click(all) && kept() > 5);
+    check("the second press deletes them", click(all) && kept() == 0);
 
     // Resized, as if the pointer had come from somewhere else: by its right bottom corner, then by its left edge.
     let window = || with_app(|a| (a.settings.s.origin, a.settings.s.size, a.settings.surf.scale)).unwrap_or_default();

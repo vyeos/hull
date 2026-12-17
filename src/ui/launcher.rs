@@ -7,19 +7,23 @@
 //!
 //! The text box is Hull's own (no EDIT control): typed characters arrive as `WM_CHAR`, Backspace and Ctrl+Backspace delete,
 //! Ctrl+V pastes.
+//!
+//! What was copied (`;`) is pasted as from Win+V: Enter with its formatting, Shift+Enter the text alone, Ctrl+C only copies.
 
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::anim::{self, Curve, Tween};
 use super::draw::{self, R, Surface, Text, icon, theme};
 use super::commands::{self, Command};
 use super::icons::{self, Icon};
+use super::clipboard::{self, look};
 use super::{App, calc, config, gdi, looks, with_app};
 use crate::sys::apps::{self, Entry};
+use crate::sys::clip_store;
 use crate::util;
 
 const W: f32 = 640.0;
@@ -54,7 +58,7 @@ const PREFIXES: [(char, Mode, &str, &str, &str); 8] = [
     ('/', Mode::Files, "Files", "Only files, no apps", icon::FOLDER),
     ('@', Mode::Windows, "Open windows", "Go to a window", icon::WINDOW),
     (',', Mode::Settings, "Settings", "A page of Windows' settings, or of Hull's", icon::SETTINGS),
-    (';', Mode::Clipboard, "Clipboard", "Paste something you copied", icon::CLIPBOARD),
+    (';', Mode::Clipboard, "Clipboard", "Paste a text or picture you copied", icon::CLIPBOARD),
     ('#', Mode::Themes, "Themes", "Change how Hull looks", icon::CONTRAST),
     ('?', Mode::Help, "Help", "This list", icon::SEARCH),
 ];
@@ -124,7 +128,8 @@ enum Item {
     Cmd(&'static Command),
     /// A sum's result.
     Calc(String),
-    Clip(String),
+    /// Something that was copied, and the line of it that shows (what the search found is in it).
+    Clip(clip_store::Entry, String),
     /// A settings page: its name, and Windows' address or Hull's page ("hull:dock").
     Page(String, String),
     /// An open window: its title, and what the shell has its picture under.
@@ -138,7 +143,7 @@ impl Item {
         match self {
             Item::Entry(e) => &e.name,
             Item::Cmd(c) => c.label,
-            Item::Calc(s) | Item::Clip(s) | Item::Page(s, _) | Item::Window(_, s, _) => s,
+            Item::Calc(s) | Item::Clip(_, s) | Item::Page(s, _) | Item::Window(_, s, _) => s,
             Item::Theme(i) => looks::LOOKS[*i].name,
             Item::Prefix(i) => PREFIXES[*i].2,
         }
@@ -249,10 +254,13 @@ pub fn requery() {
     if let Ok(mut f) = FIRST_RESULT.lock() {
         *f = results.first().map(|i| i.name().to_string()).unwrap_or_default();
     }
+    // Of what was copied, the last thing first, wherever the pinned ones put it: `;` and Enter paste it.
+    let at = |i: &Item| if let Item::Clip(e, _) = i { e.at } else { 0 };
+    let sel = if rest.is_empty() { (0..results.len()).rev().max_by_key(|i| at(&results[*i])).unwrap_or(0) } else { 0 };
     with_app(|a| {
         a.launcher.results = results;
-        a.launcher.sel = 0;
-        a.launcher.scroll.set(0.0);
+        a.launcher.sel = sel;
+        a.launcher.scroll.set((sel + 1).saturating_sub(ROWS) as f32 * ROW);
         gdi::invalidate(a.launcher.hwnd);
     });
 }
@@ -339,7 +347,10 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
                 .collect();
             ranked(v, !ql.is_empty())
         }
-        Mode::Clipboard => super::clipboard::entries().into_iter().filter(|t| ql.is_empty() || t.to_lowercase().contains(&ql)).map(Item::Clip).collect(),
+        Mode::Clipboard => {
+            let ql = look::lower(q);
+            clipboard::find(q).into_iter().map(|e| { let line = look::line(&e, &ql); Item::Clip(e, line) }).collect()
+        }
         Mode::Themes => ranked((0..looks::LOOKS.len()).filter_map(|i| match_of(looks::LOOKS[i].name, looks::LOOKS[i].about, &ql).map(|s| (s, Item::Theme(i)))).collect(), !ql.is_empty()),
         Mode::Help => (0..PREFIXES.len() - 1).map(Item::Prefix).collect(),
     }
@@ -362,7 +373,16 @@ fn picture_source(e: &Entry) -> Option<String> {
     }
 }
 
-fn start_selected() {
+/// Ctrl+C: the copied thing that is chosen goes on the clipboard again, and is not pasted.
+fn copy_selected() {
+    if let Some(Some(Item::Clip(e, _))) = with_app(|a| a.launcher.results.get(a.launcher.sel).cloned()) {
+        close();
+        clipboard::copy(&e);
+    }
+}
+
+/// Starts, opens or pastes what is chosen. `shift`: the other way to, where there is one.
+fn start_selected(shift: bool) {
     let Some((item, before)) = with_app(|a| (a.launcher.results.get(a.launcher.sel).cloned(), a.launcher.before)) else { return };
     if let Some(Item::Prefix(i)) = item {
         // Help: the prefix goes into the box.
@@ -385,7 +405,7 @@ fn start_selected() {
                 super::island::hint(icon::CLIPBOARD, format!("{v} copied"));
             }
         }
-        Some(Item::Clip(t)) => super::clipboard::paste_into(before, &t),
+        Some(Item::Clip(e, _)) => clipboard::paste_into(before, &e, shift),
         Some(Item::Page(_, uri)) => match uri.strip_prefix("hull:") {
             Some(page) => super::settings::open_at(page),
             None => super::opening::uri(uri),
@@ -455,6 +475,9 @@ fn render(a: &mut App) {
     let sel = l.sel;
     let results: Vec<Item> = l.results.iter().skip(first).take(ROWS + 1).cloned().collect();
     let list = R::new(M, M + INPUT_H + 1.0 + 8.0, W, ROW * shown as f32);
+    // What is looked for in what was copied, to mark it there.
+    let copied = if mode == Mode::Clipboard { look::lower(split(&query).1) } else { String::new() };
+    let rich = matches!(l.results.get(sel), Some(Item::Clip(e, _)) if e.body.is_rich());
     let mut rows = Vec::new();
     l.surf.draw(W + M * 2.0, h + M * 2.0, |c| {
         c.panel(M, M, W, h, 16.0);
@@ -492,7 +515,8 @@ fn render(a: &mut App) {
         if results.is_empty() {
             let msg = match mode {
                 Mode::Calc => "Type a sum",
-                Mode::Clipboard if !cfg.clipboard_history => "Clipboard history is off (Settings › General)",
+                Mode::Clipboard if !cfg.clipboard_history => "Clipboard history is off (Settings › System)",
+                Mode::Clipboard if query.trim().chars().count() > 1 => "Nothing found",
                 Mode::Clipboard => "Nothing copied yet",
                 _ if indexing => "Indexing apps and files…",
                 _ => "No results",
@@ -521,9 +545,9 @@ fn render(a: &mut App) {
                     glyph(c, ib, icon::PLUS);
                     ("Copy", split(&query).1.to_string())
                 }
-                Item::Clip(_) => {
-                    glyph(c, ib, icon::CLIPBOARD);
-                    ("Paste", String::new())
+                Item::Clip(e, _) => {
+                    clipboard::tile(c, ib, e);
+                    (if e.pinned { "Pinned" } else { "Paste" }, String::new())
                 }
                 Item::Page(..) => {
                     glyph(c, ib, icon::SETTINGS);
@@ -547,17 +571,11 @@ fn render(a: &mut App) {
             };
             let nt = Text::new(13.5, if on { theme::text() } else { theme::text_2() }).w(if on { 500 } else { 400 });
             let nx = ib.right() + 12.0;
-            // A copied text can have lines: one is shown.
-            let one: String;
-            let name = if let Item::Clip(t) = item {
-                one = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
-                one.as_str()
-            } else {
-                item.name()
-            };
-            let wide = if matches!(item, Item::Clip(_) | Item::Window(..)) { 0.78 } else { 0.55 };
+            let name = item.name();
+            let wide = if matches!(item, Item::Clip(..) | Item::Window(..)) { 0.78 } else { 0.55 };
             let name_w = draw::measure(name, &nt).min(r.w * wide);
-            c.text(name, nx, r.y, name_w + 2.0, r.h, &nt);
+            let marks = if let Item::Clip(e, _) = item { e.body.text().map(|_| look::found(name, &copied)).unwrap_or_default() } else { Vec::new() };
+            c.text_marked(name, nx, r.y, name_w + 2.0, r.h, &nt, &marks);
             // A command shows its shortcut, a prefix its character.
             let keys = match item {
                 Item::Cmd(cmd) => commands::keys_of(&cfg, cmd).first().map(|k| commands::chord_parts(*k)).unwrap_or_default(),
@@ -598,10 +616,15 @@ fn render(a: &mut App) {
         c.rect(M, fy, W, 1.0, theme::border());
         let fcy = fy + FOOT / 2.0;
         let mut x = M + 16.0;
-        for (k, label) in [("↑↓", "Move"), ("↵", "Open"), ("Esc", "Close"), ("?", "Prefixes")] {
+        let keys: &[(&str, &str)] = match mode {
+            Mode::Clipboard if rich => &[("↵", "Paste"), ("Shift ↵", "Paste as plain text"), ("Ctrl C", "Copy"), ("Esc", "Close")],
+            Mode::Clipboard if n > 0 => &[("↑↓", "Move"), ("↵", "Paste"), ("Ctrl C", "Copy"), ("Esc", "Close")],
+            _ => &[("↑↓", "Move"), ("↵", "Open"), ("Esc", "Close"), ("?", "Prefixes")],
+        };
+        for (k, label) in keys {
             x += c.kbd(k, x, fcy) + 6.0;
             let lt = Text::new(11.5, theme::faint());
-            c.text(label, x, fy, 60.0, FOOT, &lt);
+            c.text(label, x, fy, 160.0, FOOT, &lt);
             x += draw::measure(label, &lt) + 16.0;
         }
         c.text("Hull", M + W - 76.0, fy, 60.0, FOOT, &Text::new(11.5, theme::dim()).mono().right());
@@ -680,6 +703,7 @@ mod tests {
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ctrl = || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    let shift = || unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     match msg {
         super::WM_HULL_REDRAW => {
             gdi::redraw_taken(hwnd);
@@ -692,9 +716,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 0x28 => move_sel(1),
                 0x21 => move_sel(-(ROWS as isize)),
                 0x22 => move_sel(ROWS as isize),
-                0x0D => start_selected(),
+                0x0D => start_selected(shift()),
                 0x1B => close(),
                 0x56 if ctrl() => paste(),
+                0x43 if ctrl() => copy_selected(),
                 _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
             LRESULT(0)
@@ -742,7 +767,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             })
             .unwrap_or(false);
             if on_row {
-                start_selected();
+                start_selected(shift());
             }
             LRESULT(0)
         }

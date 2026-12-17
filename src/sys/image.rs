@@ -49,14 +49,62 @@ pub fn new(w: u32, h: u32, px: Vec<u8>) -> Arc<Image> {
     Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w, h, px })
 }
 
+/// The first picture of a file's bytes.
+unsafe fn frame_of(wic: &IWICImagingFactory, bytes: &[u8]) -> Option<IWICBitmapFrameDecode> {
+    unsafe {
+        let stream = windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes))?;
+        wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()
+    }
+}
+
 /// Decodes PNG, JPEG, BMP, GIF, ICO... bytes, scaled down to fit `max` pixels.
 pub fn decode(bytes: &[u8], max: u32) -> Option<Arc<Image>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes))?;
-        let dec = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = dec.GetFrame(0).ok()?;
+        let frame = frame_of(&wic, bytes)?;
         from_source(&wic, &frame.into(), max)
+    }
+}
+
+/// How big a picture file's picture is, without decoding it.
+pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame_of(&wic, bytes)?.GetSize(&mut w, &mut h).ok()?;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+}
+
+/// A picture file's bytes as PNG, its size and colours as they are.
+pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let from = frame_of(&wic, bytes)?;
+        let out = windows::Win32::UI::Shell::SHCreateMemStream(None)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+        enc.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut()).ok()?;
+        let frame = frame?;
+        frame.Initialize(None).ok()?;
+        // As many colours as it has, or the nearest PNG has; `WriteSource` converts.
+        let (mut w, mut h) = (0u32, 0u32);
+        from.GetSize(&mut w, &mut h).ok()?;
+        frame.SetSize(w, h).ok()?;
+        let mut format = from.GetPixelFormat().ok()?;
+        frame.SetPixelFormat(&mut format).ok()?;
+        frame.WriteSource(&from, std::ptr::null()).ok()?;
+        frame.Commit().ok()?;
+        enc.Commit().ok()?;
+        let mut st = STATSTG::default();
+        out.Stat(&mut st, STATFLAG_NONAME).ok()?;
+        let mut v = vec![0u8; st.cbSize as usize];
+        out.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut n = 0u32;
+        out.Read(v.as_mut_ptr() as *mut _, v.len() as u32, Some(&mut n)).ok().ok()?;
+        (n as usize == v.len()).then_some(v)
     }
 }
 
