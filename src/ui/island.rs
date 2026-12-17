@@ -348,10 +348,7 @@ pub fn draw_content(c: &mut draw::Canvas, pill: R, show: &Show, lv: f32) {
                 // In the middle of the pill's full height (it grows from the top).
                 let side = super::notif::ICON;
                 let tile = R::new(pill.x + 12.0, pill.y + (64.0 - side) / 2.0, side, side);
-                match &it.logo {
-                    Some(img) => c.image(img, tile, 10.0, 1.0),
-                    None => c.letter_tile(&it.app, tile, 10.0),
-                }
+                super::notif::tile(c, it, tile);
                 let tx = tile.right() + 12.0;
                 let tw = pill.right() - tx - 16.0;
                 let head = if it.title.is_empty() { it.app.as_str() } else { it.title.as_str() };

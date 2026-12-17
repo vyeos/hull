@@ -445,6 +445,8 @@ pub mod icon {
     pub const WIFI: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M8.7 15.9a5 5 0 0 1 6.6 0 M12 19.2v.01";
     pub const WIFI_OFF: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M3 3l18 18";
     pub const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
+    pub const USB: &str = "M12 18V4 M9.8 6.4L12 3.5l2.2 2.9 M12 16l-5-3v-2.500 M12 13.500l5-3V8.500 F:M10.2 19.3a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0z M5.500 9.500a1.500 1.500 0 1 0 3 0a1.500 1.500 0 1 0-3 0z M15.600 5.800h2.800v2.800h-2.800z";
+    pub const FACE: &str = "M4 8V6a2 2 0 0 1 2-2h2 M16 4h2a2 2 0 0 1 2 2v2 M20 16v2a2 2 0 0 1-2 2h-2 M8 20H6a2 2 0 0 1-2-2v-2 M9 9.500v1 M15 9.500v1 M9 14.500a4.200 4.200 0 0 0 6 0";
     pub const PLANE: &str = "F:M10.6 3.4c0-.8.6-1.4 1.4-1.4s1.4.6 1.4 1.4V9l7.1 4.1v1.9l-7.1-2v4.6l2 1.5V21L12 20.2 8.6 21v-1.9l2-1.5V13l-7.1 2v-1.9L10.6 9z";
     /// Do not disturb: the no-entry sign, outlined while off and solid while on (the bar is a hole in it).
     pub const DND: &str = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0 M8 12h8";
@@ -1373,8 +1375,8 @@ impl Canvas<'_> {
         }
     }
 
-    /// A decoded picture in `r`, with rounded corners of `radius` (0: square).
-    pub fn image(&mut self, img: &crate::sys::image::Image, r: R, radius: f32, opacity: f32) {
+    /// The bitmap of a decoded picture, kept after the first time.
+    fn bitmap_of(&mut self, img: &crate::sys::image::Image) -> Option<ID2D1Bitmap> {
         let key = -(img.id as isize);
         if !self.bitmaps.contains_key(&key) {
             let props = D2D1_BITMAP_PROPERTIES {
@@ -1383,10 +1385,14 @@ impl Canvas<'_> {
                 dpiY: 96.0,
             };
             let made = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.px.as_ptr() as *const _), img.w * 4, &props) };
-            let Ok(b) = made else { return };
-            self.bitmaps.insert(key, b);
+            self.bitmaps.insert(key, made.ok()?);
         }
-        let b = self.bitmaps[&key].clone();
+        self.bitmaps.get(&key).cloned()
+    }
+
+    /// A decoded picture in `r`, with rounded corners of `radius` (0: square).
+    pub fn image(&mut self, img: &crate::sys::image::Image, r: R, radius: f32, opacity: f32) {
+        let Some(b) = self.bitmap_of(img) else { return };
         // Cover: crop the picture to the box's shape.
         let (iw, ih) = (img.w as f32, img.h as f32);
         let k = (r.w / iw).max(r.h / ih);
@@ -1424,11 +1430,45 @@ impl Canvas<'_> {
         w
     }
 
-    /// A rounded tile with a name's first letter, tinted by the name.
-    pub fn letter_tile(&mut self, name: &str, r: R, radius: f32) {
+    /// An empty rounded tile tinted by a name. Returns the colour for what goes on it.
+    fn tinted_tile(&mut self, name: &str, r: R, radius: f32) -> Color {
         let c = hue_for(name);
         self.rrect(r.x, r.y, r.w, r.h, radius, c.alpha(0.16));
         self.rrect_line(r.x, r.y, r.w, r.h, radius, c.alpha(0.22), 1.0);
+        // The hues are made for dark themes: on a light one they are too pale to read.
+        if theme::light() { c.lerp(hex(0, 1.0), 0.5) } else { c }
+    }
+
+    /// A tile with one of our own icons, tinted by the name.
+    pub fn icon_tile(&mut self, id: &'static str, name: &str, r: R, radius: f32) {
+        let c = self.tinted_tile(name, r, radius);
+        self.icon(id, r.cx(), r.cy(), r.h * 0.56, c, 1.8);
+    }
+
+    /// An app's logo as a tile. One that is only a shape goes on a tinted tile, in its colour; so does a tiny one (a tray
+    /// icon's 16 pixels), which would be a blur at the whole size.
+    pub fn logo_tile(&mut self, img: &crate::sys::image::Image, name: &str, r: R, radius: f32) {
+        if !img.symbol && img.w.max(img.h) >= 32 {
+            return self.image(img, r, radius, 1.0);
+        }
+        let c = self.tinted_tile(name, r, radius);
+        let inner = r.inset(r.h * 0.25);
+        if !img.symbol {
+            return self.image(img, inner, 0.0, 1.0);
+        }
+        let Some(b) = self.bitmap_of(img) else { return };
+        unsafe {
+            // Direct2D takes a mask only with its own smoothing off; the shape's edges are in the mask.
+            let before = self.rt.GetAntialiasMode();
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            self.rt.FillOpacityMask(&b, self.paint(c), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&rf(inner.x, inner.y, inner.w, inner.h)), None);
+            self.rt.SetAntialiasMode(before);
+        }
+    }
+
+    /// A rounded tile with a name's first letter, tinted by the name.
+    pub fn letter_tile(&mut self, name: &str, r: R, radius: f32) {
+        let c = self.tinted_tile(name, r, radius);
         let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
         self.text(&letter, r.x, r.y, r.w, r.h, &Text::new(r.h * 0.42, c).w(600).center());
     }

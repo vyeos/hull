@@ -755,6 +755,13 @@ fn notes_steps() -> Vec<Step> {
             ("Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Snipping Tool", "Screenshot copied to clipboard", "Automatically saved to screenshots folder."),
             ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", "A sample notification", "With a body too long for the one line there is for it, so that it has to end early."),
             ("", "Mail", "Build passed", "From an app without an icon."),
+            // Parts of Windows: a logo in colours, a white and a black symbol, one in a resource index, none at all.
+            ("Windows.Defender.SecurityCenter", "Windows Security", "A sample notification", "A logo in colours."),
+            ("Windows.SystemToast.BthQuickPair", "Bluetooth", "A sample notification", "A white symbol."),
+            ("Windows.SystemToast.BackgroundAccess", "Background access", "A sample notification", "A black symbol."),
+            ("Windows.SystemToast.WiFiNetworkManager", "Wi-Fi", "A sample notification", "A symbol in a resource index."),
+            ("Windows.SystemToast.Usb.Notification", "USB", "A sample notification", "Hull's own icon."),
+            ("Windows.SystemToast.HelloFace", "Windows Hello", "A sample notification", "Hull's own icon."),
         ]
         .into_iter()
         .enumerate()
@@ -763,7 +770,7 @@ fn notes_steps() -> Vec<Step> {
             app: app.into(),
             title: title.into(),
             body: body.into(),
-            logo: crate::sys::image::shell_item(&format!("shell:AppsFolder\\{id}"), 96).filter(|_| !id.is_empty()),
+            logo: crate::sys::notify::logo_by_id(id),
             app_id: id.into(),
             ..Default::default()
         })
@@ -778,7 +785,17 @@ fn notes_steps() -> Vec<Step> {
         }),
         step_(&[(Win::Notif, "notes-panel")], move || {
             super::popup::clear();
-            with_app(|a| a.notif.items = notes());
+            with_app(|a| a.notif.items = notes()[..3].to_vec());
+            super::notif::toggle_panel();
+        }),
+        step_(&[(Win::Notif, "notes-panel-windows")], move || {
+            super::notif::close(false);
+            with_app(|a| a.notif.items = notes()[3..].to_vec());
+            super::notif::toggle_panel();
+        }),
+        step_(&[(Win::Notif, "notes-panel-windows-light")], move || {
+            super::notif::close(false);
+            look(|c| (c.background, c.foreground) = (0xf4f4f5, 0x18181b))();
             super::notif::toggle_panel();
         }),
     ]

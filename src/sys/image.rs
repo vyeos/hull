@@ -15,6 +15,8 @@ pub struct Image {
     pub h: u32,
     /// Premultiplied BGRA, rows top-down, `w * 4` bytes each.
     pub px: Vec<u8>,
+    /// All black or all white on nothing: only its shape matters, and it is drawn in a colour of ours (see [`tidy`]).
+    pub symbol: bool,
 }
 
 impl PartialEq for Image {
@@ -40,13 +42,62 @@ fn from_source(wic: &IWICImagingFactory, frame: &IWICBitmapSource, max: u32) -> 
         conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
         let mut px = vec![0u8; (tw * th * 4) as usize];
         conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
-        Some(Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w: tw, h: th, px }))
+        Some(Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w: tw, h: th, px, symbol: false }))
     }
 }
 
 /// A picture made in memory (premultiplied BGRA, top-down rows).
 pub fn new(w: u32, h: u32, px: Vec<u8>) -> Arc<Image> {
-    Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w, h, px })
+    Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w, h, px, symbol: false })
+}
+
+/// A logo made ready for a tile. Windows' own senders mostly have a plain white or black shape for one, which cannot be
+/// seen on a card of the same colour: those are marked as symbols and cut to their shape. Of a logo in colours, only wide
+/// empty margins go.
+pub fn tidy(img: Arc<Image>) -> Arc<Image> {
+    let (w, h) = (img.w as usize, img.h as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    let (mut empty, mut solid, mut black, mut white) = (0usize, 0usize, 0usize, 0usize);
+    for (i, p) in img.px.chunks_exact(4).enumerate() {
+        let a = p[3] as u32;
+        if a < 24 {
+            empty += 1;
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        if a >= 128 {
+            solid += 1;
+            let c = |v: u8| v as u32 * 255 / a;
+            black += p[..3].iter().all(|v| c(*v) <= 32) as usize;
+            white += p[..3].iter().all(|v| c(*v) >= 223) as usize;
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return img;
+    }
+    // A few odd pixels at the edges do not make it a picture in colours; one without see-through parts has no shape.
+    let symbol = solid > 0 && black.max(white) * 100 >= solid * 99 && empty * 10 >= w * h;
+    let ink = (x1 - x0).max(y1 - y0);
+    let side = match symbol {
+        true => ink,
+        false if ink * 10 < w.max(h) * 8 => ink * 100 / 86,
+        false => return img,
+    };
+    // A square around the middle of what is drawn; it may reach past the picture's edge.
+    let (left, top) = (((x0 + x1) as isize - side as isize) / 2, ((y0 + y1) as isize - side as isize) / 2);
+    let mut px = vec![0u8; side * side * 4];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (tx, ty) = (x as isize - left, y as isize - top);
+            if tx < 0 || ty < 0 || tx >= side as isize || ty >= side as isize {
+                continue;
+            }
+            let (from, to) = ((y * w + x) * 4, (ty as usize * side + tx as usize) * 4);
+            px[to..to + 4].copy_from_slice(&img.px[from..from + 4]);
+        }
+    }
+    Arc::new(Image { id: NEXT.fetch_add(1, Ordering::Relaxed), w: side as u32, h: side as u32, px, symbol })
 }
 
 /// The first picture of a file's bytes.
@@ -166,4 +217,49 @@ pub fn read_stream(r: &windows::Storage::Streams::IRandomAccessStreamReference) 
     let mut buf = vec![0u8; got as usize];
     reader.ReadBytes(&mut buf).ok()?;
     Some(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture of `side` pixels with a filled box `ink` pixels wide in one colour, `at` pixels from its top left.
+    fn boxed(side: u32, at: u32, ink: u32, c: [u8; 4]) -> Arc<Image> {
+        let mut px = vec![0u8; (side * side * 4) as usize];
+        for y in at..at + ink {
+            for x in at..at + ink {
+                let i = ((y * side + x) * 4) as usize;
+                px[i..i + 4].copy_from_slice(&c);
+            }
+        }
+        new(side, side, px)
+    }
+
+    #[test]
+    fn plain_shapes_become_symbols_cut_to_size() {
+        for c in [[255, 255, 255, 255], [0, 0, 0, 255], [128, 128, 128, 128]] {
+            let t = tidy(boxed(64, 10, 20, c));
+            assert!(t.symbol, "{c:?}");
+            assert_eq!((t.w, t.h), (20, 20));
+            assert!(t.px.chunks_exact(4).all(|p| p == c));
+        }
+    }
+
+    #[test]
+    fn colours_stay_and_lose_wide_margins() {
+        let blue = [200, 80, 0, 255];
+        let t = tidy(boxed(100, 5, 43, blue));
+        assert!(!t.symbol);
+        assert_eq!((t.w, t.h), (50, 50));
+        assert_eq!(t.px.chunks_exact(4).filter(|p| *p == blue).count(), 43 * 43);
+        // One that fills its picture is left alone.
+        let full = boxed(64, 3, 58, blue);
+        assert_eq!(tidy(full.clone()).id, full.id);
+    }
+
+    #[test]
+    fn a_full_square_or_nothing_is_no_symbol() {
+        assert!(!tidy(boxed(32, 0, 32, [0, 0, 0, 255])).symbol);
+        assert!(!tidy(boxed(32, 0, 0, [0; 4])).symbol);
+    }
 }

@@ -369,6 +369,11 @@ the safe assumption.
 - **Notification logos.** `AppInfo.DisplayInfo.GetLogo` only gives a picture for Store apps. For desktop programs Hull
   asks for the icon Windows shows in its app list (`shell:AppsFolder\<AppUserModelID>` through
   `IShellItemImageFactory`). `selftest banner` checks it with PowerShell's ID: 64×64.
+- **Logos of senders outside the app list** (17 Dec). Windows Security, Spotify, tray programs and the parts of Windows
+  send from IDs that are in no list (`Windows.Defender.SecurityCenter`), and `GetLogo` gives nothing for them. Their icon
+  is `IconUri` under `Software\Classes\AppUserModelId\<id>`: a file (its name may start with `@`), or `ms-resource://<name>/...`,
+  which `SHLoadIndirectString` finds when given `SystemResources\<name>\<name>.pri` with it. Most are plain white or black
+  shapes, so Hull draws them in its own colour on a tile. AutoPlay, Bluetooth, USB and Windows Hello register none.
 - **Clear all.** `UserNotificationListener.ClearNotifications` fails with "Element not found" for a program without
   package identity. Hull removes each one by id instead, and drops them from its panel at once either way, so the panel
   never waits on Windows.

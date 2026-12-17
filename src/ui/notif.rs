@@ -49,6 +49,27 @@ impl Item {
     }
 }
 
+/// Hull's own icon for the parts of Windows that send notifications without any.
+fn own_icon(app_id: &str) -> Option<&'static str> {
+    Some(match app_id {
+        "Windows.SystemToast.AutoPlay" => icon::PLAY,
+        "Windows.SystemToast.Bthprops" => icon::BLUETOOTH,
+        "Windows.SystemToast.Usb.Notification" => icon::USB,
+        "Windows.SystemToast.HelloFace" => icon::FACE,
+        _ => return None,
+    })
+}
+
+/// The picture on a notification: its app's logo, else an icon of ours, else the first letter of the app's name.
+pub fn tile(c: &mut draw::Canvas, it: &Item, r: R) {
+    const CORNER: f32 = 10.0;
+    match (&it.logo, own_icon(&it.app_id)) {
+        (Some(img), _) => c.logo_tile(img, &it.app, r, CORNER),
+        (None, Some(ic)) => c.icon_tile(ic, &it.app, r, CORNER),
+        (None, None) => c.letter_tile(&it.app, r, CORNER),
+    }
+}
+
 pub struct Notif {
     pub panel: HWND,
     pub items: Vec<Item>,
@@ -331,11 +352,8 @@ fn render(a: &mut App) {
                         let r = R::new(x0, y, inner, CARD);
                         c.rrect(r.x, r.y, r.w, r.h, 12.0, theme::fill());
                         c.rrect_line(r.x, r.y, r.w, r.h, 12.0, theme::border(), 1.0);
-                        let tile = R::new(r.x + 14.0, r.cy() - ICON / 2.0, ICON, ICON);
-                        match &it.logo {
-                            Some(img) => c.image(img, tile, 10.0, 1.0),
-                            None => c.letter_tile(&it.app, tile, 10.0),
-                        }
+                        let pic = R::new(r.x + 14.0, r.cy() - ICON / 2.0, ICON, ICON);
+                        tile(c, it, pic);
                         // Dismiss (on hover).
                         let x = R::new(r.right() - 30.0, r.y + 8.0, 22.0, 22.0);
                         if hover_card == Some(it.id) {
@@ -345,7 +363,7 @@ fn render(a: &mut App) {
                         if y >= top - 1.0 {
                             cards.push((r, x, it.id));
                         }
-                        let tx = tile.right() + 12.0;
+                        let tx = pic.right() + 12.0;
                         let tw = r.right() - tx - 12.0;
                         c.text(&it.app, tx, r.y + 13.0, tw, 16.0, &Text::new(11.0, theme::faint()).w(500));
                         c.text(&it.title, tx, r.y + 29.0, tw, 18.0, &Text::new(13.0, theme::text()).w(600));
