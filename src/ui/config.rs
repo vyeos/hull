@@ -4,6 +4,7 @@
 //! Only a small TOML subset is read: `[section]` headers and `key = value` lines with strings, booleans and integers.
 //! Unknown keys are kept out of the way (ignored), so the file can grow without breaking older builds.
 
+use crate::sys::touchpad::Dir;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -115,6 +116,8 @@ pub struct Config {
     /// What three and four fingers open ("click": a press or a tap): see `GESTURES`.
     pub three_click: String,
     pub four_click: String,
+    /// What swipes with them do, in the order of `SWIPES`.
+    pub swipes: [String; SWIPES.len()],
     // [keys]
     /// Shortcuts that differ from the ones commands come with: command id, its chords (none: no shortcut).
     pub keys: Vec<(String, Vec<String>)>,
@@ -166,8 +169,35 @@ impl Edge {
     }
 }
 
-/// What a trackpad gesture can open: id, label.
-pub const GESTURES: [(&str, &str); 8] = [
+/// A swipe on the trackpad: the setting's name, its key in the file, the fingers, the way, and what it does at first (as
+/// Windows comes).
+pub struct Swipe {
+    pub key: &'static str,
+    pub toml: &'static str,
+    pub label: &'static str,
+    pub fingers: usize,
+    pub dir: Dir,
+    pub comes: &'static str,
+}
+
+const fn swipe(key: &'static str, toml: &'static str, label: &'static str, fingers: usize, dir: Dir, comes: &'static str) -> Swipe {
+    Swipe { key, toml, label, fingers, dir, comes }
+}
+
+pub const SWIPES: [Swipe; 8] = [
+    swipe("three_left", "three_finger_left", "Three fingers left", 3, Dir::Left, "switch-windows"),
+    swipe("three_right", "three_finger_right", "Three fingers right", 3, Dir::Right, "switch-windows"),
+    swipe("three_up", "three_finger_up", "Three fingers up", 3, Dir::Up, "overview"),
+    swipe("three_down", "three_finger_down", "Three fingers down", 3, Dir::Down, "desktop"),
+    // The desktops go with the fingers: to the left, and the one on the right comes.
+    swipe("four_left", "four_finger_left", "Four fingers left", 4, Dir::Left, "desktop-next"),
+    swipe("four_right", "four_finger_right", "Four fingers right", 4, Dir::Right, "desktop-previous"),
+    swipe("four_up", "four_finger_up", "Four fingers up", 4, Dir::Up, "overview"),
+    swipe("four_down", "four_finger_down", "Four fingers down", 4, Dir::Down, "desktop"),
+];
+
+/// What a trackpad gesture can do: id, label.
+pub const GESTURES: [(&str, &str); 15] = [
     ("none", "Nothing"),
     ("search", "Search"),
     ("notifications", "Notifications"),
@@ -175,7 +205,14 @@ pub const GESTURES: [(&str, &str); 8] = [
     ("calendar", "Calendar"),
     ("overview", "Task View"),
     ("desktop", "Desktop"),
+    ("switch-windows", "Switch windows"),
+    ("desktop-next", "Next desktop"),
+    ("desktop-previous", "Previous desktop"),
     ("play", "Play or pause"),
+    ("next", "Next track"),
+    ("previous", "Previous track"),
+    ("volume-up", "Volume up"),
+    ("volume-down", "Volume down"),
 ];
 
 /// Everything the top bar and the dock can show. The last ones are the control centre's controls, dragged out of it.
@@ -394,6 +431,7 @@ impl Default for Config {
             controls: list(&CONTROLS_AT_FIRST),
             three_click: "search".into(),
             four_click: "notifications".into(),
+            swipes: SWIPES.map(|s| s.comes.into()),
             keys: Vec::new(),
             keep_awake: false,
             airplane: false,
@@ -473,6 +511,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.keys = d.keys;
             c.three_click = d.three_click;
             c.four_click = d.four_click;
+            c.swipes = d.swipes;
         }
         "notifications" => {
             c.dnd = d.dnd;
@@ -621,6 +660,9 @@ impl Config {
         o += "\n[trackpad]\n";
         o += &format!("# {}\n", GESTURES.iter().map(|g| g.0).collect::<Vec<_>>().join(", "));
         o += &format!("three_finger_click = {}\nfour_finger_click = {}\n", q(&self.three_click), q(&self.four_click));
+        for (s, v) in SWIPES.iter().zip(&self.swipes) {
+            o += &format!("{} = {}\n", s.toml, q(v));
+        }
         o += "\n[keys]\n# Only what differs: command = [\"Win+Shift+C\", ...], [] for none. `hull keys` lists the commands.\n";
         for (id, k) in &self.keys {
             o += &format!("{id} = {}\n", l(k));
@@ -812,6 +854,11 @@ impl Config {
                 }
                 ("trackpad", "three_finger_click") if GESTURES.iter().any(|g| g.0 == s) => c.three_click = s,
                 ("trackpad", "four_finger_click") if GESTURES.iter().any(|g| g.0 == s) => c.four_click = s,
+                ("trackpad", k) if GESTURES.iter().any(|g| g.0 == s) => {
+                    if let Some(i) = SWIPES.iter().position(|w| w.toml == k) {
+                        c.swipes[i] = s;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1003,6 +1050,7 @@ mod tests {
         c.dock_apps = false;
         (c.dock_hide_minimized, c.dock_preview_minimized) = (true, true);
         c.three_click = "control".into();
+        c.swipes[3] = "volume-down".into();
         c.corners = "round".into();
         c.keep_awake = true;
         c.airplane = true;

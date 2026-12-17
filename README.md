@@ -85,7 +85,7 @@ you want them.
 | **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Texts and pictures, with a preview and a search. Saved encrypted on your PC; what password managers mark private is skipped |
 | **Tray icons** | All your programs' icons, on the bar or behind an arrow |
 | **Volume and brightness** | A small pop-up of Hull's instead of Windows' |
-| **Trackpad** | Three-finger tap for search, four for notifications |
+| **Trackpad** | Three-finger tap for search, four for notifications. Swipe up for Task View, three fingers sideways to switch windows, four to switch desktops |
 
 <p>
 <img src="docs/screenshots/task-view.webp" width="445" alt="Task View with four windows and four desktops">

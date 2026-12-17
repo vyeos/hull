@@ -33,7 +33,7 @@ const CAPTURE: &str = "Capture";
 const HULL: &str = "Hull";
 const POWER: &str = "Power";
 
-pub const COMMANDS: [Command; 62] = [
+pub const COMMANDS: [Command; 63] = [
     cmd(OPEN, "search", "Search", icon::SEARCH, &["Win", "Win+S", "Win+R"]),
     cmd(OPEN, "commands", "Search commands", icon::SEARCH, &[]),
     cmd(OPEN, "control", "Control centre", icon::CONTROLS, &["Win+A"]),
@@ -57,6 +57,7 @@ pub const COMMANDS: [Command; 62] = [
     cmd(WIN, "snap-up", "Maximize or snap up", icon::WINDOW, &["Win+Up"]),
     cmd(WIN, "snap-down", "Restore or snap down", icon::WINDOW, &["Win+Down"]),
     cmd(WIN, "close-window", "Close the window in front", icon::CLOSE, &[]),
+    cmd(WIN, "switch-windows", "Switch to the last window", icon::WINDOW, &[]),
     cmd(WIN, "desktop-next", "Next desktop", icon::CHEVRON, &[]),
     cmd(WIN, "desktop-previous", "Previous desktop", icon::CHEVRON_LEFT, &[]),
     cmd(DOCK, "app-1", "App 1 on the dock", icon::DOCK, &["Win+1"]),
@@ -154,6 +155,11 @@ pub fn run(id: &str) -> bool {
         "snap-up" => sys::snap::arrow(fg, sys::snap::Arrow::Up),
         "snap-down" => sys::snap::arrow(fg, sys::snap::Arrow::Down),
         "close-window" if sys::tasks::is_task(fg) => sys::tasks::close(fg),
+        // Held by the fingers on the trackpad, it is the whole switcher (`ui::on_swipe`).
+        "switch-windows" => {
+            super::switcher::next(false, false);
+            super::switcher::commit();
+        }
         "desktop-next" => sys::desktops::switch(1),
         "desktop-previous" => sys::desktops::switch(-1),
         "mute" => {

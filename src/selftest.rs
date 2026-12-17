@@ -148,6 +148,7 @@ pub fn run(part: &str, args: &[String]) {
         "panels" => panels(),
         "speed" => speed(),
         "dock" => dock(),
+        "swipes" => swipes(),
         "show-desktop" => {
             unsafe {
                 let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -155,7 +156,7 @@ pub fn run(part: &str, args: &[String]) {
             show_desktop_check(HWND::default());
             finish();
         }
-        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | speed"),
+        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | swipes | speed"),
     }
 }
 
@@ -1384,6 +1385,111 @@ fn speed() {
 
 /// The dock with the real mouse: a click on an app's tile minimizes its window and brings it back, an app started from
 /// its pin or from search opens in front, and a window shows at full size while the pointer is on its preview.
+/// Swipes of three and four fingers, from the moment Hull has understood them (there is no sending a trackpad's reports), and
+/// Windows' own actions for them set aside and put back.
+fn swipes() {
+    use sys::touchpad::{self, Dir, Heard};
+    let (mut dummy_proc, dummy_out) = helper("dummy");
+    let (mut second_proc, second_out) = helper("dummy");
+    let driver = std::thread::spawn(move || {
+        let ready = |o: &Arc<Mutex<Vec<String>>>| o.lock().unwrap().iter().any(|l| l == "ready");
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid() && ready(&dummy_out) && ready(&second_out)) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(3000));
+        let pids = [dummy_proc.id(), second_proc.id()];
+        let window = |pid: u32| sys::tasks::list().into_iter().find(|t| t.pid == pid).map(|t| t.hwnd).unwrap_or_default();
+        let (a, b) = (window(pids[0]), window(pids[1]));
+        let hear = |h: Heard| ui::ui_call(move || ui::on_trackpad(h));
+        let rest = || std::thread::sleep(Duration::from_millis(500));
+        let (switcher, view) = (w!("HullSwitcher"), w!("HullOverview"));
+
+        focus(a);
+        rest();
+        focus(b);
+        rest();
+        hear(Heard::Swipe(3, Dir::Right));
+        let open = wait_until(1500, || visible(switcher));
+        rest();
+        let held = visible(switcher) && fg() == b;
+        hear(Heard::Lifted);
+        let there = wait_until(1500, || fg() == a) && !visible(switcher);
+        check("three fingers right hold the switcher open, and lifting them switches", open && held && there, format!("open {open}, held {held}, the window before is in front {there}"));
+        rest();
+        hear(Heard::Swipe(3, Dir::Right));
+        hear(Heard::Step(1));
+        hear(Heard::Step(-2));
+        wait_until(1500, || visible(switcher));
+        rest();
+        hear(Heard::Lifted);
+        rest();
+        check("the swipe goes on and back, to where it began", fg() == a && !visible(switcher), format!("in front: the first window {}", fg() == a));
+
+        hear(Heard::Swipe(3, Dir::Up));
+        let up = wait_until(1500, || visible(view));
+        rest();
+        hear(Heard::Lifted);
+        hear(Heard::Swipe(3, Dir::Up));
+        rest();
+        let stays = visible(view);
+        hear(Heard::Swipe(3, Dir::Down));
+        let down = wait_until(1500, || !visible(view));
+        rest();
+        let kept = unsafe { !IsIconic(a).as_bool() };
+        check("three fingers up open Task View, down closes it", up && stays && down && kept, format!("open {up}, up again leaves it {stays}, closed {down}, no window minimized {kept}"));
+
+        focus(a);
+        rest();
+        hear(Heard::Swipe(3, Dir::Down));
+        let away = wait_until(2500, || unsafe { IsIconic(a).as_bool() && IsIconic(b).as_bool() });
+        rest();
+        hear(Heard::Swipe(3, Dir::Up));
+        let back = wait_until(2500, || unsafe { !IsIconic(a).as_bool() && !IsIconic(b).as_bool() });
+        check("three fingers down show the desktop, up brings the windows back", away && back && !visible(view), format!("minimized {away}, back {back}"));
+        rest();
+
+        let (n, at) = sys::desktops::read();
+        if n > 1 {
+            // To the left is the desktop on the right; from the last one, the other way about.
+            let (go, home, want) = if at + 1 < n { (Dir::Left, Dir::Right, at + 1) } else { (Dir::Right, Dir::Left, at - 1) };
+            hear(Heard::Swipe(4, go));
+            let went = wait_until(2500, || sys::desktops::read().1 == want);
+            std::thread::sleep(Duration::from_millis(800));
+            hear(Heard::Swipe(4, home));
+            let came = wait_until(2500, || sys::desktops::read().1 == at);
+            check("four fingers move between the desktops", went && came, format!("{n} desktops; there {went}, back {came}"));
+        } else {
+            println!("one desktop: moving between them is not tried");
+        }
+
+        // Windows' own. What a Hull already running set aside stays so.
+        println!("Hull can read the trackpad: {}", touchpad::readable());
+        let was = touchpad::aside();
+        util::with_mta(move || {
+            let before = touchpad::explorer(false);
+            touchpad::quiet([was[0], was[1], true, true]);
+            let during = touchpad::explorer(false);
+            touchpad::quiet(was);
+            let after = touchpad::explorer(false);
+            let ok = match (&before, &during, &after) {
+                (Ok(b), Ok(d), Ok(a)) => d[2..] == [0, 0] && a == b && (was[2] || b[2] != 0),
+                _ => false,
+            };
+            check("Windows' own swipes are set aside and put back", ok, format!("taps of 3, 4, swipes of 3, 4: {before:?}, then {during:?}, then {after:?}"));
+        });
+        let _ = dummy_proc.kill();
+        let _ = second_proc.kill();
+        std::thread::sleep(Duration::from_millis(300));
+        unsafe {
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(120), use_config: true, ..Default::default() });
+    let _ = driver.join();
+    finish();
+}
+
 fn dock() {
     let (mut dummy_proc, dummy_out) = helper("dummy");
     let driver = std::thread::spawn(move || {

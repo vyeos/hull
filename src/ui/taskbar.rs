@@ -2001,10 +2001,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_INPUT => {
-            match PAD.with(|p| p.borrow_mut().input(lparam)) {
-                Some(sys::touchpad::Heard::Landed) => super::fingers_landed(),
-                Some(sys::touchpad::Heard::Click(n)) => super::on_fingers(n),
-                None => {}
+            for h in PAD.with(|p| p.borrow_mut().input(lparam)) {
+                super::on_trackpad(h);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }

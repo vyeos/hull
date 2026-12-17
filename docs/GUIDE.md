@@ -98,8 +98,9 @@ automatic = false        # ask GitHub once a day, and update while nobody is at 
 controls = ["wifi:m", "bluetooth:m", "dark", "volume", "|", "mixer:xl"]  # sizes s, m, l, xl; "|" begins a page
 
 [trackpad]
-three_finger_click = "search"         # none, search, notifications, control, calendar, overview, desktop, play
-four_finger_click = "notifications"
+three_finger_click = "search"         # none, search, notifications, control, calendar, overview, desktop, switch-windows,
+four_finger_click = "notifications"   # desktop-next, desktop-previous, play, next, previous, volume-up, volume-down
+three_finger_left = "switch-windows"  # swipes: also _right, _up, _down, and four_finger_...
 
 [keys]                   # only what differs from the defaults
 calendar = ["Win+C"]
@@ -125,7 +126,7 @@ The Settings window has six pages:
 | Look | Themes, colours, fonts, text size, corners, motion |
 | Control centre | Which controls it has, and where its button is |
 | Notifications | Do not disturb, where notifications and volume appear |
-| Shortcuts | The trackpad's taps, and every command's keys |
+| Shortcuts | The trackpad's taps and swipes, and every command's keys |
 | System | What Hull replaces, starting at sign-in, the clipboard, updates, the settings file |
 
 - **Search** (the field at the top, Ctrl+F, or just type) finds every setting, item, theme and shortcut, with its control
@@ -210,9 +211,19 @@ the theme's corners too.
 Settings > Shortcuts lists every command with its keys. Click one and press the new keys; Esc leaves it, Backspace clears
 it. Win+L and Ctrl+Alt+Del stay Windows' own.
 
-A **three-finger click or tap** opens search and a **four-finger** one opens notifications (Settings > Shortcuts changes
-both). Windows' own action for those taps is set aside while Hull runs and put back when it stops (Explorer is told
-to read the setting again each time). The same fingers again close the panel.
+A **three-finger click or tap** opens search and a **four-finger** one opens notifications. The same fingers again close
+the panel. Swipes do what they do in Windows, with Hull's own Task View and switcher:
+
+| Swipe | Three fingers | Four fingers |
+|---|---|---|
+| Left, right | Switch windows: right is Alt+Tab, left goes backwards. Keep moving to go on; lift to pick | The next desktop, the previous one |
+| Up | Task View | Task View |
+| Down | Close Task View, else show the desktop (up brings the windows back) | The same |
+
+Settings > Shortcuts changes each of them. Windows' own actions for those fingers are set aside while Hull runs and put back
+when it stops (Explorer is told to read the settings again each time). With Nothing for all four ways of as many fingers,
+those swipes are Windows' again. Hull needs a precision trackpad that reports at least three fingers at once; with another
+one, Windows keeps its gestures.
 
 ## The hull command
 
@@ -311,6 +322,7 @@ saved clipboard entries come back. `--shots <folder> use-settings` tries the Set
 | `hull selftest banner` | A notification posted through Windows shows in the island with its app's logo (the test removes it again) |
 | `hull selftest notes` | A click on a notification (corner card, island, panel) brings its app to the front, whether it has to start, is behind another window or minimized, for a desktop and a Store app; a right click on a screenshot's brings up Snipping Tool (Character Map, Calculator and Snipping Tool must be closed) |
 | `hull selftest dock` | With the real mouse: a click on an app's tile minimizes its window and the next brings it back, also with two windows; a preview stays while the pointer is on it and shows its window; a desktop and a Store app open in front, from a pin and from search (Character Map and Calculator must be closed) |
+| `hull selftest swipes` | Swipes of three and four fingers, from the moment Hull has understood them: the switcher held open and picked from, Task View, the desktop and back, the desktops; Windows' own actions for them are set aside in Explorer and put back |
 | `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
 
 The key test types with `SendInput`; its input carries a marker that the keyboard layer accepts only while a self-test

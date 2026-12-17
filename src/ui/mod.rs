@@ -431,8 +431,11 @@ pub fn shutdown() {
     if sys::appbar::owes_restore() {
         sys::appbar::show_explorer_taskbar();
     }
-    sys::shell_hide::stop();
-    sys::touchpad::restore();
+    // One that took nothing over (a self-test, pictures) may run beside the user's own Hull, whose these are.
+    if with_app(|a| a.opts.hide_taskbar || a.opts.banners || a.mode == Mode::Shell).unwrap_or(true) {
+        sys::shell_hide::stop();
+        sys::touchpad::restore();
+    }
     sys::shell_hide::hide_osd(false);
     crate::log!("stopped; everything Hull changed was undone");
 }
@@ -573,6 +576,86 @@ thread_local! {
     static AT_LANDING: std::cell::Cell<[bool; 2]> = const { std::cell::Cell::new([false; 2]) };
 }
 
+/// What the fingers did on the trackpad.
+pub fn on_trackpad(h: sys::touchpad::Heard) {
+    use sys::touchpad::Heard;
+    match h {
+        Heard::Landed => fingers_landed(),
+        Heard::Click(n) => on_fingers(n),
+        Heard::Swipe(n, dir) => on_swipe(n, dir),
+        Heard::Step(n) => on_swipe_step(n),
+        Heard::Lifted => {
+            if HELD.with(|h| h.replace("")) == "switch-windows" && switcher_open() {
+                switcher::commit();
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// What the swipe in progress goes on doing until the fingers lift ("": nothing).
+    static HELD: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+    /// It moves back through the windows as it goes on (a swipe to the left).
+    static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn switcher_open() -> bool {
+    with_app(|a| gdi::visible(a.switcher.hwnd)).unwrap_or(false)
+}
+
+/// What a swipe does, by the settings.
+fn swipe_does(c: &config::Config, n: usize, dir: sys::touchpad::Dir) -> &str {
+    config::SWIPES.iter().position(|s| s.fingers == n && s.dir == dir).map(|i| c.swipes[i].as_str()).unwrap_or("none")
+}
+
+/// Three or four fingers went one way.
+fn on_swipe(n: usize, dir: sys::touchpad::Dir) {
+    use sys::touchpad::Dir;
+    let c = config::get();
+    let (what, undo) = (swipe_does(&c, n, dir), swipe_does(&c, n, dir.opposite()));
+    HELD.with(|h| h.set(""));
+    crate::log!("trackpad: {n} fingers {dir:?}: {what}");
+    // What the opposite way opened goes away again, before this way does its own.
+    if commands::is_open(undo) == Some(true) {
+        commands::run(undo);
+        return;
+    }
+    if undo == "desktop" && what != "desktop" && with_app(|a| !a.shown_desktop.is_empty()).unwrap_or(false) && sys::tasks::list().iter().all(|t| t.minimized) {
+        show_desktop();
+        return;
+    }
+    match what {
+        "none" => {}
+        // Alt+Tab has it open already: that is whose it is.
+        "switch-windows" if switcher_open() => {}
+        "switch-windows" => {
+            close_popups_except(HWND::default());
+            let back = matches!(dir, Dir::Left | Dir::Up);
+            BACK.with(|b| b.set(back));
+            HELD.with(|h| h.set("switch-windows"));
+            switcher::next(back, false);
+        }
+        // Open already (the same way twice): it stays.
+        id if commands::is_open(id) == Some(true) => {}
+        id => {
+            HELD.with(|h| h.set(["volume-up", "volume-down"].into_iter().find(|v| *v == id).unwrap_or("")));
+            commands::run(id);
+        }
+    }
+}
+
+/// The swipe goes on, `n` steps farther (negative: back).
+fn on_swipe_step(n: i32) {
+    let held = HELD.with(|h| h.get());
+    for _ in 0..n.unsigned_abs() {
+        match held {
+            "switch-windows" if switcher_open() => switcher::next(BACK.with(|b| b.get()) == (n > 0), false),
+            "volume-up" | "volume-down" => quick::nudge("volume", (held == "volume-up") == (n > 0)),
+            _ => return,
+        }
+    }
+}
+
 /// Three fingers are down: what is open now, before a press of the pad (a click of the mouse, too) closes it.
 pub fn fingers_landed() {
     let c = config::get();
@@ -592,23 +675,28 @@ pub fn on_fingers(n: usize) {
     commands::run(&what);
 }
 
-/// Hears the trackpad while a click of three or four fingers does something, and keeps Windows' own action for those
-/// fingers away meanwhile.
+/// Hears the trackpad while a click or a swipe of three or four fingers does something, and keeps Windows' own action for
+/// those fingers away meanwhile.
 fn apply_trackpad(c: &config::Config) {
     thread_local! {
-        static LAST: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
+        static LAST: std::cell::Cell<Option<sys::touchpad::Ours>> = const { std::cell::Cell::new(None) };
     }
     // Self-tests and pictures leave Windows' settings alone.
     if !with_app(|a| a.opts.use_config && (a.opts.hide_taskbar || a.mode == Mode::Shell)).unwrap_or(false) {
         return;
     }
-    let want = (c.three_click != "none", c.four_click != "none");
+    // Windows has one switch for all four ways of as many fingers.
+    let swipes = |n: usize| config::SWIPES.iter().zip(&c.swipes).any(|(s, v)| s.fingers == n && v != "none");
+    let mut want = [c.three_click != "none", c.four_click != "none", swipes(3), swipes(4)];
+    if !sys::touchpad::readable() {
+        want = [false; 4];
+    }
     if LAST.with(|l| l.replace(Some(want))) == Some(want) {
         return;
     }
     if let Some(h) = with_app(|a| a.taskbar.hwnd) {
-        sys::touchpad::listen(h, want.0 || want.1);
-        spawn("hull-trackpad", move || sys::touchpad::quiet(want.0, want.1));
+        sys::touchpad::listen(h, want.contains(&true));
+        spawn("hull-trackpad", move || sys::touchpad::quiet(want));
     }
 }
 

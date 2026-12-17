@@ -745,12 +745,13 @@ fn pick_menu(key: &'static str) {
     let Some((x, y)) = at else { return };
     let now = model::pick_value(&config::get(), key);
     let e = GESTURES.iter().enumerate().map(|(i, g)| Entry::choice(i as u32 + 1, commands::find(g.0).map(|c| c.icon).unwrap_or(icon::CLOSE), g.1, g.0 == now)).collect();
-    let title = if key == "three_click" { "Three fingers" } else { "Four fingers" };
+    let swipe = config::SWIPES.iter().find(|s| s.key == key);
+    let title = swipe.map(|s| s.label).unwrap_or(if key == "three_click" { "Three-finger tap" } else { "Four-finger tap" });
     let pick = move |id: u32| {
         let v = GESTURES[(id as usize).saturating_sub(1).min(GESTURES.len() - 1)].0.to_string();
-        apply(|c| if key == "three_click" { c.three_click = v } else { c.four_click = v });
+        apply(|c| *model::pick_mut(c, key) = v);
     };
-    menu::open((title.into(), "A press or a tap".into(), None), e, menu::At::Point(x, y), pick, || {});
+    menu::open((title.into(), if swipe.is_some() { "A swipe" } else { "A press or a tap" }.into(), None), e, menu::At::Point(x, y), pick, || {});
 }
 
 // --------------------------------------------------------------------------------------------------------------- dragging

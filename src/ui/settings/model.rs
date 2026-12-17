@@ -367,8 +367,17 @@ pub fn set_slider(c: &mut Config, key: &str, v: u32) {
     }
 }
 
+/// Where what a gesture does is kept.
+pub fn pick_mut<'a>(c: &'a mut Config, key: &str) -> &'a mut String {
+    match config::SWIPES.iter().position(|s| s.key == key) {
+        Some(i) => &mut c.swipes[i],
+        None if key == "three_click" => &mut c.three_click,
+        None => &mut c.four_click,
+    }
+}
+
 pub fn pick_value(c: &Config, key: &str) -> String {
-    if key == "three_click" { c.three_click.clone() } else { c.four_click.clone() }
+    pick_mut(&mut c.clone(), key).clone()
 }
 
 /// Puts one thing back as it came. Pure.
@@ -389,8 +398,7 @@ pub fn reset(c: &mut Config, what: What) {
         "dock_edge" => c.set_edge(true, d.dock_edge),
         "bar_edge" => c.set_edge(false, d.bar_edge),
         "dock_magnify" => c.dock_magnify = d.dock_magnify,
-        "three_click" => c.three_click = d.three_click,
-        "four_click" => c.four_click = d.four_click,
+        k if k == "three_click" || k == "four_click" || config::SWIPES.iter().any(|s| s.key == k) => *pick_mut(c, k) = pick_value(&d, k),
         "dock_delay" => c.dock_hide_delay = d.dock_hide_delay,
         "bar_delay" => c.bar_hide_delay = d.bar_hide_delay,
         "text_size" => c.text_size = d.text_size,
@@ -561,9 +569,18 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
         P_KEYS => {
             let mut v = vec![
                 Row::Head("Trackpad"),
-                set(Kind::Pick, "three_click", "Three fingers", "A press or a tap. Windows' own action for it is set aside while Hull runs.", "trackpad touchpad gesture tap click"),
-                set(Kind::Pick, "four_click", "Four fingers", "A press or a tap. Windows' own action for it is set aside while Hull runs.", "trackpad touchpad gesture tap click"),
+                set(Kind::Pick, "three_click", "Three-finger tap", "A press or a tap. Windows' own actions for these fingers are set aside while Hull runs.", "trackpad touchpad gesture tap click"),
+                set(Kind::Pick, "four_click", "Four-finger tap", "A press or a tap.", "trackpad touchpad gesture tap click"),
             ];
+            v.extend(config::SWIPES.iter().map(|s| {
+                let info = match s.key {
+                    "three_left" => "A swipe. Switching windows goes on as the fingers do; lifting them picks the window.",
+                    "three_down" => "A swipe. After one up that opened Task View, it closes that first.",
+                    "four_left" => "A swipe. With Nothing for all four ways, swipes of four fingers are Windows' again.",
+                    _ => "A swipe.",
+                };
+                set(Kind::Pick, s.key, s.label, info, "trackpad touchpad gesture swipe slide")
+            }));
             let mut group = "";
             for (i, cmd) in COMMANDS.iter().enumerate() {
                 if cmd.group != group {
@@ -693,10 +710,10 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 50] = [
+    const SETTINGS: [&str; 58] = [
         "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
         "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
-        "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "auto_update", "sign_in", "cli_path",
+        "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "auto_update", "sign_in", "cli_path",
     ];
 
     /// Every setting as it is not when it comes.
@@ -716,6 +733,7 @@ mod tests {
         }
         (c.font, c.mono_font) = ("Inter".into(), "Iosevka".into());
         (c.three_click, c.four_click) = ("play".into(), "desktop".into());
+        c.swipes = c.swipes.map(|_| "play".into());
         c.dock_magnify = 40;
         c
     }
