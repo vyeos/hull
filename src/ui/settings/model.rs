@@ -78,6 +78,7 @@ pub fn item_label(id: &str) -> &'static str {
 }
 
 pub const TRAY_OPTS: [&str; 3] = ["Windows' choice", "On the bar", "Behind arrow"];
+/// After "Instant", which is a setting of its own in the file.
 const DELAYS: [u32; 4] = [200, 500, 1000, 2000];
 const SIZES: [u32; 4] = [90, 100, 110, 120];
 const CLIP_ITEMS: [u32; 5] = [50, 100, 200, 500, 1000];
@@ -173,8 +174,6 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "clock_24h" => c.clock_24h,
         "dock_auto_hide" => c.dock_auto_hide,
         "bar_auto_hide" => c.bar_auto_hide,
-        "dock_instant" => c.dock_instant,
-        "bar_instant" => c.bar_instant,
         "dock_reserve" => c.dock_reserve,
         "dock_previews" => c.dock_previews,
         "dock_preview_minimized" => c.dock_preview_minimized,
@@ -203,8 +202,6 @@ pub fn flip(c: &mut Config, key: &str) {
         "clock_24h" => &mut c.clock_24h,
         "dock_auto_hide" => &mut c.dock_auto_hide,
         "bar_auto_hide" => &mut c.bar_auto_hide,
-        "dock_instant" => &mut c.dock_instant,
-        "bar_instant" => &mut c.bar_instant,
         "dock_reserve" => &mut c.dock_reserve,
         "dock_previews" => &mut c.dock_previews,
         "dock_preview_minimized" => &mut c.dock_preview_minimized,
@@ -243,7 +240,7 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
         "dock_windows" => &["All windows", "This screen's"],
         "osd_pos" => &["Below the bar", "Above the dock"],
         "note_pos" => &["From the island", "Top right", "Bottom right"],
-        "dock_delay" | "bar_delay" => &["0.2 s", "0.5 s", "1 s", "2 s"],
+        "dock_delay" | "bar_delay" => &["Instant", "0.2 s", "0.5 s", "1 s", "2 s"],
         "dock_size" => &["Small", "Medium", "Large"],
         "start_button" => &["Windows", "Search", "Hull", "Picture", "None"],
         "tray" => &["Windows' choice", "All"],
@@ -256,6 +253,18 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
 
 fn nearest(v: u32, opts: &[u32]) -> usize {
     opts.iter().enumerate().min_by_key(|(_, o)| o.abs_diff(v)).map(|(i, _)| i).unwrap_or(0)
+}
+
+fn delay_value(instant: bool, ms: u32) -> usize {
+    if instant { 0 } else { nearest(ms, &DELAYS) + 1 }
+}
+
+/// "Instant" leaves the wait as it was.
+fn set_delay(instant: &mut bool, ms: &mut u32, i: usize) {
+    *instant = i == 0;
+    if i > 0 {
+        *ms = DELAYS[(i - 1).min(3)];
+    }
 }
 
 const NOTE_POS: [&str; 3] = ["top", "top-right", "bottom-right"];
@@ -275,8 +284,8 @@ pub fn seg_value(c: &Config, key: &str) -> usize {
         "dock_windows" => (c.dock_windows == "here") as usize,
         "osd_pos" => (c.osd_pos == "bottom") as usize,
         "note_pos" => of(&c.note_pos, &NOTE_POS, 0),
-        "dock_delay" => nearest(c.dock_hide_delay, &DELAYS),
-        "bar_delay" => nearest(c.bar_hide_delay, &DELAYS),
+        "dock_delay" => delay_value(c.dock_instant, c.dock_hide_delay),
+        "bar_delay" => delay_value(c.bar_instant, c.bar_hide_delay),
         "dock_size" => of(&c.dock_size, &DOCK_SIZE, 1),
         "start_button" => of(&c.start_button, &START, 0),
         "tray" => (c.tray == "all") as usize,
@@ -300,8 +309,8 @@ pub fn set_seg(c: &mut Config, key: &str, i: usize) {
         "dock_windows" => c.dock_windows = if i == 1 { "here" } else { "all" }.into(),
         "osd_pos" => c.osd_pos = if i == 1 { "bottom" } else { "top" }.into(),
         "note_pos" => c.note_pos = NOTE_POS[i.min(2)].into(),
-        "dock_delay" => c.dock_hide_delay = DELAYS[i.min(3)],
-        "bar_delay" => c.bar_hide_delay = DELAYS[i.min(3)],
+        "dock_delay" => set_delay(&mut c.dock_instant, &mut c.dock_hide_delay, i),
+        "bar_delay" => set_delay(&mut c.bar_instant, &mut c.bar_hide_delay, i),
         "dock_size" => c.dock_size = DOCK_SIZE[i.min(2)].into(),
         "start_button" => c.start_button = START[i.min(4)].into(),
         "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
@@ -399,8 +408,8 @@ pub fn reset(c: &mut Config, what: What) {
         "bar_edge" => c.set_edge(false, d.bar_edge),
         "dock_magnify" => c.dock_magnify = d.dock_magnify,
         k if k == "three_click" || k == "four_click" || config::SWIPES.iter().any(|s| s.key == k) => *pick_mut(c, k) = pick_value(&d, k),
-        "dock_delay" => c.dock_hide_delay = d.dock_hide_delay,
-        "bar_delay" => c.bar_hide_delay = d.bar_hide_delay,
+        "dock_delay" => (c.dock_instant, c.dock_hide_delay) = (d.dock_instant, d.dock_hide_delay),
+        "bar_delay" => (c.bar_instant, c.bar_hide_delay) = (d.bar_instant, d.bar_hide_delay),
         "text_size" => c.text_size = d.text_size,
         "clipboard_items" => c.clipboard_items = d.clipboard_items,
         "clipboard_days" => c.clipboard_days = d.clipboard_days,
@@ -452,10 +461,7 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
         toggle("dock_auto_hide", "Hide until I touch the edge", "The dock slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.dock_auto_hide {
-        v.push(toggle("dock_instant", "Show and hide instantly", "The dock is there the moment the pointer touches the edge and gone the moment it leaves: no slide, no wait.", "instant at once animation speed fast delay auto-hide"));
-        if !c.dock_instant {
-            v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it.", "delay auto-hide"));
-        }
+        v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it. Instant: it comes and goes at once, with no slide and no wait.", "instant instantly at once animation speed fast delay auto-hide show"));
     } else {
         v.push(toggle("dock_reserve", "Keep windows off it", "Windows stop at the dock. Off: it floats over them.", "take up space reserve float maximised"));
     }
@@ -500,10 +506,7 @@ fn bar_rows(c: &Config, st: &State) -> Vec<Row> {
         toggle("bar_auto_hide", "Hide until I touch the edge", "The bar slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.bar_auto_hide {
-        v.push(toggle("bar_instant", "Show and hide instantly", "The bar is there the moment the pointer touches the edge and gone the moment it leaves: no slide, no wait.", "instant at once animation speed fast delay auto-hide"));
-        if !c.bar_instant {
-            v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it.", "delay auto-hide"));
-        }
+        v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it. Instant: it comes and goes at once, with no slide and no wait.", "instant instantly at once animation speed fast delay auto-hide show"));
     } else {
         v.push(toggle("bar_reserve", "Keep windows off it", "Windows stop at the bar. Off: it floats over them.", "take up space reserve float maximised"));
     }
@@ -710,9 +713,9 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 58] = [
-        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
-        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
+    const SETTINGS: [&str; 56] = [
+        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
         "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "auto_update", "sign_in", "cli_path",
     ];
 
@@ -753,6 +756,22 @@ mod tests {
             assert!(!changed(&c, What::Setting(k)), "{k} put back");
         }
         assert_eq!(c, d, "nothing is left over");
+    }
+
+    #[test]
+    fn instant_is_one_of_the_delays() {
+        for k in ["dock_delay", "bar_delay"] {
+            let mut c = Config::default();
+            for i in 0..seg_options(k).len() {
+                set_seg(&mut c, k, i);
+                assert_eq!(seg_value(&c, k), i, "{k}");
+                assert_eq!(c.dock_instant || c.bar_instant, i == 0, "{k} {i}");
+            }
+            set_seg(&mut c, k, 0);
+            assert!(changed(&c, What::Setting(k)));
+            reset(&mut c, What::Setting(k));
+            assert_eq!(c, Config::default());
+        }
     }
 
     #[test]

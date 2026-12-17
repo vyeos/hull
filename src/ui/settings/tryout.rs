@@ -49,6 +49,7 @@ pub fn try_out() -> Vec<String> {
 
     check("a switch", click(Ctl::Toggle("dock_auto_hide")) && get().dock_auto_hide);
     check("its row for the delay appears", place(Ctl::Seg("dock_delay", 2)).is_some());
+    check("instant is one of its choices", click(Ctl::Seg("dock_delay", 0)) && get().dock_instant && click(Ctl::Undo) && !get().dock_instant);
     check("undo", click(Ctl::Undo) && !get().dock_auto_hide && !can_undo());
     check("a choice", click(Ctl::Seg("dock_align", 2)) && get().dock_align == "end");
     check("its mark puts it back", click(Ctl::Reset(What::Setting("dock_align"))) && get().dock_align == "center");
