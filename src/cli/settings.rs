@@ -55,7 +55,7 @@ pub fn keys_list() -> Vec<String> {
 /// "corners" or "look.corners" → the full name. Pure.
 fn full_key(name: &str) -> Result<String, Fail> {
     let all = keys_list();
-    let n = name.to_lowercase().replace('-', "_").replace("top_bar.", "topbar.").replace("bar_opacity", "material");
+    let n = name.to_lowercase().replace('-', "_").replace("top_bar.", "topbar.");
     if all.contains(&n) {
         return Ok(n);
     }
@@ -257,7 +257,6 @@ pub fn theme(cx: &Cx, a: &[&str]) -> Res {
                         ("accent", hex(l.accent)),
                         ("font", J::s(l.font)),
                         ("corners", J::s(l.corners)),
-                        ("material", J::s(l.material.id())),
                     ])
                 })
                 .collect();
@@ -482,8 +481,6 @@ mod tests {
         }
         // The same value again is no error; a number out of range becomes the nearest it takes.
         assert_eq!(change(&c, "look.corners", "soft").unwrap(), c);
-        assert_eq!(change(&c, "look.material", "acrylic").unwrap().material, crate::ui::material::Material::Acrylic);
-        assert!(change(&c, "look.material", "wood").is_err());
         assert_eq!(change(&c, "look.font", "Georgia").unwrap().font, "Georgia");
         let n = change(&c, "dock.edge", "top").unwrap();
         assert_eq!((n.dock_edge, n.bar_edge), (Edge::Top, Edge::Bottom));
@@ -499,7 +496,6 @@ mod tests {
             assert_eq!(change(&c, &s.key, &plain(&s.value)).unwrap_or_else(|e| panic!("{}: {e}", s.key)), c, "{}", s.key);
         }
         assert!(full_key("corners").is_ok_and(|k| k == "look.corners"));
-        assert!(full_key("look.bar_opacity").is_ok_and(|k| k == "look.material"), "its old name");
         assert!(full_key("edge").is_err(), "two have that name");
     }
 

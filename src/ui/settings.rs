@@ -39,6 +39,8 @@ const M: f32 = 28.0;
 const SIDE: f32 = 196.0;
 const HEAD: f32 = 60.0;
 const SMALLEST: (f32, f32) = (700.0, 420.0);
+/// The wheel has rested.
+const TIMER_HOVER: usize = 1;
 /// How near an edge of the window resizes it.
 const GRIP: f32 = 6.0;
 
@@ -172,6 +174,9 @@ pub struct State {
     sizing: Option<Sizing>,
     sign_in: bool,
     scroll: f32,
+    /// Where the page is on its way there, and whether it glides (a wheel's notch) or goes at once.
+    glide: Tween,
+    glides: bool,
     content_h: f32,
     /// A heading to scroll to at the next drawing.
     jump: Option<&'static str>,
@@ -194,6 +199,13 @@ pub struct State {
     started: [bool; 5],
     /// Being pictured: the pointer does nothing.
     still: bool,
+}
+
+impl State {
+    /// How far down the page goes.
+    fn furthest(&self) -> f32 {
+        (self.content_h - self.view.h + 28.0).max(0.0)
+    }
 }
 
 pub struct Settings {
@@ -242,6 +254,8 @@ impl Settings {
                 sizing: None,
                 sign_in: false,
                 scroll: 0.0,
+                glide: Tween::new(0.0),
+                glides: false,
                 content_h: 0.0,
                 jump: None,
                 editing: None,
@@ -476,15 +490,6 @@ fn undo() {
     });
 }
 
-/// Three real notifications through Windows, for trying the island and the panel.
-pub fn send_test_notifications() {
-    super::island::hint(icon::BELL, "Sending test notifications");
-    super::spawn("hull-test-notes", || {
-        let ok = crate::sys::notify::post_samples();
-        super::post_mail(super::Mail::Log(format!("test notifications sent: {ok}")));
-    });
-}
-
 fn act(c: Ctl) {
     if !matches!(c, Ctl::Field(_) | Ctl::FontPick(_) | Ctl::FontList | Ctl::Search) {
         commit_field();
@@ -712,7 +717,6 @@ fn act(c: Ctl) {
                 let _ = crate::sys::apps::shell_execute(&dir.to_string_lossy(), None);
             }
         }
-        Ctl::Button("test_notes") => send_test_notifications(),
         Ctl::Button("edit_controls") => super::quick::edit_controls(),
         Ctl::Button(_) => {}
     }
@@ -1022,10 +1026,11 @@ fn focus(c: Ctl) {
         (s.focus, s.help) = (Some(c), false);
         let Some((r, _)) = s.stops.iter().find(|x| x.1 == c) else { return };
         if r.x >= s.view.x && !matches!(c, Ctl::Close | Ctl::Undo | Ctl::ResetPage | Ctl::Restart) {
+            // From where the page was when the control was drawn.
             if r.y < s.view.y + 30.0 {
-                s.scroll -= s.view.y + 30.0 - r.y;
+                s.scroll = s.glide.value() - (s.view.y + 30.0 - r.y);
             } else if r.bottom() > s.view.bottom() - 24.0 {
-                s.scroll += r.bottom() - s.view.bottom() + 24.0;
+                s.scroll = s.glide.value() + r.bottom() - s.view.bottom() + 24.0;
             }
         }
     });
@@ -1330,20 +1335,41 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            let delta = util::hiword(wparam.0) as i16 as f32;
-            let d = delta / 120.0 * 56.0;
-            with(|s| match &mut s.list {
-                Some(l) => l.scroll -= d,
-                None => s.scroll -= d,
+            let mut delta = util::hiword(wparam.0) as i16 as i32;
+            let notch = delta % 120 == 0;
+            // A trackpad sends more of these than the window is drawn: all that wait are one step, or the page would go on
+            // moving after the fingers.
+            let mut m = MSG::default();
+            while unsafe { PeekMessageW(&mut m, Some(hwnd), WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE) }.as_bool() {
+                delta += util::hiword(m.wParam.0) as i16 as i32;
+            }
+            let d = delta as f32 / 120.0 * 56.0;
+            with(|s| {
+                match &mut s.list {
+                    Some(l) => l.scroll -= d,
+                    None => {
+                        s.scroll = (s.scroll - d).clamp(0.0, s.furthest());
+                        s.glides = notch;
+                    }
+                }
+                // Nothing lights up as it passes under the pointer.
+                s.hover = None;
             });
-            // What is under the pointer is another line now.
-            let p = pointer();
-            let at = with_app(|a| {
-                view::render(a);
-                a.settings.surf.dip(p.0 - a.settings.s.origin.0, p.1 - a.settings.s.origin.1)
-            });
-            if let Some((x, y)) = at {
-                moved(x, y);
+            unsafe {
+                let _ = SetTimer(Some(hwnd), TIMER_HOVER, 120, None);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_HOVER => {
+            // The page rests: what is under the pointer is another line now.
+            if with_app(|a| a.settings.s.glide.done()).unwrap_or(true) {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_HOVER);
+                }
+                let p = pointer();
+                if let Some((x, y)) = with_app(|a| a.settings.surf.dip(p.0 - a.settings.s.origin.0, p.1 - a.settings.s.origin.1)) {
+                    moved(x, y);
+                }
             }
             LRESULT(0)
         }
@@ -1468,6 +1494,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Draws it now (`selftest speed`).
+pub fn draw_now() {
+    with_app(view::render);
 }
 
 #[cfg(test)]

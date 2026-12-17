@@ -4,17 +4,18 @@
 //! drawer curve for the island's morph; under 300 ms; leaving is faster than arriving; nothing grows from nothing; nothing a
 //! key opens animates at all. With Windows' "Animation effects" off, every duration is zero.
 //!
-//! Frames: a window that is still moving calls [`frame`] at the end of drawing; one timer on the main window then asks each
-//! of those windows to draw again (about 60 times a second) and stops when none asked.
+//! Frames: a window that is still moving calls [`frame`] at the end of drawing; a thread waits for the screen's next refresh
+//! and tells the main window, which asks each of those windows to draw again. With none asking, the thread sleeps. (A
+//! Windows timer comes at best 64 times a second, unevenly, and only after everything else: motion stuttered.)
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::time::Instant;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-pub const TIMER_ANIM: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
@@ -180,9 +181,31 @@ thread_local! {
     static MAIN: RefCell<isize> = const { RefCell::new(0) };
 }
 
-/// The window that owns the frame timer (Hull's main window).
+/// The window that is told of frames (Hull's main window).
 pub fn init(main: HWND) {
     MAIN.with(|m| *m.borrow_mut() = main.0 as isize);
+}
+
+/// The thread that waits for the screen: sent a window, it posts `WM_HULL_FRAME` to it at the next refresh.
+fn pacer() -> &'static Sender<isize> {
+    static PACER: OnceLock<Sender<isize>> = OnceLock::new();
+    PACER.get_or_init(|| {
+        let (tx, rx) = channel::<isize>();
+        let _ = std::thread::Builder::new().name("hull-frames".into()).spawn(move || {
+            while let Ok(main) = rx.recv() {
+                let asked = Instant::now();
+                let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+                // It can return at once (no screen to wait for): never a busy loop.
+                if !ok || asked.elapsed() < Duration::from_millis(1) {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(main as *mut _)), super::WM_HULL_FRAME, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+        tx
+    })
 }
 
 /// Asks for `hwnd` to be drawn again on the next frame.
@@ -198,23 +221,13 @@ pub fn frame(hwnd: HWND) {
         was_empty
     });
     if first {
-        let main = MAIN.with(|m| *m.borrow());
-        unsafe {
-            let _ = SetTimer(Some(HWND(main as *mut _)), TIMER_ANIM, 15, None);
-        }
+        let _ = pacer().send(MAIN.with(|m| *m.borrow()));
     }
 }
 
-/// The frame timer fired: every window that asked draws again.
+/// The next frame: every window that asked draws again.
 pub fn tick() {
     let want: Vec<isize> = WANT.with(|w| w.borrow_mut().drain().collect());
-    if want.is_empty() {
-        let main = MAIN.with(|m| *m.borrow());
-        unsafe {
-            let _ = KillTimer(Some(HWND(main as *mut _)), TIMER_ANIM);
-        }
-        return;
-    }
     for h in want {
         super::gdi::invalidate(HWND(h as *mut _));
     }

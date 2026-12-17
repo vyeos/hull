@@ -66,7 +66,6 @@ struct Drawn {
     x: i32,
     y: i32,
     alpha: f32,
-    shapes: Vec<super::material::Shape>,
 }
 
 #[derive(Default)]
@@ -125,11 +124,11 @@ pub fn desks() -> Option<(usize, usize)> {
 }
 
 /// A window handed its picture to Windows.
-pub fn drew(hwnd: HWND, x: i32, y: i32, alpha: f32, shapes: &[super::material::Shape]) {
+pub fn drew(hwnd: HWND, x: i32, y: i32, alpha: f32) {
     FILM.with(|f| {
         let mut f = f.borrow_mut();
         let seq = f.drawn.get(&(hwnd.0 as isize)).map_or(1, |d| d.seq + 1);
-        f.drawn.insert(hwnd.0 as isize, Drawn { seq, x, y, alpha, shapes: shapes.to_vec() });
+        f.drawn.insert(hwnd.0 as isize, Drawn { seq, x, y, alpha });
     });
 }
 
@@ -440,21 +439,19 @@ fn save_frame() {
                     n
                 }
             };
-            let shapes: Vec<String> = d.shapes.iter().map(|s| format!("[{:.2},{:.2},{:.2},{:.2},{:.2},{}]", s.at[0], s.at[1], s.at[2], s.at[3], s.corner, s.within.map_or("null".into(), |w| format!("[{:.2},{:.2},{:.2},{:.2}]", w[0], w[1], w[2], w[3])))).collect();
             let previews: Vec<String> = f.previews.get(&k).into_iter().flatten().map(|(i, r)| format!("[{i},{},{},{},{}]", r.left, r.top, r.right - r.left, r.bottom - r.top)).collect();
             items.push(format!(
-                "{{\"w\":\"{}\",\"p\":{pic},\"x\":{},\"y\":{},\"a\":{:.4},\"s\":[{}],\"v\":[{}]}}",
+                "{{\"w\":\"{}\",\"p\":{pic},\"x\":{},\"y\":{},\"a\":{:.4},\"v\":[{}]}}",
                 crate::util::class_name(h),
                 d.x,
                 d.y,
                 d.alpha,
-                shapes.join(","),
                 previews.join(",")
             ));
         }
         let c = config::get();
         if let Some(o) = &mut f.out {
-            let _ = writeln!(o, "{{\"f\":{},\"bg\":\"#{:06x}\",\"accent\":\"#{:06x}\",\"material\":\"{}\",\"l\":[{}]}}", FRAME.load(Ordering::Relaxed), c.background, c.accent, c.material.id(), items.join(","));
+            let _ = writeln!(o, "{{\"f\":{},\"bg\":\"#{:06x}\",\"accent\":\"#{:06x}\",\"l\":[{}]}}", FRAME.load(Ordering::Relaxed), c.background, c.accent, items.join(","));
         }
     });
 }

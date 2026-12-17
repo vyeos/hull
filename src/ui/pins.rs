@@ -123,14 +123,10 @@ pub fn picture(pin: &str) -> Option<Picture> {
 
 /// Starts the app, with files to open when given (a program only: Store apps start without them).
 pub fn launch(pin: &str, files: &[String]) {
-    let r = if is_store(pin) {
-        apps::activate_packaged(pin)
+    if is_store(pin) {
+        super::opening::target(apps::classify(pin));
     } else {
-        let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
-        apps::run_program(pin, &args)
-    };
-    if let Err(e) = r {
-        crate::log!("dock: {e}");
+        super::opening::program(pin.to_string(), files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" "));
     }
 }
 

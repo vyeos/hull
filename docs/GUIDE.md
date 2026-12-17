@@ -50,7 +50,6 @@ mono_font = ""           # "" = Cascadia Mono
 text_size = 100          # percent, 80..130
 clock_24h = true
 reduce_motion = false
-material = "mica"        # mica | mica-alt | acrylic | solid: the dock, the bar and every panel
 
 [dock]
 auto_hide = false
@@ -148,17 +147,8 @@ portable zip or your own build.
 
 ## Themes
 
-Settings > Look, `#` in the search, or `hull theme <name>`. A theme sets the background, foreground, accent, fonts,
-corners and material together; change any of them afterwards and the mix is your own.
-
-**Material** (`[look] material`) is what the dock, the bar and every panel are made of:
-
-- `mica`: a little colour from your wallpaper. `mica-alt`: more of it.
-- `acrylic`: what is behind, blurred.
-- `solid`: nothing shows through.
-
-The blur is Windows' own (`src/ui/material.rs`), so it needs Windows 11; before that, with Windows' transparency effects
-off, or in energy saver, everything is solid.
+Settings > Look, `#` in the search, or `hull theme <name>`. A theme sets the background, foreground, accent, fonts
+and corners together; change any of them afterwards and the mix is your own.
 
 | Theme | Look |
 |---|---|
@@ -166,7 +156,7 @@ off, or in energy saver, everything is solid.
 | Harbour | Deep sea blue with a teal light |
 | Ember | Warm and dark, set in a book face |
 | Nocturne | Violet night, very round |
-| Phosphor | A green terminal, square and solid |
+| Phosphor | A green terminal, square |
 | Monolith | Black and white, nothing else |
 | Broadsheet | Newsprint and ink, square corners |
 | Orchard | Pale sage and leaf green |
@@ -317,6 +307,7 @@ window and quits; nothing is taken over). `--shots <folder> use-settings` tries 
 | `hull selftest exit-explorer`, `shell`, `store`, `restore-explorer` | The Shell-mode trial: ends Explorer, checks Hull as the shell and Store-app starts, brings Explorer back |
 | `hull selftest banner` | A notification posted through Windows shows in the island with its app's logo (the test removes it again) |
 | `hull selftest notes` | A click on a notification (corner card, island, panel) brings its app to the front, whether it has to start, is behind another window or minimized, for a desktop and a Store app; a right click on a screenshot's brings up Snipping Tool (Character Map, Calculator and Snipping Tool must be closed) |
+| `hull selftest dock` | With the real mouse: a click on an app's tile minimizes its window and the next brings it back, also with two windows; a preview stays while the pointer is on it and shows its window; a desktop and a Store app open in front, from a pin and from search (Character Map and Calculator must be closed) |
 | `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
 
 The key test types with `SendInput`; its input carries a marker that the keyboard layer accepts only while a self-test
@@ -366,11 +357,16 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
 
 ## The dock
 
-- **One tile per app.** Its windows are in the preview and at the top of its menu. With several, a click brings the one
-  used last forward; with one of them in front already, all of them show to choose from. Win+1…9 goes through them.
+- **One tile per app.** Its windows are in the preview and at the top of its menu. A click minimizes the app's window
+  when it is in front, and brings the one used last forward when none is. Win+1…9 goes through them.
   A browser's profiles share its tile; a site installed as an app has its own.
-- **Window previews** (`[dock] previews`): rest on a tile for 0.4 s and the window's live picture rises above it; the
-  next tile's shows at once. Click it to go to the window, × or a middle click closes it.
+- **Window previews** (`[dock] previews`): rest on a tile for a quarter of a second and the window's live picture rises
+  above it; the next tile's shows at once. With the pointer on a picture, it is lit and its window shows at full size
+  where it is, until the pointer leaves. Click it to go to the window, × or a middle click closes it.
+- **The battery** (the bar's and the dock's button, the control centre) is green while plugged in, with a bolt while it
+  charges; on battery it is white above 20%, yellow from 20% to 10% and red below.
+- **What you start opens in front**, with the keyboard, also when it takes a while (up to 20 seconds). If you go to
+  another window meanwhile, that one stays in front.
 - **Preview minimized windows** (`[dock] preview_minimized`, off by default): they show their last picture in the dock's
   previews and in Alt+Tab, where they otherwise say "Minimized". One never shown yet has a card with its icon.
 - **Magnification** (`[dock] magnify`, 0 to 100, a slider in Settings): tiles grow under the pointer and push their

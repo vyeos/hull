@@ -4,8 +4,13 @@
 //! It waits a moment before the first card (so sweeping along the dock opens nothing and costs nothing); once one is
 //! open, moving to the next tile shows that one at once, as tooltips do. The card fades and lifts 6 DIPs in (180 ms,
 //! strong ease-out) and goes faster (120 ms).
+//!
+//! While the pointer is on one of the pictures, that window shows at its full size where it is, over the others, as on
+//! Windows' taskbar ("the glance"). Nothing is moved for it: it is another live picture, in a window of Hull's that lets
+//! every click through, and it goes when the pointer does.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -16,10 +21,13 @@ use crate::sys::{self, tasks, thumbs::{self, Thumbs}};
 use crate::util;
 
 /// Waiting before the first card, and before one closes once the pointer has left the tile and the card.
-const OPEN_MS: u32 = 400;
-const CLOSE_MS: u32 = 220;
+const OPEN_MS: u32 = 250;
+const CLOSE_MS: u32 = 300;
+/// Before the first glance (crossing the card shows none); the next ones show at once.
+const GLANCE_MS: u32 = 160;
 const TIMER_OPEN: usize = 1;
 const TIMER_CLOSE: usize = 2;
+const TIMER_GLANCE: usize = 3;
 
 /// Room around the card for its shadow.
 const M: f32 = 24.0;
@@ -50,6 +58,10 @@ pub struct Peek {
     /// The window the pointer is on, and whether it is on its ×.
     hover: Option<(usize, bool)>,
     hover_card: bool,
+    /// The window's picture at full size, what it is drawn with, and whose it is.
+    glance: HWND,
+    glance_thumb: Thumbs,
+    glance_of: Option<HWND>,
 }
 
 impl Peek {
@@ -61,7 +73,13 @@ impl Peek {
     pub fn create() -> Peek {
         let class = gdi::register_class("HullPeek", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
-        Peek { hwnd, surf: Surface::new(hwnd), thumbs: Thumbs::default(), target: None, pending: None, t: Tween::new(0.0), card: R::default(), cells: Vec::new(), hover: None, hover_card: false }
+        // It has nothing of its own to draw, and lets the pointer through.
+        let class = gdi::register_class("HullGlance", Some(glance_proc));
+        let glance = gdi::popup(class, WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP);
+        unsafe {
+            let _ = SetLayeredWindowAttributes(glance, Default::default(), 255, LWA_ALPHA);
+        }
+        Peek { glance, glance_thumb: Thumbs::default(), glance_of: None, hwnd, surf: Surface::new(hwnd), thumbs: Thumbs::default(), target: None, pending: None, t: Tween::new(0.0), card: R::default(), cells: Vec::new(), hover: None, hover_card: false }
     }
 }
 
@@ -85,19 +103,78 @@ fn lay_out(n: usize, down: bool, room: (f32, f32)) -> (usize, (f32, f32), usize)
     best
 }
 
-/// A tile with several windows was clicked: they show at once, to choose from.
-pub fn open(windows: Vec<HWND>, at: super::screens::Anchor) {
-    with_app(|a| {
-        let p = &mut a.peek;
-        unsafe {
-            let _ = KillTimer(Some(p.hwnd), TIMER_OPEN);
-            let _ = KillTimer(Some(p.hwnd), TIMER_CLOSE);
+/// The place a window has on the screen; a minimized one's, where it comes back to (`size`: its picture's).
+fn place_of(win: HWND, size: (i32, i32)) -> RECT {
+    unsafe {
+        if !IsIconic(win).as_bool() {
+            // The picture has what is seen of the window: not the unseen border it is resized by.
+            let whole = gdi::window_rect(win);
+            let mut seen = RECT::default();
+            let ok = DwmGetWindowAttribute(win, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_ok();
+            return if !ok || (whole.right - whole.left, whole.bottom - whole.top) == size { whole } else { seen };
         }
-        p.pending = None;
-        p.target = Some((windows, at));
-        p.t.to(1.0, 180, Curve::Out);
-        gdi::invalidate(p.hwnd);
-    });
+        let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let _ = GetWindowPlacement(win, &mut p);
+        let n = p.rcNormalPosition;
+        let (work, screen) = gdi::areas_at((n.left + n.right) / 2, (n.top + n.bottom) / 2);
+        let (x, y) = if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            // Its frame lies off the screen on every side.
+            ((work.left + work.right - size.0) / 2, (work.top + work.bottom - size.1) / 2)
+        } else {
+            // Kept from the corner of the work area.
+            (n.left + work.left - screen.left + (n.right - n.left - size.0) / 2, n.top + work.top - screen.top)
+        };
+        RECT { left: x, top: y, right: x + size.0, bottom: y + size.1 }
+    }
+}
+
+/// The lowest of Hull's topmost windows from the card down (the dock, the bar, the island): the glance goes under it.
+fn lowest_of_ours(card: HWND) -> HWND {
+    let (mut h, mut low) = (card, card);
+    unsafe {
+        while let Ok(next) = GetWindow(h, GW_HWNDNEXT) {
+            if GetWindowLongW(next, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                break;
+            }
+            if util::window_pid(next) == std::process::id() && IsWindowVisible(next).as_bool() {
+                low = next;
+            }
+            h = next;
+        }
+    }
+    low
+}
+
+/// Shows a window at its full size, or none.
+fn glance(p: &mut Peek, win: Option<HWND>) {
+    unsafe {
+        let _ = KillTimer(Some(p.hwnd), TIMER_GLANCE);
+    }
+    if p.glance_of == win {
+        return;
+    }
+    p.glance_of = win;
+    // The one in front is seen already; a minimized one may have no picture to show.
+    let show = win.filter(|w| !tasks::in_front(*w) && (super::config::get().dock_preview_minimized || !unsafe { IsIconic(*w).as_bool() }));
+    let at = show.and_then(|w| p.glance_thumb.source_size(p.glance, w).map(|s| (w, place_of(w, s))));
+    let Some((w, r)) = at else {
+        p.glance_thumb.clear();
+        return gdi::hide(p.glance);
+    };
+    unsafe {
+        // Over every ordinary window, which only a topmost one gets while another program has the focus.
+        let _ = SetWindowPos(p.glance, Some(lowest_of_ours(p.hwnd)), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        p.glance_thumb.sync(p.glance, &[(w, RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top })]);
+        let _ = ShowWindow(p.glance, SW_SHOWNOACTIVATE);
+    }
+}
+
+unsafe extern "system" fn glance_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE {
+        super::request_quit();
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 /// Windows opened or closed: the card keeps those that are left.
@@ -110,7 +187,9 @@ pub fn windows_changed(a: &mut App) {
         return;
     }
     p.hover = None;
-    if w.is_empty() {
+    let gone = w.is_empty();
+    glance(p, None);
+    if gone {
         p.target = None;
         p.t.set(0.0);
         p.thumbs.clear();
@@ -138,6 +217,7 @@ pub fn hover(on: Option<Target>) {
                 }
                 if p.target.as_ref().map(|x| &x.0) != Some(&t.0) {
                     p.hover = None;
+                    glance(p, None);
                     p.target = Some(t);
                     gdi::invalidate(p.hwnd);
                 }
@@ -164,7 +244,7 @@ pub fn hover(on: Option<Target>) {
 pub fn shot_open() {
     let Some((wins, r)) = super::taskbar::shot_windows() else { return };
     with_app(|a| {
-        a.peek.hover = Some((0, false)).filter(|_| wins.len() > 1);
+        a.peek.hover = Some((0, false));
         a.peek.target = Some((wins, r));
         a.peek.t.set(1.0);
         gdi::invalidate(a.peek.hwnd);
@@ -180,6 +260,7 @@ pub fn close() {
             let _ = KillTimer(Some(p.hwnd), TIMER_OPEN);
             let _ = KillTimer(Some(p.hwnd), TIMER_CLOSE);
         }
+        glance(p, None);
         if p.t.target() > 0.0 {
             p.t.to(0.0, 120, Curve::Out);
             p.thumbs.clear();
@@ -200,7 +281,11 @@ fn on_timer(id: usize) {
                 p.t.to(1.0, 180, Curve::Out);
                 gdi::invalidate(p.hwnd);
             }
+        } else if id == TIMER_GLANCE {
+            let on = p.hover.and_then(|h| p.target.as_ref()?.0.get(h.0).copied());
+            glance(p, on);
         } else if !p.hover_card {
+            glance(p, None);
             p.t.to(0.0, 120, Curve::Out);
             p.thumbs.clear();
             gdi::invalidate(p.hwnd);
@@ -243,7 +328,8 @@ fn render(a: &mut App) {
         (cols, pic, wins[..n].to_vec())
     };
     let (cell_w, cell_h) = (pw + PAD * 2.0, ph + HEAD + PAD);
-    let pad = if one { 0.0 } else { GAP };
+    // Room around each, for the highlight of the one the pointer is on.
+    let pad = GAP;
     let rows = wins.len().div_ceil(cols);
     let (cw, ch) = (cols as f32 * (cell_w + pad) + pad, rows as f32 * (cell_h + pad) + pad);
     let card = R::new(M, M, cw, ch);
@@ -271,13 +357,13 @@ fn render(a: &mut App) {
     p.surf.draw(cw + M * 2.0, ch + M * 2.0, |c| {
         c.with_transform(1.0, 0.0, 0.0, slide, lift, |c| {
             c.shadow(card.x, card.y, card.w, card.h, 14.0, 0.9);
-            c.material(card.x, card.y, card.w, card.h, 14.0);
+            c.ground(card.x, card.y, card.w, card.h, 14.0);
             c.rrect_line(card.x, card.y, card.w, card.h, 14.0, theme::border(), 1.0);
             for (i, cell) in cells.iter().enumerate() {
                 let on = hover.is_some_and(|h| h.0 == i);
                 let on_close = hover == Some((i, true));
-                if on && !one {
-                    c.rrect(cell.x, cell.y, cell.w, cell.h, 10.0, theme::fill_sel());
+                if on {
+                    c.rrect(cell.x, cell.y, cell.w, cell.h, 10.0, theme::fill_sel().alpha(1.6));
                 }
                 let mut tx = cell.x + if one { 12.0 } else { 10.0 };
                 if let Some(ic) = icon_ {
@@ -351,8 +437,18 @@ fn on_move(x: i32, y: i32) {
         p.hover_card = p.card.contains(dx, dy);
         let on = at(p, x, y);
         if p.hover != on {
+            let window = |h: Option<(usize, bool)>| h.map(|h| h.0);
+            let another = window(on).is_some() && window(on) != window(p.hover);
             p.hover = on;
             gdi::invalidate(p.hwnd);
+            if another && p.glance_of.is_some() {
+                let w = on.and_then(|h| p.target.as_ref()?.0.get(h.0).copied());
+                glance(p, w);
+            } else if another {
+                unsafe {
+                    let _ = SetTimer(Some(p.hwnd), TIMER_GLANCE, GLANCE_MS, None);
+                }
+            }
         }
     });
 }
@@ -361,6 +457,7 @@ fn on_leave() {
     with_app(|a| {
         a.peek.hover_card = false;
         a.peek.hover = None;
+        glance(&mut a.peek, None);
         gdi::invalidate(a.peek.hwnd);
     });
     hover(None);
@@ -384,8 +481,9 @@ fn on_click(x: i32, y: i32, middle: bool) {
             let _ = PostMessageW(Some(win), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     } else {
-        close();
+        // First the window itself, then its picture goes: nothing flashes in between.
         sys::tasks::activate(win);
+        close();
     }
 }
 
@@ -423,6 +521,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Draws it now (`selftest speed`).
+pub fn draw_now() {
+    with_app(render);
 }
 
 #[cfg(test)]

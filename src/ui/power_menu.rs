@@ -247,28 +247,37 @@ fn run(row: Row) {
         return;
     }
     close();
-    let r = match item {
-        Item::Apps => apps::open_uri("ms-settings:appsfeatures"),
-        Item::Power => apps::open_uri("ms-settings:powersleep"),
-        Item::Events => apps::shell_execute("eventvwr.msc", None),
-        Item::System => apps::open_uri("ms-settings:about"),
-        Item::Devices => apps::shell_execute("devmgmt.msc", None),
-        Item::Network => apps::open_uri("ms-settings:network-status"),
-        Item::Disks => apps::shell_execute("diskmgmt.msc", None),
-        Item::Computer => apps::shell_execute("compmgmt.msc", None),
-        Item::Terminal => apps::shell_execute("wt.exe", None).or_else(|_| apps::shell_execute("powershell.exe", None)),
-        Item::TerminalAdmin => apps::shell_execute("wt.exe", Some("runas")).or_else(|_| apps::shell_execute("powershell.exe", Some("runas"))),
-        Item::TaskManager => apps::shell_execute("taskmgr.exe", None),
-        Item::Settings => apps::open_uri("ms-settings:"),
+    // A program or page that opens; its other name when the first is not there.
+    let page = |uri: &'static str| {
+        super::opening::uri(uri);
+        Ok(())
+    };
+    let tool = |file: &'static str, other: Option<&'static str>, verb: Option<&'static str>| {
+        super::opening::start(file, Default::default(), move || apps::shell_execute(file, verb).or_else(|e| other.map_or(Err(e), |o| apps::shell_execute(o, verb))));
+        Ok(())
+    };
+    let r: Result<(), String> = match item {
+        Item::Apps => page("ms-settings:appsfeatures"),
+        Item::Power => page("ms-settings:powersleep"),
+        Item::Events => tool("eventvwr.msc", None, None),
+        Item::System => page("ms-settings:about"),
+        Item::Devices => tool("devmgmt.msc", None, None),
+        Item::Network => page("ms-settings:network-status"),
+        Item::Disks => tool("diskmgmt.msc", None, None),
+        Item::Computer => tool("compmgmt.msc", None, None),
+        Item::Terminal => tool("wt.exe", Some("powershell.exe"), None),
+        Item::TerminalAdmin => tool("wt.exe", Some("powershell.exe"), Some("runas")),
+        Item::TaskManager => tool("taskmgr.exe", None, None),
+        Item::Settings => page("ms-settings:"),
         Item::Files => {
-            apps::open_file_manager();
+            super::commands::run("files");
             Ok(())
         }
         Item::Search | Item::Run => {
             super::launcher::toggle();
             Ok(())
         }
-        Item::Mobility => apps::shell_execute("mblctr.exe", None),
+        Item::Mobility => tool("mblctr.exe", None, None),
         Item::Sleep | Item::Hibernate => {
             unsafe {
                 let _ = windows::Win32::System::Power::SetSuspendState(item == Item::Hibernate, false, false);
@@ -368,7 +377,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 close();
             }
             LRESULT(0)

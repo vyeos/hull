@@ -34,10 +34,10 @@ pub mod notif;
 pub mod drop;
 pub mod icons;
 pub mod idle;
+pub mod opening;
 pub mod overview;
 pub mod peek;
 pub mod looks;
-pub mod material;
 pub mod menu;
 pub mod pins;
 pub mod popup;
@@ -75,6 +75,8 @@ pub const WM_HULL_VOLUME: u32 = WM_APP + 5;
 pub const WM_HULL_BRIGHTNESS: u32 = WM_APP + 6;
 /// A layered window should draw again (see `gdi::invalidate`).
 pub const WM_HULL_REDRAW: u32 = WM_APP + 7;
+/// The screen is ready for the next frame (see `anim`).
+pub const WM_HULL_FRAME: u32 = WM_APP + 8;
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -334,7 +336,6 @@ pub fn run(opts: Options) {
     crate::log!("brightness events: {}", if followed { "on" } else { "not available" });
 
     idle::follow_screen(tb_hwnd);
-    material::look_again();
     // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on.
     let clip_on = config::get().clipboard_history;
     sys::clip::listen(tb_hwnd, clip_on);

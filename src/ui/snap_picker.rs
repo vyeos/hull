@@ -278,7 +278,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 close();
             }
             LRESULT(0)

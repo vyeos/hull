@@ -240,7 +240,7 @@ pub fn close(animate: bool) {
 
 /// The list's full height for `n` notifications (DIPs).
 fn list_h(n: usize) -> f32 {
-    if n == 0 { 176.0 } else { n as f32 * (CARD + GAP) - GAP }
+    if n == 0 { 130.0 } else { n as f32 * (CARD + GAP) - GAP }
 }
 
 /// The panel's height (DIPs): the whole list, up to about two thirds of the screen; beyond that it scrolls.
@@ -322,13 +322,6 @@ fn render(a: &mut App) {
                     _ => "Hull can't read notifications: allow it under Settings › Privacy › Notifications.",
                 };
                 c.text(sub, M + 24.0, cy + 50.0, W - 48.0, 34.0, &Text::new(11.5, theme::faint()).center().wrap());
-                // A way to try it: real notifications through Windows.
-                let t = Text::new(12.0, if hover { theme::text() } else { theme::text_2() }).w(500).center();
-                let bw = draw::measure("Send test notifications", &t) + 28.0;
-                clear = R::new(M + (W - bw) / 2.0, cy + 92.0, bw, 30.0);
-                c.rrect(clear.x, clear.y, clear.w, clear.h, 15.0, if hover { theme::fill_hover().alpha(1.6) } else { theme::fill().alpha(1.4) });
-                c.rrect_line(clear.x, clear.y, clear.w, clear.h, 15.0, theme::border(), 1.0);
-                c.text("Send test notifications", clear.x, clear.y, clear.w, clear.h, &t);
                 return;
             }
             c.with_clip(M, top, W, view, 0.0, 1.0, |c| {
@@ -461,8 +454,14 @@ pub fn open(item: &Item) -> bool {
             crate::sys::tasks::activate(super::taskbar::latest_of(h));
             true
         }
-        Some(Err(Some(entry))) => crate::sys::apps::launch_entry(&entry).map_err(|e| crate::log!("notifications: {e}")).is_ok(),
-        Some(Err(None)) => crate::sys::apps::launch(&crate::sys::apps::classify(&item.app_id)).map_err(|e| crate::log!("notifications: {e}")).is_ok(),
+        Some(Err(Some(entry))) => {
+            super::opening::entry(entry);
+            true
+        }
+        Some(Err(None)) => {
+            super::opening::target(crate::sys::apps::classify(&item.app_id));
+            true
+        }
     };
     if ok {
         done(item);
@@ -662,10 +661,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 gdi::invalidate(hwnd);
                 return LRESULT(0);
             }
-            let empty = with_app(|a| a.notif.items.is_empty()).unwrap_or(true);
-            if on_clear && empty {
-                super::settings::send_test_notifications();
-            } else if on_clear {
+            if on_clear {
                 dismiss(None);
             } else if let Some(id) = card_x {
                 dismiss(Some(id));
@@ -697,7 +693,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 close(true);
             }
             LRESULT(0)

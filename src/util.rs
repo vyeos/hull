@@ -146,10 +146,3 @@ pub fn end_process(code: u32) -> ! {
     }
     std::process::exit(code as i32)
 }
-
-/// A number in the user's part of the registry.
-pub fn reg_dword(key: &str, name: &str) -> Option<u32> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let (mut v, mut n) = (0u32, 4u32);
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(key), &windows::core::HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n)) }.is_ok().then_some(v)
-}

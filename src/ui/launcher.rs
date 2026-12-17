@@ -371,19 +371,7 @@ fn start_selected() {
     }
     close();
     match item {
-        Some(Item::Entry(e)) => {
-            // A thread of its own: starting a Store app can block for a long time without Explorer (RustyFiles measured it).
-            let _ = std::thread::Builder::new().name("hull-launch".into()).spawn(move || {
-                use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                }
-                match apps::launch_entry(&e) {
-                    Ok(()) => super::post_mail(super::Mail::Log(format!("launched {}", e.name))),
-                    Err(err) => super::post_mail(super::Mail::Log(format!("launch failed: {err}"))),
-                }
-            });
-        }
+        Some(Item::Entry(e)) => super::opening::entry(e),
         Some(Item::Cmd(c)) => {
             // As from the window that was in front: snapping and closing act on it.
             if matches!(c.group, "Windows" | "Capture") && !before.is_invalid() {
@@ -400,9 +388,7 @@ fn start_selected() {
         Some(Item::Clip(t)) => super::clipboard::paste_into(before, &t),
         Some(Item::Page(_, uri)) => match uri.strip_prefix("hull:") {
             Some(page) => super::settings::open_at(page),
-            None => {
-                let _ = apps::open_uri(&uri);
-            }
+            None => super::opening::uri(uri),
         },
         Some(Item::Window(h, ..)) => crate::sys::tasks::activate(h),
         Some(Item::Theme(i)) => super::settings::apply(|c| looks::apply(c, &looks::LOOKS[i])),
@@ -778,7 +764,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 close();
             }
             LRESULT(0)

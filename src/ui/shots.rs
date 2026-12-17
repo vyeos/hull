@@ -1,10 +1,9 @@
 //! `hull --shots <folder> [part]`: opens each of Hull's windows in turn and saves a picture of that window alone, then quits. For
 //! checking the design without capturing the rest of the screen. Layered windows are saved from the picture Hull drew;
 //! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "settings",
-//! "themes", "material" (from the screen), "apps", "notes", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
+//! "themes", "apps", "notes", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
 
-use super::material::Material;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -23,11 +22,6 @@ pub fn begin(tb: HWND) {
 /// Screenshot mode is on: pictures show app names, never window titles.
 pub fn active() -> bool {
     dir().is_some()
-}
-
-/// Pictures are being taken from the screen: panels stay open though another window has the keyboard.
-pub fn holding() -> bool {
-    BUSY.with(|b| b.get())
 }
 
 fn dir() -> Option<std::path::PathBuf> {
@@ -89,8 +83,6 @@ fn look(f: impl Fn(&mut Config) + 'static) -> impl Fn() + 'static {
 }
 
 thread_local! {
-    /// Pictures are taken from the screen, over a page of text: what is under a panel is not in Hull's own picture of it.
-    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BASE: std::cell::RefCell<Config> = std::cell::RefCell::new(Config::default());
     static STEPS: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -167,7 +159,6 @@ fn steps() -> Vec<Step> {
             }),
         ),
         step_(&[(Win::Top, "bar-5-tray-all")], look(|c| c.tray = "all".into())),
-        step_(&[(Win::Top, "bar-6-solid"), (Win::Dock, "dock-6-with-solid-bar")], look(|c| c.material = Material::Solid)),
         step_(&[(Win::SceneTop, "scene-bar")], look(|c| c.bar_style = "bar".into())),
         step_(&[(Win::SceneTop, "scene-bar-volume")], || {
             super::island::level(super::island::Level::Volume, Some(0.64));
@@ -607,6 +598,26 @@ fn layout_steps() -> Vec<Step> {
     ]
 }
 
+/// The battery in each of its states, on the dock and in the control centre.
+fn battery_steps() -> Vec<Step> {
+    use crate::sys::status::Battery;
+    let mut v = vec![step_(&[], look(|c| c.set_zone("status", Some(6))))];
+    for (name, percent, charging, on_ac) in [("charging", 64, true, true), ("charging-low", 8, true, true), ("plugged", 80, false, true), ("plenty", 57, false, false), ("low", 18, false, false), ("empty", 7, false, false)] {
+        v.push(Step {
+            setup: Box::new(move || {
+                with_app(|a| {
+                    for s in [&mut a.taskbar.status, &mut a.quick.snapshot].into_iter().flatten() {
+                        s.battery = Some(Battery { percent: Some(percent), charging, on_ac });
+                    }
+                    super::gdi::invalidate(a.taskbar.hwnd);
+                });
+            }),
+            save: vec![(Win::Dock, format!("battery-{name}"))],
+        });
+    }
+    v
+}
+
 /// The control centre: pages, sizes, and the page behind each control (with made-up networks and devices).
 fn control_steps() -> Vec<Step> {
     use super::quick::{self, Detail};
@@ -709,7 +720,6 @@ fn search_steps() -> Vec<Step> {
     v
 }
 
-/// Everything Hull draws on, with each material.
 /// Notifications with their apps' own icons: the card in the corner, then the panel.
 fn notes_steps() -> Vec<Step> {
     let notes = || -> Vec<super::notif::Item> {
@@ -744,36 +754,6 @@ fn notes_steps() -> Vec<Step> {
             super::notif::toggle_panel();
         }),
     ]
-}
-
-fn material_steps() -> Vec<Step> {
-    let mut v = vec![step_(&[], || {
-        BUSY.with(|b| b.set(true));
-        super::material::plain(false);
-    })];
-    for (name, m) in [("acrylic", Material::Acrylic), ("mica", Material::Mica), ("alt", Material::MicaAlt), ("solid", Material::Solid)] {
-        let set = move |c: &mut Config| {
-            c.material = m;
-            c.right = list(&["tray", "status", "clock", "bell"]);
-        };
-        v.push(step_(&[(Win::Dock, &format!("{name}-dock")), (Win::Top, &format!("{name}-bar"))], look(set)));
-        v.push(step_(&[(Win::Quick, &format!("{name}-control"))], || super::quick::toggle()));
-        v.push(step_(&[(Win::Calendar, &format!("{name}-calendar"))], || {
-            super::quick::close(false);
-            super::calendar::open();
-        }));
-        v.push(step_(&[(Win::Launcher, &format!("{name}-search"))], || {
-            super::calendar::close();
-            super::launcher::open_with("=20% of 80");
-        }));
-        v.push(step_(&[(Win::Settings, &format!("{name}-settings"))], || {
-            super::launcher::close();
-            super::settings::open();
-            super::settings::shot("look", 520.0);
-        }));
-        v.push(step_(&[], super::settings::close));
-    }
-    v
 }
 
 /// Every theme: its card and the rest of the page, the dock and bar, the control centre, the search.
@@ -822,23 +802,19 @@ pub fn step() {
     let Some(out) = dir() else { return };
     let _ = std::fs::create_dir_all(&out);
     if n == 0 {
-        super::material::plain(true);
         BASE.with(|b| *b.borrow_mut() = base());
         let part = std::env::args().skip_while(|a| a != "--shots").nth(2).unwrap_or_default();
         STEPS.with(|s| {
             *s.borrow_mut() = match part.as_str() {
                 "layout" => layout_steps(),
                 "control" => control_steps(),
+                "battery" => battery_steps(),
                 "round" => hint_steps(),
                 "search" => search_steps(),
                 "settings" => settings_steps(),
                 "themes" => theme_steps(),
-                "material" => material_steps(),
                 // Nothing but the dock and the bar, as the settings have them, for measuring.
-                "rest" => {
-                    super::material::plain(false);
-                    (0..12).map(|_| step_(&[], || {})).collect()
-                }
+                "rest" => (0..12).map(|_| step_(&[], || {})).collect(),
                 "apps" => vec![
                     step_(&[(Win::Dock, "apps-dots")], || super::taskbar::shot_badges(&[(0, 3), (1, 12)])),
                     step_(&[(Win::Peek, "apps-preview")], super::peek::shot_open),
@@ -987,69 +963,7 @@ fn write_bmp(dir: &std::path::Path, name: &str, px: &[u8], w: i32, h: i32) {
     let _ = std::fs::write(dir.join(format!("{name}.bmp")), f);
 }
 
-/// A window as it is on the screen, over a page of text with a picture on it (which hides all else there).
-fn save_on_page(hwnd: HWND, dir: &std::path::Path, name: &str) {
-    unsafe extern "system" fn page(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        unsafe {
-            if m != WM_PAINT {
-                return DefWindowProcW(h, m, w, l);
-            }
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(h, &mut ps);
-            let mut r = RECT::default();
-            let _ = GetClientRect(h, &mut r);
-            FillRect(dc, &r, HBRUSH(GetStockObject(WHITE_BRUSH).0));
-            for i in 0..r.bottom / 24 {
-                let t: Vec<u16> = format!("{i}  A page that is being read, with words on every line of it and a picture at the side, over and over again, to the end.").encode_utf16().collect();
-                let _ = TextOutW(dc, 12, 6 + i * 24, &t);
-            }
-            for (i, c) in [0x2a5cff_u32, 0xc9782a, 0x3fae5a].into_iter().enumerate() {
-                let b = CreateSolidBrush(COLORREF(c));
-                let i = i as i32;
-                FillRect(dc, &RECT { left: r.right * 11 / 20, top: r.bottom * i / 3, right: r.right, bottom: r.bottom * (i + 1) / 3 }, b);
-                let _ = DeleteObject(b.into());
-            }
-            let _ = EndPaint(h, &ps);
-            LRESULT(0)
-        }
-    }
-    let rc = super::gdi::window_rect(hwnd);
-    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-    let under = super::material::sheet_of(hwnd).unwrap_or(hwnd);
-    unsafe {
-        let behind = super::gdi::popup(super::gdi::register_class("HullShotsPage", Some(page)), WS_EX_NOACTIVATE | WS_EX_TOPMOST);
-        // The panel in front of whatever else is there, with its sheet, then the page.
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        let _ = SetWindowPos(behind, Some(under), rc.left, rc.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = UpdateWindow(behind);
-        std::thread::sleep(std::time::Duration::from_millis(900));
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(Some(screen));
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(mem, bmp.into());
-        let _ = BitBlt(mem, 0, 0, w, h, Some(screen), rc.left, rc.top, SRCCOPY);
-        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
-        px.chunks_mut(4).for_each(|p| p[3] = 255);
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        let _ = DestroyWindow(behind);
-        write_bmp(dir, name, &px, w, h);
-        crate::log!("shots: saved {name} ({w}x{h}, from the screen)");
-        // The wait held up the clock the steps go by.
-        if let Some(tb) = with_app(|a| a.taskbar.hwnd) {
-            begin(tb);
-        }
-    }
-}
-
 fn save(hwnd: HWND, dir: &std::path::Path, name: &str) {
-    if BUSY.with(|b| b.get()) {
-        return save_on_page(hwnd, dir, name);
-    }
     if save_layered(hwnd, dir, name) {
         return;
     }

@@ -415,12 +415,12 @@ fn draw_control(c: &mut draw::Canvas, v: &View, p: &Placed, hits: &mut Vec<(R, A
 /// The charge: its number in the same button as the other controls', filled from the bottom as far as there is charge.
 fn battery_level(c: &mut draw::Canvas, v: &View, b: R, act: Act) {
     let p = v.snap.battery.and_then(|b| b.percent);
-    let low = p.is_some_and(|p| p <= 20) && !v.snap.battery.is_some_and(|b| b.on_ac);
+    let state = v.snap.battery.and_then(|b| b.percent.map(|p| super::topbar::charge(p, b))).unwrap_or(super::topbar::Charge::Plenty);
     let r = b.w / 2.0;
     c.knob(b.cx(), b.cy(), r, if v.hot(act) { theme::fill_hover().alpha(1.6) } else { theme::fill().alpha(1.5) }, None);
     // A level, as the sliders show theirs: the accent is for what is switched on.
     let h = (b.h * p.unwrap_or(0) as f32 / 100.0).round();
-    let col = if low { theme::DANGER.alpha(0.55) } else { theme::text().alpha(0.2) };
+    let col = super::topbar::charge_colour(state).alpha(if state == super::topbar::Charge::Plenty { 0.2 } else { 0.5 });
     c.in_knob(b.cx(), b.cy(), r, |c| c.rect(b.x, b.bottom() - h, b.w, h, col));
     c.knob(b.cx(), b.cy(), r, theme::border(), Some(1.0));
     let t = p.map(|p| p.to_string()).unwrap_or_else(|| "–".into());
@@ -1184,7 +1184,7 @@ fn footer(c: &mut draw::Canvas, v: &View, x0: f32, mut y: f32, hits: &mut Vec<(R
     }
     match v.snap.battery.and_then(|b| b.percent.map(|p| (p, b))) {
         Some((p, b)) => {
-            super::topbar::battery(c, x0 + 2.0, y + 16.0, p, b.charging);
+            super::topbar::battery(c, x0 + 2.0, y + 16.0, p, b);
             let t = if b.charging { format!("{p}% · Charging") } else if b.on_ac { format!("{p}% · Plugged in") } else { format!("{p}%") };
             c.text(&t, x0 + 32.0, y, 150.0, 32.0, &Text::new(12.0, theme::muted()).num());
         }

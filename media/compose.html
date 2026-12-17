@@ -95,28 +95,14 @@ const lines = (await (await get(`out/${film}/frames.jsonl`)).text()).trim().spli
 const T0 = performance.now(), tick = t => q.has('log') && say(t + ' ' + Math.round(performance.now() - T0));
 const paper = wallpaper(); tick('paper');
 const soft = blurred(paper, 70); tick('soft');
-let stage, softStage;                 // the desktop with its windows, and that blurred
+let stage;                            // the desktop with its windows
 let stageKey = '';
 async function desktop(key, wins) {   // wins: [app, [x, y, w, h], opacity]
   if (key === stageKey) return;
   const [c, x] = stage ? [stage, stage.getContext('2d')] : layer();
   x.drawImage(paper, 0, 0);
   for (const [a, r, o = 1] of wins) win(x, await image(apps[a]), r, o);
-  stage = c; softStage = blurred(c, 44); stageKey = key;
-}
-/** What a panel is made of, as Windows' compositor makes it: the picture behind, the theme's lightness, some of its colour. */
-function sheet(x, l, s, frame, a) {
-  const [sx, sy, sw, sh, cr, within] = s;
-  const acrylic = frame.material === 'acrylic';
-  const [c, y] = layer(Math.max(1, Math.ceil(sw)), Math.max(1, Math.ceil(sh)));
-  const src = acrylic ? softStage : soft;
-  y.drawImage(src, -(l.x + sx), -(l.y + sy), SW, SH);
-  const [light, colour] = { 'mica': [1, .8], 'mica-alt': [1, 0], 'acrylic': [.93, .4] }[frame.material] ?? [1, 1];
-  y.globalCompositeOperation = 'luminosity'; y.globalAlpha = light; y.fillStyle = frame.bg; y.fillRect(0, 0, sw, sh);
-  y.globalCompositeOperation = 'color'; y.globalAlpha = colour; y.fillRect(0, 0, sw, sh);
-  x.save(); x.globalAlpha = a;
-  if (within) { x.beginPath(); x.rect(l.x + within[0], l.y + within[1], within[2], within[3]); x.clip(); }
-  x.beginPath(); x.roundRect(l.x + sx, l.y + sy, sw, sh, cr); x.clip(); x.drawImage(c, l.x + sx, l.y + sy); x.restore();
+  stage = c; stageKey = key;
 }
 /** Everything Hull shows in one frame. `shift`: how far a window is from its place. */
 async function hull(x, n, shift = () => [0, 0, 1]) {
@@ -126,7 +112,6 @@ async function hull(x, n, shift = () => [0, 0, 1]) {
     const [dx, dy, o] = shift(l0.w);
     if (o <= 0) continue;
     const l = { ...l0, x: l0.x + dx, y: l0.y + dy }, a = l0.a * o;
-    if (frame.material !== 'solid') for (const s of l.s) sheet(x, l, s, frame, a);
     const pic = await image(`out/${film}/${String(l.p).padStart(6, '0')}.png`);
     x.globalAlpha = a; x.drawImage(pic, l.x, l.y); x.globalAlpha = 1;
     for (const [i, px, py, pw, ph] of l.v) { x.save(); x.globalAlpha = a; x.beginPath(); x.roundRect(l.x + px, l.y + py, pw, ph, 12); x.clip(); x.drawImage(await image(apps[i]), l.x + px, l.y + py, pw, ph); x.restore(); }

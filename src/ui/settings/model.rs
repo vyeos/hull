@@ -1,7 +1,6 @@
 //! What Settings shows: its pages, every row with its name, its longer explanation and the words it is found by, how each
 //! setting is read, changed and put back, and the search across all of them.
 
-use crate::ui::material::ALL;
 use super::State;
 use crate::ui::commands::{self, COMMANDS};
 use crate::ui::config::{self, BAR_ITEMS, Config, EDGES};
@@ -234,7 +233,6 @@ pub fn at_start(c: &Config) -> [bool; 5] {
 
 pub fn seg_options(key: &str) -> &'static [&'static str] {
     match key {
-        "material" => &["Mica", "Mica Alt", "Acrylic", "Solid"],
         "bar_style" | "dock_style" => &["Islands", "One bar"],
         "bar_edge" | "dock_edge" => &["Top", "Bottom", "Left", "Right"],
         "dock_align" => &["Start", "Centre", "End"],
@@ -263,7 +261,6 @@ const START: [&str; 5] = ["windows", "search", "hull", "image", "none"];
 pub fn seg_value(c: &Config, key: &str) -> usize {
     let of = |v: &str, all: &[&str], d: usize| all.iter().position(|a| *a == v).unwrap_or(d);
     match key {
-        "material" => ALL.iter().position(|m| *m == c.material).unwrap_or(0),
         "bar_style" => c.bar_is_bar() as usize,
         "dock_style" => c.dock_is_bar() as usize,
         "bar_edge" => EDGES.iter().position(|e| e.0 == c.bar_edge).unwrap_or(0),
@@ -285,7 +282,6 @@ pub fn seg_value(c: &Config, key: &str) -> usize {
 
 pub fn set_seg(c: &mut Config, key: &str, i: usize) {
     match key {
-        "material" => c.material = ALL[i.min(3)],
         "bar_style" => c.bar_style = if i == 1 { "bar" } else { "islands" }.into(),
         "dock_style" => c.dock_style = if i == 1 { "bar" } else { "islands" }.into(),
         "bar_edge" => c.set_edge(false, EDGES[i.min(3)].0),
@@ -386,7 +382,6 @@ pub fn reset(c: &mut Config, what: What) {
         "four_click" => c.four_click = d.four_click,
         "dock_delay" => c.dock_hide_delay = d.dock_hide_delay,
         "bar_delay" => c.bar_hide_delay = d.bar_hide_delay,
-        "material" => c.material = d.material,
         "text_size" => c.text_size = d.text_size,
         k if !seg_options(k).is_empty() => set_seg(c, k, seg_value(&d, k)),
         // The two that are not in the file are never "changed".
@@ -538,7 +533,6 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             toggle("clock_24h", "24-hour clock", "14:30 rather than 2:30 PM.", "time am pm"),
             Row::Head("Shape and motion"),
             seg("corners", "Corners", "How round panels, tiles, switches and buttons are.", "radius round square sharp"),
-            seg("material", "Material", "What the dock, the top bar and every panel are made of. Mica takes a little colour from your wallpaper, Mica Alt more. Acrylic blurs what is behind. Solid shows nothing through, as all do while Windows' transparency effects are off or the energy saver is on.", "glass transparency transparent opacity see-through background mica alt acrylic solid blur wallpaper"),
             toggle("reduce_motion", "Reduce motion", "Nothing slides or grows; things fade. Also on when Windows' animation effects are off.", "animation animations"),
         ],
         P_CONTROL => vec![
@@ -550,7 +544,6 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             toggle("dnd", "Do not disturb", "Notifications arrive quietly: no banner and no card. They still wait in the panel, and their app has a dot on the dock.", "quiet silence focus mute"),
             seg("note_pos", "Notifications appear", "From the island: joined to the bar. A corner: a card of its own.", "position corner banner toast"),
             seg("osd_pos", "Volume and brightness appear", "The small pop-up that also says what Hull has just done.", "osd position pill popup pop-up"),
-            set(Kind::Button("Send three"), "test_notes", "Try it", "Sends three notifications through Windows.", "test notifications sample"),
         ],
         P_KEYS => {
             let mut v = vec![
@@ -676,8 +669,8 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 49] = [
-        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "material", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
+    const SETTINGS: [&str; 48] = [
+        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_instant", "dock_delay", "dock_reserve", "dock_style", "dock_align",
         "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_instant", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
         "osd_pos", "three_click", "four_click", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "auto_update", "sign_in", "cli_path",
     ];

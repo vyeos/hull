@@ -927,7 +927,7 @@ pub fn act(which: Act) {
         }
         Act::Toggle("nightlight") => {
             close(false);
-            let _ = sys::apps::open_uri("ms-settings:nightlight");
+            super::opening::uri("ms-settings:nightlight");
         }
         Act::Toggle("awake") => {
             let on = with_app(|x| {
@@ -993,7 +993,7 @@ pub fn act(which: Act) {
         }
         Act::Toggle(id @ ("cast" | "battery" | "accessibility")) => {
             close(false);
-            let _ = sys::apps::open_uri(settings_uri(id));
+            super::opening::uri(settings_uri(id));
         }
         Act::Toggle(id) => {
             // The rest are pages (or the sliders, which a press opens).
@@ -1007,11 +1007,11 @@ pub fn act(which: Act) {
         Act::Back => show_detail(None, true),
         Act::WindowsSettings(d) => {
             close(false);
-            let _ = sys::apps::open_uri(settings_uri(d.id()));
+            super::opening::uri(settings_uri(d.id()));
         }
         Act::Location => {
             close(false);
-            let _ = sys::apps::open_uri("ms-settings:privacy-location");
+            super::opening::uri("ms-settings:privacy-location");
         }
         Act::Page(p) => go_page(p as i32, true),
         Act::Rescan => refresh_nets(true),
@@ -1253,7 +1253,7 @@ pub fn act(which: Act) {
         }
         Act::Settings => {
             close(false);
-            let _ = sys::apps::open_uri("ms-settings:");
+            super::opening::uri("ms-settings:");
         }
         Act::MediaPrev | Act::MediaToggle | Act::MediaNext => {
             let cmd = match which {
@@ -2020,7 +2020,7 @@ fn context_menu(x: i32, y: i32) {
                 }
                 2 => {
                     close(false);
-                    let _ = sys::apps::open_uri(settings_uri(id));
+                    super::opening::uri(settings_uri(id));
                 }
                 3 => {
                     // The right end of whichever bar is in use.
@@ -2245,7 +2245,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_ACTIVATE => {
             // Not for a menu opened from here.
             let to = HWND(lparam.0 as *mut _);
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() && with_app(|a| a.menu.hwnd != to).unwrap_or(true) {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE && with_app(|a| a.menu.hwnd != to).unwrap_or(true) {
                 close(true);
             }
             LRESULT(0)

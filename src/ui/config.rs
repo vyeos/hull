@@ -4,7 +4,6 @@
 //! Only a small TOML subset is read: `[section]` headers and `key = value` lines with strings, booleans and integers.
 //! Unknown keys are kept out of the way (ignored), so the file can grow without breaking older builds.
 
-use super::material::Material;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,8 +27,6 @@ pub struct Config {
     pub clock_24h: bool,
     pub show_app_name: bool,
     pub reduce_motion: bool,
-    /// What the dock, the bar and every panel are made of.
-    pub material: Material,
     // [dock]
     pub dock_auto_hide: bool,
     /// Shown always, the dock takes its strip of the screen (windows stop above it); false: it floats over them.
@@ -348,7 +345,6 @@ impl Default for Config {
             clock_24h: true,
             show_app_name: true,
             reduce_motion: false,
-            material: Material::Mica,
             dock_auto_hide: false,
             dock_reserve: true,
             dock_previews: true,
@@ -427,7 +423,6 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.text_size = d.text_size;
             c.clock_24h = d.clock_24h;
             c.corners = d.corners;
-            c.material = d.material;
             c.reduce_motion = d.reduce_motion;
         }
         "dock" => {
@@ -577,7 +572,7 @@ impl Config {
         o += &format!("font = {}        # \"\" = Segoe UI Variable\nmono_font = {}   # \"\" = Cascadia Mono\n", q(&self.font), q(&self.mono_font));
         o += &format!("corners = {}   # sharp, soft, round\n", q(&self.corners));
         o += &format!("text_size = {}   # percent, 80..130\n", self.text_size);
-        o += &format!("clock_24h = {}\nshow_app_name = {}\nreduce_motion = {}\nmaterial = {}   # mica, mica-alt, acrylic, solid\n", b(self.clock_24h), b(self.show_app_name), b(self.reduce_motion), q(self.material.id()));
+        o += &format!("clock_24h = {}\nshow_app_name = {}\nreduce_motion = {}\n", b(self.clock_24h), b(self.show_app_name), b(self.reduce_motion));
         o += "\n[dock]\n";
         o += &format!("auto_hide = {}\nhide_delay = {}   # ms the dock stays after the pointer leaves\ninstant = {}   # true: it comes and goes at once, with no slide and no hide_delay\n", b(self.dock_auto_hide), self.dock_hide_delay, b(self.dock_instant));
         o += &format!("reserve = {}   # true: windows stop above the dock; false: it floats over them\n", b(self.dock_reserve));
@@ -746,7 +741,6 @@ impl Config {
                 ("look", "clock_24h") => c.clock_24h = flag(),
                 ("look", "show_app_name") => c.show_app_name = flag(),
                 ("look", "reduce_motion") => c.reduce_motion = flag(),
-                ("look", "material" | "bar_opacity") => c.material = Material::parse(&s).unwrap_or(c.material),
                 ("dock", "auto_hide") => c.dock_auto_hide = flag(),
                 ("dock", "reserve") => c.dock_reserve = flag(),
                 ("dock", "previews") => c.dock_previews = flag(),
@@ -999,7 +993,6 @@ mod tests {
         (c.dock_hide_minimized, c.dock_preview_minimized) = (true, true);
         c.three_click = "control".into();
         c.corners = "round".into();
-        c.material = Material::MicaAlt;
         c.keep_awake = true;
         c.airplane = true;
         c.airplane_off = vec!["wifi".into()];
@@ -1010,11 +1003,10 @@ mod tests {
 
     #[test]
     fn tolerant() {
-        let c = Config::parse("[dock]\nauto_hide = true # hide it\nunknown = 3\n[look]\naccent = \"#ff0000\"\nbackground = \"#12\"\nbar_opacity = 5\n[topbar]\nright = [\"bell\", \"status\"]\n[takeover]\nalt_tab = false\n");
+        let c = Config::parse("[dock]\nauto_hide = true # hide it\nunknown = 3\n[look]\naccent = \"#ff0000\"\nbackground = \"#12\"\nmaterial = \"mica\"\n[topbar]\nright = [\"bell\", \"status\"]\n[takeover]\nalt_tab = false\n");
         assert!(c.dock_auto_hide);
         assert_eq!(c.accent, 0xff0000);
         assert_eq!(c.background, 0x141417, "a short hex is ignored");
-        assert_eq!(c.material, Material::Acrylic, "a number, as it was once");
         assert_eq!(c.right, vec!["bell".to_string(), "status".to_string()]);
         assert!(c.takeover && !c.take_alt_tab, "a part off keeps the rest");
     }

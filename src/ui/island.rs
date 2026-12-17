@@ -292,12 +292,14 @@ fn render(a: &mut App) {
         }
         if bar {
             // Square at the top, where it meets the bar; the bar's own colour.
-            c.material_within(Some(pill), pill.x, pill.y - 24.0, pill.w, pill.h + 24.0, r);
+            c.push_clip(pill);
+            c.ground(pill.x, pill.y - 24.0, pill.w, pill.h + 24.0, r);
+            c.pop_clip();
             c.push_clip(R::new(pill.x - 1.0, pill.y + 0.5, pill.w + 2.0, pill.h + 1.0));
             c.rrect_line(pill.x + 0.5, pill.y - 24.0, pill.w - 1.0, pill.h + 24.0 - 0.5, r, theme::border(), 1.0);
             c.pop_clip();
         } else {
-            c.material(pill.x, pill.y, pill.w, pill.h, r);
+            c.ground(pill.x, pill.y, pill.w, pill.h, r);
             c.rrect_line(pill.x, pill.y, pill.w, pill.h, r, theme::border(), 1.0);
         }
         c.with_clip(pill.x, pill.y, pill.w, pill.h, r, k, |c| draw_content(c, pill, &show, lv));

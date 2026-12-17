@@ -1,11 +1,10 @@
-//! Themes: whole looks. Each sets the backdrop (background and foreground), the accent, the fonts, how round corners are
-//! and what panels are made of, together. Anything can be changed afterwards; nothing remembers which theme it was, a theme
+//! Themes: whole looks. Each sets the backdrop (background and foreground), the accent, the fonts and how round
+//! corners are, together. Anything can be changed afterwards; nothing remembers which theme it was, a theme
 //! is "on" when everything it sets is as it sets it.
 //!
 //! Fonts are ones Windows 11 comes with; one that is missing falls back to Segoe UI Variable or Cascadia Mono.
 
 use super::config::Config;
-use super::material::Material;
 
 pub struct Look {
     pub id: &'static str,
@@ -18,24 +17,23 @@ pub struct Look {
     pub mono: &'static str,
     /// "sharp", "soft" or "round".
     pub corners: &'static str,
-    pub material: Material,
 }
 
 #[allow(clippy::too_many_arguments)]
-const fn look(id: &'static str, name: &'static str, about: &'static str, background: u32, foreground: u32, accent: u32, font: &'static str, mono: &'static str, corners: &'static str, material: Material) -> Look {
-    Look { id, name, about, background, foreground, accent, font, mono, corners, material }
+const fn look(id: &'static str, name: &'static str, about: &'static str, background: u32, foreground: u32, accent: u32, font: &'static str, mono: &'static str, corners: &'static str) -> Look {
+    Look { id, name, about, background, foreground, accent, font, mono, corners }
 }
 
 pub const LOOKS: [Look; 9] = [
-    look("studio", "Studio", "Hull as it comes: near-black, indigo, quiet.", 0x141417, 0xfafafa, 0x7c8cff, "", "", "soft", Material::Mica),
-    look("harbour", "Harbour", "Deep sea blue with a teal light.", 0x0b1a24, 0xe3f1f4, 0x2dd4bf, "Bahnschrift", "Cascadia Code", "soft", Material::Acrylic),
-    look("ember", "Ember", "Warm and dark, set in a book face.", 0x1d1512, 0xf7eadf, 0xff8a4c, "Cambria", "Consolas", "round", Material::MicaAlt),
-    look("nocturne", "Nocturne", "Violet night, very round.", 0x181226, 0xeee8fb, 0xb794f6, "Segoe UI Variable Display", "Cascadia Mono", "round", Material::Acrylic),
-    look("phosphor", "Phosphor", "A green terminal, square and solid.", 0x070b08, 0xc9f5cf, 0x4ade80, "Cascadia Mono", "Cascadia Mono", "sharp", Material::Solid),
-    look("monolith", "Monolith", "Black and white, nothing else.", 0x000000, 0xffffff, 0xe4e4e7, "Bahnschrift", "Consolas", "sharp", Material::Solid),
-    look("broadsheet", "Broadsheet", "Newsprint and ink, with square corners.", 0xf5f0e6, 0x24201a, 0xb4340f, "Palatino Linotype", "Courier New", "sharp", Material::Solid),
-    look("orchard", "Orchard", "Pale sage and leaf green.", 0xeaf1e4, 0x1d2a1b, 0x3b7a3a, "Sitka Text", "Cascadia Mono", "soft", Material::MicaAlt),
-    look("sorbet", "Sorbet", "Light, pink and soft all over.", 0xfff1f5, 0x3d1a2b, 0xdb2777, "Trebuchet MS", "Cascadia Code", "round", Material::Mica),
+    look("studio", "Studio", "Hull as it comes: near-black, indigo, quiet.", 0x141417, 0xfafafa, 0x7c8cff, "", "", "soft"),
+    look("harbour", "Harbour", "Deep sea blue with a teal light.", 0x0b1a24, 0xe3f1f4, 0x2dd4bf, "Bahnschrift", "Cascadia Code", "soft"),
+    look("ember", "Ember", "Warm and dark, set in a book face.", 0x1d1512, 0xf7eadf, 0xff8a4c, "Cambria", "Consolas", "round"),
+    look("nocturne", "Nocturne", "Violet night, very round.", 0x181226, 0xeee8fb, 0xb794f6, "Segoe UI Variable Display", "Cascadia Mono", "round"),
+    look("phosphor", "Phosphor", "A green terminal, square and solid.", 0x070b08, 0xc9f5cf, 0x4ade80, "Cascadia Mono", "Cascadia Mono", "sharp"),
+    look("monolith", "Monolith", "Black and white, nothing else.", 0x000000, 0xffffff, 0xe4e4e7, "Bahnschrift", "Consolas", "sharp"),
+    look("broadsheet", "Broadsheet", "Newsprint and ink, with square corners.", 0xf5f0e6, 0x24201a, 0xb4340f, "Palatino Linotype", "Courier New", "sharp"),
+    look("orchard", "Orchard", "Pale sage and leaf green.", 0xeaf1e4, 0x1d2a1b, 0x3b7a3a, "Sitka Text", "Cascadia Mono", "soft"),
+    look("sorbet", "Sorbet", "Light, pink and soft all over.", 0xfff1f5, 0x3d1a2b, 0xdb2777, "Trebuchet MS", "Cascadia Code", "round"),
 ];
 
 /// Backdrops: only the background and foreground, for any theme.
@@ -66,7 +64,6 @@ pub fn apply(c: &mut Config, l: &Look) {
     c.font = l.font.into();
     c.mono_font = l.mono.into();
     c.corners = l.corners.into();
-    c.material = l.material;
 }
 
 /// The theme that is on, if any.

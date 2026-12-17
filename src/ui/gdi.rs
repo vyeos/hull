@@ -154,6 +154,16 @@ pub fn monitor_at(x: i32, y: i32) -> RECT {
     }
 }
 
+/// The work area and the whole of the screen a point is on, in pixels.
+pub fn areas_at(x: i32, y: i32) -> (RECT, RECT) {
+    use windows::Win32::Foundation::POINT;
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut mi);
+    }
+    (mi.rcWork, mi.rcMonitor)
+}
+
 /// The screen under the pointer, in pixels.
 pub fn pointer_monitor() -> RECT {
     let mut p = windows::Win32::Foundation::POINT::default();

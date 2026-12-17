@@ -134,38 +134,3 @@ mod tests {
         assert_eq!(new[0].id, 3);
     }
 }
-
-/// Windows PowerShell's app ID: a sender every Windows has, for test notifications.
-pub const TEST_SENDER: &str = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
-
-/// Posts real notifications through Windows (from PowerShell's app ID), for trying the island and the panel. Blocks while
-/// PowerShell runs: call it on a worker. Texts must not contain single quotes.
-pub fn post_test(items: &[(&str, &str)]) -> bool {
-    let mut script = String::from("$m=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];");
-    for (i, (title, body)) in items.iter().enumerate() {
-        script += &format!(
-            "$x=$m::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
-             $t=$x.GetElementsByTagName('text');\
-             [void]$t.Item(0).AppendChild($x.CreateTextNode('{title}'));\
-             [void]$t.Item(1).AppendChild($x.CreateTextNode('{body}'));\
-             $n=[Windows.UI.Notifications.ToastNotification]::new($x); $n.Tag='hull-test-{i}'; $n.Group='hull';\
-             $m::CreateToastNotifier('{TEST_SENDER}').Show($n); Start-Sleep -Milliseconds 700;"
-        );
-    }
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.status().is_ok_and(|s| s.success())
-}
-
-/// Sends three sample notifications.
-pub fn post_samples() -> bool {
-    post_test(&[
-        ("Hull", "A test notification. Clear it from the panel or let it fade."),
-        ("Design review", "Today at 15:00, 30 minutes."),
-        ("Build passed", "Every self-test is green."),
-    ])
-}

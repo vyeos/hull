@@ -205,56 +205,6 @@ pub fn try_out() -> Vec<String> {
     let right = |o: (i32, i32), s: (f32, f32)| o.0 as f32 / k + s.0;
     check("wider by its left edge, the right one stays", s3.0 > s2.0 + 38.0 && (right(o, s3) - right(origin, s2)).abs() < 2.0);
 
-    // What is under the window goes where it goes: moved by Windows (dragged by its title), drawn again, resized, hidden.
-    use crate::ui::material::{self, Material};
-    material::plain(false);
-    for m in [Material::Mica, Material::MicaAlt, Material::Acrylic] {
-        config::update(|c| c.material = m);
-        crate::ui::apply_config(&config::get(), false);
-        draw();
-        let together = || material::sheet_of(hwnd).is_some_and(|s| gdi::visible(s) && gdi::window_rect(s) == gdi::window_rect(hwnd));
-        check(&format!("{m:?}: it is under the window"), together());
-        let r = gdi::window_rect(hwnd);
-        for i in 1..=5 {
-            unsafe {
-                let _ = SetWindowPos(hwnd, None, r.left + i * 31, r.top + i * 17, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-            check(&format!("{m:?}: moved {i}, it came along"), together());
-        }
-        draw();
-        let moved = gdi::window_rect(hwnd);
-        check(&format!("{m:?}: drawn where it was moved to"), together() && moved.left == r.left + 155 && moved.top == r.top + 85);
-        let (origin, size, _) = window();
-        let p = pointer();
-        resize_to(Sizing { edges: (1, 1), from: (p.0 + 50, p.1 + 30), origin, size });
-        draw();
-        check(&format!("{m:?}: resized, it fits"), together() && gdi::window_rect(hwnd).right < moved.right);
-        // As Windows does with the windows of another virtual desktop.
-        let cloak = |on: bool| {
-            let on: windows::core::BOOL = on.into();
-            unsafe {
-                use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-                let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on as *const _ as *const _, 4);
-                let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
-                let mut m = MSG::default();
-                while std::time::Instant::now() < until {
-                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                        DispatchMessageW(&m);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-        };
-        cloak(true);
-        check(&format!("{m:?}: gone with it to another desktop"), material::sheet_of(hwnd).is_some_and(|s| !gdi::visible(s)));
-        cloak(false);
-        check(&format!("{m:?}: back with it"), together());
-    }
-    config::update(|c| c.material = Material::Solid);
-    crate::ui::apply_config(&config::get(), false);
-    draw();
-    check("solid has nothing under it", material::sheet_of(hwnd).is_none());
-    material::plain(true);
     act(Ctl::Close);
     bad
 }

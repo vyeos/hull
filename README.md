@@ -61,7 +61,7 @@ projecting, keyboard layouts and more. Click the pencil and drag things about; d
 
 ### Nine looks, and your own
 
-Each sets the colours, the fonts, how round corners are and what panels are made of: Mica, Mica Alt, Acrylic or solid.
+Each sets the colours, the fonts and how round corners are.
 Change anything after that.
 
 <img src="docs/screenshots/themes.webp" width="900" alt="The control centre in six of the themes: Harbour, Ember, Phosphor, Broadsheet, Nocturne and Sorbet">

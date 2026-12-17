@@ -87,7 +87,7 @@ pub const TOPICS: &[Topic] = &[
         run: settings::set,
     },
     Topic { name: "reset", group: "Look and layout", about: "Put settings back as they came", forms: &[("<page>", "layout (or dock, topbar, items), look, control, notifications, shortcuts, system"), ("<setting>", "one setting")], examples: &["hull reset dock", "hull reset look.font"], run: settings::reset },
-    Topic { name: "theme", group: "Look and layout", about: "Themes: colours, fonts, corners and material together", forms: &[("", "list them; * is the one that is on"), ("<name>", "use it"), ("next", "the one after")], examples: &["hull theme harbour"], run: settings::theme },
+    Topic { name: "theme", group: "Look and layout", about: "Themes: colours, fonts and corners together", forms: &[("", "list them; * is the one that is on"), ("<name>", "use it"), ("next", "the one after")], examples: &["hull theme harbour"], run: settings::theme },
     Topic { name: "dock", group: "Look and layout", about: "Where the dock is", forms: &[("", "its settings"), ("top | bottom | left | right", "move it to that edge"), ("show | hide", "keep it shown, or hide it until the pointer comes")], examples: &["hull dock left"], run: settings::dock },
     Topic { name: "topbar", group: "Look and layout", about: "Where the top bar is", forms: &[("", "its settings"), ("top | bottom | left | right", "move it to that edge"), ("show | hide", "keep it shown, or hide it until the pointer comes")], examples: &["hull topbar bottom"], run: settings::topbar },
     Topic { name: "tray", group: "Windows and apps", about: "Tray icons: whose, and where each shows", forms: &[("", "on the bar, behind the arrow, or Windows' own")], examples: &["hull tray --json"], run: hull_tray },

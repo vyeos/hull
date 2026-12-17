@@ -45,9 +45,7 @@ pub fn for_item(item: &str, at: Anchor) {
             "desktops" => super::overview::toggle(),
             _ => super::quick::toggle_detail(id),
         },
-        2 => {
-            let _ = crate::sys::apps::open_uri(uri);
-        }
+        2 => super::opening::uri(uri),
         3 => super::settings::open(),
         4 => {
             config::update(|c| {

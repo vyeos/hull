@@ -9,6 +9,8 @@
 //!   waits for their windows and closes them.
 //! - `speed`: how long panels take to open, straight after they were used and after a rest, as the settings file has Hull
 //!   look; and how long the UI thread is ever busy while nothing is asked of it. Takes nothing over.
+//! - `dock`: with the real mouse, a click on a tile minimizes and brings back, previews stay and show their window, and
+//!   apps started from a pin or from search open in front.
 //! - `banner`: Hull runs with banners on; a test notification is posted through Windows, Hull's banner must show it; the
 //!   notification is removed again.
 //! - `notes`: a click on a notification brings its app to the front, from each place one shows and whether the app runs, is
@@ -145,6 +147,7 @@ pub fn run(part: &str, args: &[String]) {
         "notes" => notes(),
         "panels" => panels(),
         "speed" => speed(),
+        "dock" => dock(),
         "show-desktop" => {
             unsafe {
                 let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -465,9 +468,15 @@ fn chord(modifier: u16, vk: u16) {
 const WIN: u16 = 0x5B;
 const ALT: u16 = 0xA4;
 
+/// Hull's own window of a class: this one's, when the installed Hull runs as well.
 fn ours(class: PCWSTR) -> HWND {
-    let h = unsafe { FindWindowW(class, PCWSTR::null()).unwrap_or_default() };
-    if util::window_pid(h) == std::process::id() { h } else { HWND::default() }
+    let mut h = HWND::default();
+    loop {
+        h = unsafe { FindWindowExW(None, Some(h), class, PCWSTR::null()).unwrap_or_default() };
+        if h.is_invalid() || util::window_pid(h) == std::process::id() {
+            return h;
+        }
+    }
 }
 
 fn visible(class: PCWSTR) -> bool {
@@ -1327,6 +1336,34 @@ fn speed() {
             let cold = rested.iter().chain([&first]).map(|t| t.1).fold(0.0, f64::max);
             check(&format!("{id} opens as fast the first time and after a rest"), cold < most, format!("first {}; in use {}; after a rest {}", show(&[first]), show(&warm), show(&rested)));
         }
+        // What is drawn again and again: scrolling, the pointer going along the dock. A frame of it has to be short.
+        for (what, open, draw, most) in [
+            ("Settings", (|| ui::settings::open_at("look")) as fn(), ui::settings::draw_now as fn(), 30.0),
+            ("a window preview", ui::peek::shot_open, ui::peek::draw_now, 10.0),
+            ("the dock", || (), ui::taskbar::draw_now, 10.0),
+        ] {
+            let _ = timed(open);
+            std::thread::sleep(Duration::from_millis(700));
+            let mut v: Vec<f64> = (0..15).filter_map(|_| timed(draw).map(|t| t.1)).collect();
+            v.sort_by(f64::total_cmp);
+            let mid = v.get(v.len() / 2).copied().unwrap_or(f64::MAX);
+            if what == "Settings" {
+                // A swipe on a trackpad: many small turns of the wheel, faster than the window is drawn.
+                let h = ours(w!("HullSettings"));
+                for _ in 0..100 {
+                    unsafe {
+                        let _ = PostMessageW(Some(h), WM_MOUSEWHEEL, WPARAM(((-13i16 as u16 as usize) << 16) as usize), LPARAM(0));
+                    }
+                }
+                let behind = timed(|| {}).map_or(f64::MAX, |t| t.0);
+                check("scrolling Settings does not fall behind", behind < 100.0, format!("100 turns at once held Hull up {behind:.0} ms"));
+            }
+            check(&format!("{what} is drawn quickly"), mid < most, format!("{mid:.1} ms, at worst {:.1} ms", v.last().copied().unwrap_or(0.0)));
+            let _ = timed(|| {
+                ui::settings::close();
+                ui::peek::close();
+            });
+        }
         // Nothing is asked of Hull now: whatever holds the UI thread would hold a click up too.
         let mut waits: Vec<f64> = Vec::new();
         let end = Instant::now() + Duration::from_secs(20);
@@ -1342,6 +1379,167 @@ fn speed() {
     });
     ui::run(ui::Options { no_startup: true, quit_after: Some(300), use_config: true, ..Default::default() });
     let _ = driver.join();
+    finish();
+}
+
+/// The dock with the real mouse: a click on an app's tile minimizes its window and brings it back, an app started from
+/// its pin or from search opens in front, and a window shows at full size while the pointer is on its preview.
+fn dock() {
+    let (mut dummy_proc, dummy_out) = helper("dummy");
+    let driver = std::thread::spawn(move || {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid() && dummy_out.lock().unwrap().iter().any(|l| l == "ready")) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(3000));
+        let dummy = unsafe { FindWindowW(w!("HullTestWindow"), None) }.unwrap_or_default();
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        let point = |x: i32, y: i32, flags: MOUSE_EVENT_FLAGS| unsafe {
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let mi = MOUSEINPUT { dx: (x * 65536 + w / 2) / w, dy: (y * 65536 + h / 2) / h, dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dwExtraInfo: sys::keys::TEST_MARK, ..Default::default() };
+            SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32);
+        };
+        let tile = |exe: &str| -> Option<(i32, i32)> {
+            let exe = exe.to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            ui::ui_call(move || {
+                let _ = tx.send(ui::taskbar::tile_of(&exe));
+            });
+            rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+        };
+        let click = |at: (i32, i32)| {
+            point(at.0, at.1, Default::default());
+            std::thread::sleep(Duration::from_millis(60));
+            point(at.0, at.1, MOUSEEVENTF_LEFTDOWN);
+            std::thread::sleep(Duration::from_millis(40));
+            point(at.0, at.1, MOUSEEVENTF_LEFTUP);
+        };
+        let iconic = |h: HWND| unsafe { IsIconic(h).as_bool() };
+        let me = ui::pins::own_exe();
+
+        // One window: away, and back.
+        focus(dummy);
+        std::thread::sleep(Duration::from_millis(400));
+        match tile(&me) {
+            Some(at) => {
+                let before = if fg() == dummy { "the test window".to_string() } else { exe_of(fg()) };
+                click(at);
+                let away = wait_until(1500, || iconic(dummy));
+                std::thread::sleep(Duration::from_millis(600));
+                click(at);
+                let back = wait_until(1500, || !iconic(dummy) && fg() == dummy);
+                std::thread::sleep(Duration::from_millis(600));
+                click(at);
+                let again = wait_until(1500, || iconic(dummy));
+                check("a click on an open app's tile minimizes it, the next brings it back", away && back && again, format!("in front before: {before}; minimized {away}, back in front {back}, minimized again {again}"));
+            }
+            None => _ = check("a click on an open app's tile", false, "no tile for the test window"),
+        }
+
+        // A second window of the app, in front of the first.
+        sys::tasks::activate(dummy);
+        wait_until(1500, || fg() == dummy);
+        let (mut second_proc, _) = helper("dummy");
+        let pid = second_proc.id();
+        let find = || sys::tasks::list().into_iter().find(|t| t.pid == pid).map(|t| t.hwnd);
+        wait_until(3000, || find().is_some());
+        let second = find().unwrap_or_default();
+        unsafe {
+            let _ = SetWindowPos(second, None, 340, 260, 900, 640, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        focus(second);
+        point(700, 100, Default::default());
+        std::thread::sleep(Duration::from_millis(1000));
+        if let Some(at) = tile(&me) {
+            point(at.0, at.1, Default::default());
+            let card = wait_until(1500, || visible(w!("HullPeek")));
+            std::thread::sleep(Duration::from_millis(400));
+            let r = frame(ours(w!("HullPeek")));
+            // The first window's picture, at the card's start.
+            let (cx, cy) = (r.left + (r.right - r.left) / 4, r.top + (r.bottom - r.top) / 4);
+            // As a hand does: there in steps.
+            for k in 1..=12 {
+                point(at.0 + (cx - at.0) * k / 12, at.1 + (cy - at.1) * k / 12, Default::default());
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            // Over the window in front, where the first one is.
+            let over = || {
+                let mut h = ours(w!("HullGlance"));
+                let here = near(frame(h), frame(dummy));
+                while let Ok(next) = unsafe { GetWindow(h, GW_HWNDNEXT) } {
+                    if next == second {
+                        return here && visible(w!("HullGlance"));
+                    }
+                    h = next;
+                }
+                false
+            };
+            let glance = wait_until(1500, over);
+            std::thread::sleep(Duration::from_millis(2500));
+            let stays = visible(w!("HullPeek")) && over();
+            let in_front = fg() == second;
+            if std::env::args().any(|a| a == "--keep") {
+                println!("look now");
+                let _ = std::io::stdout().flush();
+                std::thread::sleep(Duration::from_secs(6));
+            }
+            point(700, 100, Default::default());
+            let gone = wait_until(1500, || !visible(w!("HullPeek")) && !visible(w!("HullGlance")));
+            check("a preview stays while the pointer is on it, and shows its window", card && glance && stays && in_front && gone, format!("card {card}, window shown {glance}, both stay {stays}, nothing took the focus {in_front}, gone with the pointer {gone}"));
+        }
+        if let Some(at) = tile(&me) {
+            focus(second);
+            std::thread::sleep(Duration::from_millis(300));
+            let before = exe_of(fg());
+            click(at);
+            let one = wait_until(1500, || iconic(second)) && !iconic(dummy);
+            std::thread::sleep(Duration::from_millis(500));
+            check("with two windows, a click minimizes the one in front", one, format!("{one}, the other is left {}; in front before: {before}", !iconic(dummy)));
+        }
+        let _ = second_proc.kill();
+
+        // Started from the dock and from search.
+        let charmap = format!("{}\\System32\\charmap.exe", std::env::var("SystemRoot").unwrap_or_default());
+        let calc = CALC.to_string();
+        for (what, from, name) in [(charmap.clone(), "pin", "Character Map"), (calc.clone(), "pin", "Calculator"), (charmap, "search", "Character Map"), (calc, "search", "Calculator")] {
+            let window = || sys::tasks::list().into_iter().find(|t| t.title == name).map(|t| t.hwnd);
+            if window().is_some() {
+                check(&format!("{name} from {from}"), false, "it is open already: left alone");
+                continue;
+            }
+            focus(dummy);
+            std::thread::sleep(Duration::from_millis(400));
+            let held = timed(move || {
+                if from == "pin" {
+                    ui::pins::launch(&what, &[]);
+                } else {
+                    ui::launcher::open_with(name);
+                }
+            });
+            if from == "search" {
+                std::thread::sleep(Duration::from_millis(500));
+                tap(0x0D);
+            }
+            let front = wait_until(8000, || window().is_some_and(|h| fg() == h));
+            std::thread::sleep(Duration::from_millis(1200));
+            let stays = window().is_some_and(|h| fg() == h);
+            check(&format!("{name} from {from} opens in front"), front && stays, format!("came to the front {front}, stayed {stays}; the dock was held up {:.1} ms; in front: {}", held.map_or(0.0, |h| h.1), exe_of(fg())));
+            if let Some(h) = window() {
+                sys::tasks::close(h);
+                wait_until(3000, || window().is_none());
+            }
+        }
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(120), use_config: true, ..Default::default() });
+    let _ = driver.join();
+    let _ = dummy_proc.kill();
     finish();
 }
 

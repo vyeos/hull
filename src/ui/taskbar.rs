@@ -227,6 +227,9 @@ pub struct Taskbar {
     pub toast_count: usize,
     /// The custom start-button picture (path it came from, picture).
     pub start_image: Option<(String, std::sync::Arc<sys::image::Image>)>,
+    /// Windows whose pictures are being fetched, and whether those without one are to be asked again.
+    asking: std::collections::HashSet<isize>,
+    ask_again: bool,
     /// Each window's app ID (pins of Store apps, and notifications, are matched by it).
     pub app_ids: HashMap<isize, Option<String>>,
     /// Pinned apps' logos, by pin.
@@ -251,7 +254,9 @@ pub fn landing(centres: &[f32], x: f32) -> usize {
 impl Taskbar {
     pub fn create(shell: bool) -> Taskbar {
         let class = gdi::register_class("HullTaskbar", Some(proc_));
-        let hwnd = draw::layered_popup(class, WS_EX_TOPMOST);
+        // Never in front: refusing the focus press by press (`MA_NOACTIVATE`) is not enough. Windows still takes it from the
+        // window in use while the button is down, so a click could not tell whose window that was.
+        let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
         unsafe {
             // A real title, recognisable in Spy++ and the probe, while staying out of Alt+Tab.
             let _ = SetWindowTextW(hwnd, w!("Hull taskbar"));
@@ -272,6 +277,8 @@ impl Taskbar {
             status: None,
             toast_count: 0,
             start_image: None,
+            asking: Default::default(),
+            ask_again: false,
             app_ids: HashMap::new(),
             pin_pics: HashMap::new(),
             badges: HashMap::new(),
@@ -306,7 +313,7 @@ pub fn sync_screens() {
     }
     let class = gdi::register_class("HullDockView", Some(view_proc));
     for m in want.iter().filter(|m| !keep.iter().any(|k| same(k, m))) {
-        let h = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        let h = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
         unsafe {
             let _ = SetWindowTextW(h, w!("Hull dock"));
         }
@@ -450,17 +457,58 @@ thread_local! {
     static LAST_FG: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pictures of windows (the small icon, the large one), fetched on a thread of its own: a window that has just opened is
+/// busy, and answers late. The dock must not wait for it.
+fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
+    // Icons and bitmaps belong to the process, not to the thread that made them.
+    struct Got(isize, Option<HICON>, Option<Picture>);
+    unsafe impl Send for Got {}
+    let _ = std::thread::Builder::new().name("hull-pictures".into()).spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for (k, exe) in of {
+            let h = HWND(k as *mut _);
+            let got = Got(k, sys::tasks::small_icon(h, exe.as_deref()), sys::tasks::big_picture(h, exe.as_deref()));
+            super::ui_call(move || {
+                let got = got;
+                let Got(k, icon, pic) = got;
+                with_app(|a| {
+                    a.taskbar.asking.remove(&k);
+                    if a.taskbar.tasks.iter().any(|t| t.hwnd.0 as isize == k) {
+                        a.taskbar.icons.insert(k, icon);
+                        let was = a.taskbar.pics.insert(k, pic);
+                        if pic.is_some() || was.is_none() {
+                            gdi::invalidate(a.taskbar.hwnd);
+                        }
+                    }
+                });
+            });
+        }
+    });
+}
+
 pub fn refresh_tasks() {
     let mut list = sys::tasks::list();
+    let mut ask: Vec<(isize, Option<String>)> = Vec::new();
     with_app(|a| {
         // Keep the order buttons already have; new windows go at the end (as Windows' taskbar does).
         let old: Vec<HWND> = a.taskbar.tasks.iter().map(|t| t.hwnd).collect();
         list.sort_by_key(|t| old.iter().position(|h| *h == t.hwnd).unwrap_or(usize::MAX));
         let pictures = |a: &App| a.taskbar.pics.values().flatten().count();
         let had = pictures(a);
+        // At the start, and in pictures of Hull, the dock shows once it has them.
+        let wait = old.is_empty() || super::film::on() || super::shots::active();
+        let again = std::mem::take(&mut a.taskbar.ask_again);
         for t in &list {
-            a.taskbar.icons.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::small_icon(t.hwnd, t.exe.as_deref()));
-            a.taskbar.pics.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::big_picture(t.hwnd, t.exe.as_deref()));
+            let k = t.hwnd.0 as isize;
+            if wait {
+                a.taskbar.icons.entry(k).or_insert_with(|| sys::tasks::small_icon(t.hwnd, t.exe.as_deref()));
+                a.taskbar.pics.entry(k).or_insert_with(|| sys::tasks::big_picture(t.hwnd, t.exe.as_deref()));
+            } else if a.taskbar.pics.get(&k).is_none_or(|p| again && p.is_none()) && a.taskbar.asking.insert(k) {
+                ask.push((k, t.exe.clone()));
+            }
             a.taskbar.app_ids.entry(t.hwnd.0 as isize).or_insert_with(|| sys::tasks::app_id(t.hwnd));
         }
         // One that came late (a window can set its icon after it opens).
@@ -489,6 +537,9 @@ pub fn refresh_tasks() {
         }
         super::peek::windows_changed(a);
     });
+    if !ask.is_empty() {
+        fetch_pictures(ask);
+    }
     super::check_empty();
 }
 
@@ -610,7 +661,7 @@ pub fn launch_pin(i: usize, files: &[String]) {
 }
 
 fn click_task(h: HWND) {
-    if sys::tasks::is_foreground(h) && !unsafe { IsIconic(h).as_bool() } {
+    if sys::tasks::in_front(h) && !unsafe { IsIconic(h).as_bool() } {
         sys::tasks::minimize(h);
     } else {
         sys::tasks::activate(h);
@@ -764,7 +815,7 @@ fn render_view(a: &mut App, vi: usize) {
         if bar_style {
             // One bar along the edge, and its hairline.
             let b = mapr(0.0, 0.0, len, thick);
-            c.material(b.x, b.y, b.w, b.h, 0.0);
+            c.ground(b.x, b.y, b.w, b.h, 0.0);
             let l = mapr(0.0, thick - 1.0, len, 1.0);
             c.rect(l.x, l.y, l.w, l.h, theme::border());
         } else if has_pill {
@@ -820,7 +871,7 @@ fn render_view(a: &mut App, vi: usize) {
                 let p = mapr(u, outer, w, thick);
                 let (lit, r) = (over == Some(z), if bar_style { 0.0 } else { 18.0 });
                 if bar_style {
-                    c.material(p.x, p.y, p.w, p.h, 0.0);
+                    c.ground(p.x, p.y, p.w, p.h, 0.0);
                 } else {
                     dock_panel(c, p, edge);
                 }
@@ -943,14 +994,15 @@ fn render_view(a: &mut App, vi: usize) {
                 }
                 let isz = (tile * 0.72).round();
                 let op = if minimized { 0.55 } else { 1.0 };
-                let pic = match &tl.task {
-                    Some(t) => pics.get(&(t.hwnd.0 as isize)).copied().flatten(),
-                    None => tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).copied().flatten()),
-                };
+                let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).copied());
+                // On its way: nothing yet, rather than a letter that turns into a picture.
+                let coming = matches!(own, Some(None));
+                let pic = own.flatten().flatten().or_else(|| tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).copied().flatten()));
                 match pic {
                     // Hull Settings: its logo, in the chosen colour.
                     _ if tl.task.as_ref().is_some_and(|t| util::class_name(t.hwnd) == "HullSettings") => c.keel(R::new(r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, isz), theme::icon()),
                     Some(p) => c.picture(p, r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, op),
+                    None if coming => {}
                     None => {
                         let name = match (&tl.task, tl.pin.and_then(|p| cfg.dock_pinned.get(p))) {
                             (Some(t), _) => t.exe.as_deref().map(util::file_name).unwrap_or(&t.title).to_string(),
@@ -1228,16 +1280,10 @@ fn on_click(hwnd: HWND, x: i32, y: i32, right: bool) {
     if let Hit::Task(h) = hit {
         let w = with_app(|a| windows_of(a, hwnd, hit)).unwrap_or_default();
         if !right && w.len() > 1 {
-            // Several windows: the one used last comes forward; with one of them in front already, they all show to choose from.
-            if w.iter().any(|w| sys::tasks::is_foreground(*w)) {
-                if let Some(r) = tile_rect(hwnd, hit) {
-                    super::peek::open(w, super::screens::anchor_of(hwnd, r, true));
-                }
-            } else {
-                super::peek::close();
-                sys::tasks::activate(latest_of(h));
-            }
-            return;
+            // Several windows: the one in front is minimized; with none there, the one used last comes forward. The others
+            // are in the preview and the tile's menu.
+            super::peek::close();
+            return click_task(w.into_iter().find(|w| sys::tasks::in_front(*w)).unwrap_or_else(|| latest_of(h)));
         }
     }
     super::peek::close();
@@ -1437,7 +1483,15 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
         }
         // A window is being minimized or restored.
         HSHELL_GETMINRECT if super::config::get().dock_hide_minimized => refresh_tasks_soon(),
-        HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_REDRAW | HSHELL_FLASH => refresh_tasks_soon(),
+        HSHELL_WINDOWCREATED => {
+            refresh_tasks_soon();
+            super::opening::look(None);
+        }
+        HSHELL_FLASH => {
+            refresh_tasks_soon();
+            super::opening::look(Some(h));
+        }
+        HSHELL_WINDOWDESTROYED | HSHELL_REDRAW => refresh_tasks_soon(),
         HSHELL_APPCOMMAND => {
             // Only reaches us when no other shell took the key (Shell mode): the media and volume keys.
             let cmd = (util::hiword(lparam.0 as usize) & 0x0FFF) as u32;
@@ -1476,7 +1530,7 @@ fn on_tick() {
     }
     // Pictures that were not ready when a window appeared are asked for again.
     if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 == 4 {
-        with_app(|a| a.taskbar.pics.retain(|_, p| p.is_some()));
+        with_app(|a| a.taskbar.ask_again = true);
     }
     if sys::tray::tick() {
         super::traysync::look(std::time::Duration::from_millis(300));
@@ -1502,6 +1556,19 @@ fn on_tick() {
     if n % 120 == 119 {
         super::traysync::look(std::time::Duration::ZERO);
     }
+}
+
+/// Plugged in, unplugged, or another percent: shown now, not when the status is read again.
+fn battery_changed() {
+    let b = sys::status::battery();
+    with_app(|a| {
+        for s in [&mut a.taskbar.status, &mut a.quick.snapshot].into_iter().flatten() {
+            s.battery = b;
+        }
+        for h in [a.topbar.hwnd, a.taskbar.hwnd, a.quick.hwnd] {
+            gdi::invalidate(h);
+        }
+    });
 }
 
 /// The tray's icons changed: whatever shows them (the bar, the dock, the arrow's panel) draws again.
@@ -1542,6 +1609,7 @@ fn on_mail() {
                     a.quick.snapshot = Some(snap.clone());
                     a.taskbar.status = Some(snap);
                     gdi::invalidate(a.topbar.hwnd);
+                    gdi::invalidate(a.taskbar.hwnd);
                     gdi::invalidate(a.quick.hwnd);
                 });
                 super::quick::check_airplane();
@@ -1832,13 +1900,17 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 },
                 super::island::TIMER_ISLAND => super::island::on_timer(),
-                anim::TIMER_ANIM => anim::tick(),
+                super::opening::TIMER_OPENING => super::opening::look(None),
                 super::autohide::TIMER_AUTOHIDE => super::autohide::poll(),
                 super::warm::TIMER_WARM => super::warm::step(),
                 super::shots::TIMER_SHOT if super::film::on() => super::film::step(),
                 super::shots::TIMER_SHOT => super::shots::step(),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        super::WM_HULL_FRAME => {
+            anim::tick();
             LRESULT(0)
         }
         super::WM_HULL_TRAY => {
@@ -1896,15 +1968,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
-        WM_SETTINGCHANGE => {
-            if super::material::look_again() {
-                super::redraw_all();
-            }
-            LRESULT(0)
-        }
         WM_POWERBROADCAST => {
-            if super::material::look_again() {
-                super::redraw_all();
+            if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
+                battery_changed();
             }
             match super::idle::on_power(wparam.0, lparam) {
                 // Off: the clock and the polling stop (nothing is drawn).
@@ -1955,6 +2021,22 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 
 thread_local! {
     static PAD: std::cell::RefCell<sys::touchpad::Touchpad> = std::cell::RefCell::new(Default::default());
+}
+
+/// The middle of a program's tile on the screen, in pixels (`selftest dock`).
+pub fn tile_of(exe: &str) -> Option<(i32, i32)> {
+    let hit = with_app(|a| {
+        let w = a.taskbar.tasks.iter().find(|t| t.exe.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(exe)))?.hwnd;
+        tiles(&a.taskbar, &super::config::get().dock_pinned, |_| true).into_iter().find(|t| t.is(Hit::Task(w))).map(|t| (a.taskbar.hwnd, t.hit))
+    })
+    .flatten()?;
+    let r = tile_rect(hit.0, hit.1)?;
+    Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+}
+
+/// Draws it now (`selftest speed`).
+pub fn draw_now() {
+    with_app(render);
 }
 
 #[cfg(test)]

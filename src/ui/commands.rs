@@ -33,7 +33,7 @@ const CAPTURE: &str = "Capture";
 const HULL: &str = "Hull";
 const POWER: &str = "Power";
 
-pub const COMMANDS: [Command; 63] = [
+pub const COMMANDS: [Command; 62] = [
     cmd(OPEN, "search", "Search", icon::SEARCH, &["Win", "Win+S", "Win+R"]),
     cmd(OPEN, "commands", "Search commands", icon::SEARCH, &[]),
     cmd(OPEN, "control", "Control centre", icon::CONTROLS, &["Win+A"]),
@@ -89,7 +89,6 @@ pub const COMMANDS: [Command; 63] = [
     cmd(HULL, "shortcuts", "Hull's shortcuts", icon::KEYBOARD, &[]),
     cmd(HULL, "next-theme", "Next theme", icon::CONTRAST, &[]),
     cmd(HULL, "edit-controls", "Edit the control centre", icon::PENCIL, &[]),
-    cmd(HULL, "test-notifications", "Test notifications", icon::BELL, &[]),
     cmd(HULL, "restart-hull", "Restart Hull", icon::RESET, &[]),
     cmd(HULL, "quit", "Quit Hull", icon::CLOSE, &[]),
     cmd(POWER, "power-menu", "Power menu", icon::POWER, &["Win+X"]),
@@ -134,12 +133,15 @@ pub fn run(id: &str) -> bool {
         "calendar" => super::calendar::toggle(),
         "clipboard" => super::clipboard::toggle(),
         "overview" => super::overview::toggle(),
-        "files" => sys::apps::open_file_manager(),
+        "files" => super::opening::start("files", Default::default(), || {
+            sys::apps::open_file_manager();
+            Ok(())
+        }),
         "wifi-networks" => quick::toggle_detail("wifi"),
         "bluetooth-devices" => quick::toggle_detail("bluetooth"),
         "mixer" | "project" | "keyboard" => quick::toggle_detail(c.id),
         "windows-settings" => {
-            let _ = sys::apps::open_uri("ms-settings:");
+            super::opening::uri("ms-settings:");
         }
         "desktop" => super::show_desktop(),
         "minimize-all" => {
@@ -182,7 +184,6 @@ pub fn run(id: &str) -> bool {
             super::island::hint(icon::CONTRAST, l.name);
         }
         "edit-controls" => quick::edit_controls(),
-        "test-notifications" => super::settings::send_test_notifications(),
         "restart-hull" => super::settings::restart(&[]),
         "quit" => super::quit(),
         "power-menu" => super::power_menu::toggle_at_start(),

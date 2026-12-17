@@ -5,7 +5,7 @@
 //! dragged, to take it. While something is dragged both bars are out, whatever the settings.
 //!
 //! A strip two pixels thick, invisible, lies along each hidden bar's edge: the pointer touching it wakes the polling
-//! (every 80 ms; every 15 for a bar that comes and goes at once) that shows the bar and hides it again; once both bars are
+//! (every 40 ms; every 15 for a bar that comes and goes at once) that shows the bar and hides it again; once both bars are
 //! hidden and still, the polling stops, so an auto-hidden bar costs nothing while the pointer is elsewhere. Opening the
 //! launcher or a panel by key wakes it too.
 
@@ -146,7 +146,7 @@ fn place_edges() {
 /// How often the pointer is looked at while a hidden bar is out, in ms: every frame for one that goes at once.
 fn pace() -> u32 {
     let c = super::config::get();
-    if (c.dock_auto_hide && c.dock_instant) || (c.bar_auto_hide && c.bar_instant) { 15 } else { 80 }
+    if (c.dock_auto_hide && c.dock_instant) || (c.bar_auto_hide && c.bar_instant) { 15 } else { 40 }
 }
 
 /// Starts the polling (the pointer reached an edge, or a key opened something a hidden bar belongs to).

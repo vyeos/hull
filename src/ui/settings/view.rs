@@ -56,8 +56,13 @@ pub fn render(a: &mut App) {
     let restart = model::at_start(&cfg) != s.started;
     let view = R::new(M + SIDE + 1.0, M + HEAD, w - SIDE - 2.0, h - HEAD - 1.0 - if restart { FOOT } else { 0.0 });
     s.view = view;
-    s.scroll = s.scroll.clamp(0.0, (s.content_h - view.h + 28.0).max(0.0));
-    let scroll = s.scroll;
+    s.scroll = s.scroll.clamp(0.0, s.furthest());
+    if s.glide.target() != s.scroll {
+        if std::mem::take(&mut s.glides) { s.glide.to(s.scroll, 160, Curve::Out) } else { s.glide.set(s.scroll) }
+    }
+    moving |= !s.glide.done();
+    // Whole pixels, so the text is as sharp as when it rests.
+    let scroll = (s.glide.value() * surf.scale).round() / surf.scale;
     let mut out = None;
     surf.draw(w + M * 2.0, h + M * 2.0, |c| {
         c.with_transform(0.97 + 0.03 * k, M + w / 2.0, M + h / 2.0, 0.0, 0.0, |c| {
@@ -490,7 +495,7 @@ impl Page<'_> {
             self.add(r, Ctl::Look(i));
         }
         let y = y + LOOKS.len().div_ceil(n) as f32 * (gh + 10.0);
-        let about = looks::current(self.cfg).map(|l| l.about).unwrap_or("This one is your own mix. A theme sets the colours, fonts, corners and material together.");
+        let about = looks::current(self.cfg).map(|l| l.about).unwrap_or("This one is your own mix. A theme sets the colours, fonts and corners together.");
         let t = Text::new(12.5, theme::muted()).wrap();
         let h = lines(about, &t, self.cw) * 18.0;
         c.text(about, self.cx, y + 2.0, self.cw, h + 2.0, &t);

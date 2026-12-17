@@ -103,6 +103,12 @@ pub fn front() -> HWND {
     crate::ui::film::front().unwrap_or_else(|| unsafe { GetForegroundWindow() })
 }
 
+/// Whether a window has the front, itself or through a dialog of its own.
+pub fn in_front(hwnd: HWND) -> bool {
+    let f = front();
+    f == hwnd || (!f.is_invalid() && unsafe { GetAncestor(f, GA_ROOTOWNER) } == hwnd)
+}
+
 /// The window's small icon: what it says, then its class, then its program's. None when they have none of their own.
 pub fn small_icon(hwnd: HWND, exe: Option<&str>) -> Option<HICON> {
     unsafe {
@@ -252,14 +258,20 @@ pub fn file_icon(path: &str) -> Option<HICON> {
 }
 
 /// Brings a window to the front, restoring it when minimized. Windows only lets the process with the last input hand the
-/// foreground on; when it refuses, this thread joins the foreground window's input queue for the moment of the switch. (The
-/// other common trick, tapping Alt, opens the menu bar of some apps.)
+/// foreground on: when it refuses, Hull sends itself an empty mouse event, which makes it that one; failing that, this thread
+/// joins the foreground window's input queue for the moment of the switch. (The other common trick, tapping Alt, opens the
+/// menu bar of some apps.)
 pub fn activate(hwnd: HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
+        if SetForegroundWindow(hwnd).as_bool() {
+            return;
+        }
+        use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }

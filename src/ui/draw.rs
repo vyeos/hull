@@ -48,15 +48,12 @@ impl Color {
 /// Every grey, border and fill is a mix of the two, so a light background gives a light theme that still reads.
 pub mod theme {
     use super::{Color, hex};
-    use crate::ui::material::{ALL, Material, in_use};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static BG: AtomicU32 = AtomicU32::new(0x141417);
     static FG: AtomicU32 = AtomicU32::new(0xfafafa);
-    static MATERIAL: AtomicU32 = AtomicU32::new(0);
 
-    pub fn set(bg: u32, fg: u32, material: Material) {
-        MATERIAL.store(ALL.iter().position(|m| *m == material).unwrap_or(0) as u32, Ordering::Relaxed);
+    pub fn set(bg: u32, fg: u32) {
         BG.store(bg, Ordering::Relaxed);
         FG.store(fg, Ordering::Relaxed);
     }
@@ -76,17 +73,6 @@ pub mod theme {
     /// Bars: a step darker than the panels.
     pub fn stage() -> Color {
         bg().lerp(hex(0, 1.0), if light() { 0.06 } else { 0.45 })
-    }
-    /// What the dock, the bar, the island and every panel are drawn on now (see `material`).
-    pub fn material() -> Material {
-        in_use(ALL[MATERIAL.load(Ordering::Relaxed) as usize % ALL.len()])
-    }
-    pub fn see_through() -> bool {
-        material() != Material::Solid
-    }
-    /// The background as the settings have it.
-    pub fn background() -> u32 {
-        BG.load(Ordering::Relaxed)
     }
     pub fn solid() -> Color {
         bg()
@@ -141,13 +127,23 @@ pub mod theme {
         if luminance(accent()) > 0.55 { hex(0x09090b, 1.0) } else { hex(0xffffff, 1.0) }
     }
     pub const DANGER: Color = hex(0xf87171, 1.0);
+    /// A battery that is plugged in, and one that is getting low; darker on a light background, to be seen there.
+    pub fn good() -> Color {
+        hex(if light() { 0x16a34a } else { 0x34d15c }, 1.0)
+    }
+    pub fn low() -> Color {
+        hex(if light() { 0xd39e00 } else { 0xfacc15 }, 1.0)
+    }
+    pub fn empty() -> Color {
+        hex(if light() { 0xdc2626 } else { 0xff453a }, 1.0)
+    }
     pub const BLACK: Color = hex(0x000000, 1.0);
     pub const CLEAR: Color = hex(0x000000, 0.0);
 }
 
 /// Applies the look from the settings: colours, fonts and text size (fonts are picked again on the next draw).
 pub fn set_look(c: &crate::ui::config::Config) {
-    theme::set(c.background, c.foreground, c.material);
+    theme::set(c.background, c.foreground);
     CORNERS.store((crate::ui::looks::corner_scale(&c.corners) * 100.0) as u32, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut f) = FONTS.lock() {
         *f = (c.font.clone(), c.mono_font.clone());
@@ -403,6 +399,8 @@ pub fn measure(s: &str, t: &Text) -> f32 {
 // ----------------------------------------------------------------------------------------------------------------- icons
 
 /// Hairline icons on a 24-unit grid, as SVG path data (stroke 1.8, round caps). `F:` at the start means filled.
+///
+/// What Leaf, Still and Reel have an icon for too looks the same there: their set is `src/family/icons` in each of them.
 pub mod icon {
     pub const WIFI: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M8.7 15.9a5 5 0 0 1 6.6 0 M12 19.2v.01";
     pub const WIFI_OFF: &str = "M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M3 3l18 18";
@@ -414,9 +412,9 @@ pub mod icon {
     /// The control centre: two switches, one on and one off.
     pub const CONTROLS: &str = "M7.2 4.2h9.6a3.4 3.4 0 0 1 0 6.8H7.2a3.4 3.4 0 0 1 0-6.8z M7.2 13.4h9.6a3.4 3.4 0 0 1 0 6.8H7.2a3.4 3.4 0 0 1 0-6.8z F:M15.2 7.6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0z M5.6 16.8a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0z";
     pub const SUN: &str = "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
-    pub const SPEAKER: &str = "M4 9.5h3.5L12 5.5v13l-4.5-4H4z";
-    pub const WAVE1: &str = "M16 9.5a3.5 3.5 0 0 1 0 5";
-    pub const WAVE2: &str = "M18.5 7a7 7 0 0 1 0 10";
+    pub const SPEAKER: &str = "M4.5 9.5h3L12 6v12l-4.5-3.5h-3z";
+    pub const WAVE1: &str = "M15.5 9.5a3.5 3.5 0 0 1 0 5";
+    pub const WAVE2: &str = "M18 7a7 7 0 0 1 0 10";
     pub const MUTE_X: &str = "M16 9.5l5 5M21 9.5l-5 5";
     pub const SUNSET: &str = "M3 18h18M7 18a5 5 0 0 1 10 0M12 7v3M5.6 11.6 7 13M18.4 11.6 17 13";
     pub const CONTRAST: &str = "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 4v16 F:M12 4a8 8 0 0 1 0 16z";
@@ -424,8 +422,8 @@ pub mod icon {
     pub const POWER: &str = "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0";
     pub const SLIDERS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
     pub const SEARCH: &str = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0 M20 20l-4.2-4.2";
-    pub const PLAY: &str = "F:M7 4.5v15l12.5-7.5z";
-    pub const PAUSE: &str = "F:M6 5h4v14H6z M14 5h4v14h-4z";
+    pub const PLAY: &str = "F:M8 5.2c0-.9 1-1.5 1.8-1l10 6.8c.7.5.7 1.5 0 2l-10 6.8c-.8.5-1.8-.1-1.8-1z";
+    pub const PAUSE: &str = "F:M7.5 4.5h1.4a1.3 1.3 0 0 1 1.3 1.3v12.4a1.3 1.3 0 0 1-1.3 1.3h-1.4a1.3 1.3 0 0 1-1.3-1.3v-12.4a1.3 1.3 0 0 1 1.3-1.3zM15.1 4.5h1.4a1.3 1.3 0 0 1 1.3 1.3v12.4a1.3 1.3 0 0 1-1.3 1.3h-1.4a1.3 1.3 0 0 1-1.3-1.3v-12.4a1.3 1.3 0 0 1 1.3-1.3z";
     pub const NEXT: &str = "F:M5 5v14l10-7z M16 5h3v14h-3z";
     pub const PREV: &str = "F:M19 5v14L9 12z M5 5h3v14H5z";
     pub const BELL: &str = "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z M10 20.5a2 2 0 0 0 4 0";
@@ -447,6 +445,7 @@ pub mod icon {
     pub const WINDOWS: &str = "F:M3.5 3.5h8v8h-8z M12.5 3.5h8v8h-8z M3.5 12.5h8v8h-8z M12.5 12.5h8v8h-8z";
     pub const LEAF: &str = "M5 19c0-8.5 5-13.5 14-14-.5 9-5.5 14-14 14z M5 19l7.5-7.5";
     pub const BOLT: &str = "M13.5 3 5.5 13.5h6l-1 7.5 8-10.5h-6z";
+    pub const BOLT_F: &str = "F:M13.5 3 5.5 13.5h6l-1 7.5 8-10.5h-6z";
     pub const BALANCE: &str = "M12 4v16 M5 8h14 M5 8l-2.5 6a3 3 0 0 0 5 0z M19 8l-2.5 6a3 3 0 0 0 5 0z M8 20h8";
     pub const ETHERNET: &str = "M5 6.5h14v9h-3.5v2.5h-7v-2.5H5z M9 10v2M12 10v2M15 10v2";
     pub const MIC: &str = "M12 3.5a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-5 0V6A2.5 2.5 0 0 1 12 3.5z M6.5 11a5.5 5.5 0 0 0 11 0 M12 16.5v4 M9 20.5h6";
@@ -454,15 +453,15 @@ pub mod icon {
     pub const MIXER: &str = "M6 4.5v5M6 14.5v5M12 4.5v9M12 18.5v1M18 4.5v2M18 11.5v8 M3.8 12h4.4M9.8 16h4.4M15.8 9h4.4";
     pub const PROJECT: &str = "M3.5 6h11v8h-11z M6.5 17.5h5M9 14v3.5 M17 9h3.5v8.5H15";
     pub const CAST: &str = "M4 9V6.5h16v11h-6.5 M4 12.5a5 5 0 0 1 5 5 M4 16a1.5 1.5 0 0 1 1.5 1.5";
-    pub const KEYBOARD: &str = "M4.5 6.5h15a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5z M6.5 10v.01M10 10v.01M14 10v.01M17.5 10v.01M8 14h8";
+    pub const KEYBOARD: &str = "M5 6.5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-14a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM6.8 10.2v.01M10.2 10.2v.01M13.7 10.2v.01M17.2 10.2v.01M8.5 14h7";
     pub const HOTSPOT: &str = "M12 13v.01 M9 16a4.5 4.5 0 1 1 6 0 M6.3 18.5a8.5 8.5 0 1 1 11.4 0";
-    pub const CROP: &str = "M7 3.5V17h13.5 M3.5 7H17v13.5";
+    pub const CROP: &str = "M7 3.5V15a2 2 0 0 0 2 2h11.5M3.5 7H15a2 2 0 0 1 2 2v11.5";
     pub const RECORD: &str = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0 F:M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0";
     pub const BATTERY: &str = "M5 8h12a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 17 16H5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 5 8z M21 11v2 F:M5.5 10h7v4h-7z";
     pub const PERSON: &str = "M10.3 5a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0 M4.5 9l5 1.2v4L7.5 20.5M19.5 9l-5 1.2v4l2 6.3M9.5 10.2h5";
     pub const REFRESH: &str = "M19 12a7 7 0 1 1-2.1-5 M19 4.5V8h-3.5";
     pub const CHECK: &str = "M5.5 12.5l4.5 4.5 8.5-9.5";
-    pub const WARN: &str = "M12 4.5l8.5 14.5h-17z M12 10v4M12 16.7v.01";
+    pub const WARN: &str = "M13.4 5.3l7 11.9a1.6 1.6 0 0 1-1.4 2.4H5a1.6 1.6 0 0 1-1.4-2.4l7-11.9a1.6 1.6 0 0 1 2.8 0zM12 10v4M12 16.7v.01";
     pub const HEADPHONES: &str = "M4.5 15v-3a7.5 7.5 0 0 1 15 0v3 M4.5 14.5h3v5h-1.5a1.5 1.5 0 0 1-1.5-1.5z M19.5 14.5h-3v5H18a1.5 1.5 0 0 0 1.5-1.5z";
     pub const PHONE: &str = "M8 3.5h8a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5z M11 17.7h2";
     pub const MOUSE: &str = "M12 3.5a5 5 0 0 1 5 5v7a5 5 0 0 1-10 0v-7a5 5 0 0 1 5-5z M12 7v3";
@@ -473,8 +472,8 @@ pub mod icon {
     pub const PIN: &str = "M9 3.5h6 M10 3.5v5.5l-3 3v1.5h10V12l-3-3V3.5 M12 14v6.5";
     pub const UNPIN: &str = "M9 3.5h6 M10 3.5v5.5l-3 3v1.5h10V12l-3-3V3.5 M12 14v6.5 M4 4l16 16";
     pub const FOLDER: &str = "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
-    pub const MINIMIZE: &str = "M6 15.5h12";
-    pub const RESTORE: &str = "M6 6h12v12H6z";
+    pub const MINIMIZE: &str = "M6.5 12h11";
+    pub const RESTORE: &str = "M8 9.5h4.5a2.5 2.5 0 0 1 2.5 2.5v4.5a2.5 2.5 0 0 1-2.5 2.5H8a2.5 2.5 0 0 1-2.5-2.5V12a2.5 2.5 0 0 1 2.5-2.5zM9.5 5.5H16a3 3 0 0 1 3 3V15";
     pub const CLIPBOARD: &str = "M9 4.5h6v2.5H9z M9 5.5H7a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 17 5.5h-2 M9 12h6M9 15.5h4";
     pub const UNDO: &str = "M9 14L4 9L9 4 M4 9H14.5A5.5 5.5 0 0 1 14.5 20H11";
     pub const RESET: &str = "M5 12a7 7 0 1 0 2.1-5 M5 4.5V8h3.5";
@@ -693,9 +692,6 @@ pub struct Surface {
     brush: Option<ID2D1SolidColorBrush>,
     bitmaps: HashMap<isize, ID2D1Bitmap>,
     layer: Option<ID2D1Layer>,
-    /// What the last picture is drawn on, and the sheet of it under the window.
-    shapes: Vec<super::material::Shape>,
-    sheet: Option<super::material::Sheet>,
 }
 
 impl Surface {
@@ -713,8 +709,6 @@ impl Surface {
             brush: None,
             bitmaps: HashMap::new(),
             layer: None,
-            shapes: Vec::new(),
-            sheet: None,
         }
     }
 
@@ -762,12 +756,11 @@ impl Surface {
     /// Lets go of the picture and its drawing target (a big window that has closed); the next draw makes them again.
     pub fn release(&mut self) {
         self.drop_target();
-        self.sheet = None;
         self.rest();
     }
 
-    /// Lets go of the picture alone, which is nearly all of the memory (a panel that has closed). The drawing target and the
-    /// blur under it stay: they are what takes time to make, and the panel has to be there at the next click.
+    /// Lets go of the picture alone, which is nearly all of the memory (a panel that has closed). The drawing target
+    /// stays: it is what takes time to make, and the panel has to be there at the next click.
     pub fn rest(&mut self) {
         self.bitmaps.clear();
         unsafe {
@@ -828,9 +821,8 @@ impl Surface {
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
             rt.SetTransform(&Matrix3x2::identity());
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), shapes: Vec::new(), px: self.scale };
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), px: self.scale };
             f(&mut c);
-            self.shapes = c.shapes;
             if rt.EndDraw(None, None).is_err() {
                 self.drop_target();
             }
@@ -856,18 +848,8 @@ impl Surface {
                 ULW_ALPHA,
             );
         }
-        let m = theme::material();
         if super::film::on() {
-            super::film::drew(self.hwnd, x, y, alpha, &self.shapes);
-        } else if m == super::material::Material::Solid {
-            self.sheet = None;
-        } else {
-            if self.sheet.is_none() && !self.shapes.is_empty() {
-                self.sheet = super::material::Sheet::new(self.hwnd);
-            }
-            if let Some(s) = &mut self.sheet {
-                s.update((x, y, self.w, self.h), alpha, &self.shapes, m, theme::background());
-            }
+            super::film::drew(self.hwnd, x, y, alpha);
         }
         LAST.with(|l| {
             l.borrow_mut().insert(self.hwnd.0 as isize, (self.bits as usize, self.w, self.h));
@@ -1007,7 +989,7 @@ pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HIC
             let mut bitmaps = HashMap::new();
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, shapes: Vec::new(), px: 1.0 };
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: 1.0 };
             let pad = (px as f32 * 0.04).max(0.5);
             c.keel(R::new(pad, pad, px as f32 - pad * 2.0, px as f32 - pad * 2.0), theme::icon());
             rt.EndDraw(None, None).ok()
@@ -1102,8 +1084,6 @@ pub struct Canvas<'a> {
     brush: &'a ID2D1SolidColorBrush,
     bitmaps: &'a mut HashMap<isize, ID2D1Bitmap>,
     layer: Option<ID2D1Layer>,
-    /// Where panels are see-through, for what is under the window.
-    shapes: Vec<super::material::Shape>,
     /// Pixels per DIP.
     px: f32,
 }
@@ -1164,7 +1144,7 @@ impl Canvas<'_> {
         let around = if is_sharp() { knob_radius(r) } else { r };
         let geo = unsafe { res().d2d.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(cx - r, cy - r, r * 2.0, r * 2.0), radiusX: around, radiusY: around }) };
         match geo.ok().and_then(|g| g.cast::<ID2D1Geometry>().ok()) {
-            Some(g) => self.with_mask(g, 1.0, f),
+            Some(g) => self.with_mask(g, Some(R::new(cx - r * 3.0, cy - r * 3.0, r * 6.0, r * 6.0)), 1.0, f),
             None => f(self),
         }
     }
@@ -1189,7 +1169,7 @@ impl Canvas<'_> {
 
     /// A soft shadow under a rounded rectangle: stacked, growing, fading copies (no blur effect needed).
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, strength: f32) {
-        self.around(x, y, w, h, r, |c| {
+        let copies = |c: &mut Canvas| {
             let steps = 10;
             for i in 0..steps {
                 let t = i as f32 / steps as f32;
@@ -1197,26 +1177,26 @@ impl Canvas<'_> {
                 let a = strength * 0.055 * (1.0 - t) * (1.0 - t);
                 c.rrect(x - grow, y - grow + 8.0 + t * 6.0, w + grow * 2.0, h + grow * 2.0, r + grow, theme::BLACK.alpha(a));
             }
-        });
-    }
-
-    /// Draws `f` only outside a rounded rectangle, when the material lets what is under it through (else it is covered).
-    fn around(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, f: impl FnOnce(&mut Canvas)) {
-        let r = corner(w, h, r);
-        let hole = D2D1_ROUNDED_RECT { rect: rf(x + 0.5, y + 0.5, w - 1.0, h - 1.0), radiusX: r, radiusY: r };
-        let mask = || unsafe {
-            let d = &res().d2d;
-            let all = d.CreateRectangleGeometry(&rf(-1e4, -1e4, 3e4, 3e4)).ok()?;
-            let hole = d.CreateRoundedRectangleGeometry(&hole).ok()?;
-            d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(all.cast().ok()?), Some(hole.cast().ok()?)]).ok()?.cast::<ID2D1Geometry>().ok()
         };
-        match if theme::see_through() { mask() } else { None } {
-            Some(m) => self.with_mask(m, 1.0, f),
-            None => f(self),
+        // What the panel covers is left out: most of a big panel's drawing time went into ten fills nobody sees. The four
+        // sides, as deep as its corners, on whole pixels.
+        let whole = |v: f32| (v * self.px).ceil() / self.px;
+        let d = whole(corner(w, h, r) + 1.0);
+        let (l, t, rt, b) = (whole(x) + d, whole(y) + d, whole(x + w) - d, whole(y + h) - d);
+        if rt <= l || b <= t {
+            return copies(self);
+        }
+        const FAR: f32 = 40.0;
+        let (x0, y0, x1, y1) = (whole(x - FAR), whole(y - FAR), whole(x + w + FAR), whole(y + h + FAR));
+        for side in [R::new(x0, y0, x1 - x0, t - y0), R::new(x0, b, x1 - x0, y1 - b), R::new(x0, t, l - x0, b - t), R::new(rt, t, x1 - rt, b - t)] {
+            // Not softened: a pixel belongs to one side or the next, also while the panel grows.
+            self.push_clip(side);
+            copies(self);
+            self.pop_clip();
         }
     }
 
-    /// The Studio panel: shadow, the material, hairline border and a faint top highlight.
+    /// The Studio panel: shadow, the background, hairline border and a faint top highlight.
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         self.shadow(x, y, w, h, r, 1.0);
         self.panel_bare(x, y, w, h, r);
@@ -1235,44 +1215,20 @@ impl Canvas<'_> {
     /// The same where only a few DIPs around it are the window's own: a shadow that ends within them, the same on every side
     /// (the dock along the top or a side).
     pub fn panel_close(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.around(x, y, w, h, r, |c| {
-            for i in 1..=3 {
-                let g = i as f32;
-                c.rrect(x - g, y - g, w + g * 2.0, h + g * 2.0, r + g, theme::BLACK.alpha(0.07));
-            }
-        });
+        for i in 1..=3 {
+            let g = i as f32;
+            self.rrect(x - g, y - g, w + g * 2.0, h + g * 2.0, r + g, theme::BLACK.alpha(0.07));
+        }
         self.panel_bare(x, y, w, h, r);
     }
 
-    /// What panels are made of, in a rounded rectangle.
-    pub fn material(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.material_within(None, x, y, w, h, r);
-    }
-
-    /// The part of it inside `within` (a rectangle).
-    pub fn material_within(&mut self, within: Option<R>, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        // The see-through ones are under the window (see `material`); it keeps a trace of itself there, or clicks would
-        // go through it.
-        let see_through = theme::see_through();
-        let c = if see_through { theme::solid().alpha(0.012) } else { theme::solid() };
-        if let Some(i) = within {
-            self.push_clip(i);
-        }
-        self.rrect(x, y, w, h, r, c);
-        if within.is_some() {
-            self.pop_clip();
-        }
-        if see_through {
-            let mut m = Matrix3x2::default();
-            unsafe { self.rt.GetTransform(&mut m) };
-            let px = self.px;
-            let at = |x: f32, y: f32, w: f32, h: f32| [(x * m.M11 + m.M31) * px, (y * m.M22 + m.M32) * px, w * m.M11 * px, h * m.M22 * px];
-            self.shapes.push(super::material::Shape { at: at(x, y, w, h), corner: corner(w, h, r) * m.M11 * px, within: within.map(|i| at(i.x, i.y, i.w, i.h)) });
-        }
+    /// What a panel is drawn on: the background, in a rounded rectangle.
+    pub fn ground(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.rrect(x, y, w, h, r, theme::solid());
     }
 
     fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.material(x, y, w, h, r);
+        self.ground(x, y, w, h, r);
         self.with_clip(x, y, w, h, r, 1.0, |c| c.rect(x, y, w, 1.0, theme::hilite()));
         self.rrect_line(x, y, w, h, r, theme::border(), 1.0);
     }
@@ -1513,22 +1469,28 @@ impl Canvas<'_> {
     /// Draws `f` clipped to a rounded rectangle, at `opacity`.
     pub fn with_clip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32, f: impl FnOnce(&mut Canvas)) {
         let r = corner(w, h, r);
+        // A plain rectangle needs no layer, which is a picture of its own.
+        if r <= 0.0 && opacity >= 1.0 {
+            self.push_clip(R::new(x, y, w, h));
+            f(self);
+            return self.pop_clip();
+        }
         let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };
         match unsafe { res().d2d.CreateRoundedRectangleGeometry(&rr) }.ok().and_then(|g| g.cast::<ID2D1Geometry>().ok()) {
-            Some(geo) => self.with_mask(geo, opacity, f),
+            Some(geo) => self.with_mask(geo, Some(R::new(x, y, w, h)), opacity, f),
             None => f(self),
         }
     }
 
-    /// Draws `f` inside a shape only.
-    fn with_mask(&mut self, geo: ID2D1Geometry, opacity: f32, f: impl FnOnce(&mut Canvas)) {
+    /// Draws `f` inside a shape only. `bounds`: the room it takes (None: everywhere), which is how big the layer gets.
+    fn with_mask(&mut self, geo: ID2D1Geometry, bounds: Option<R>, opacity: f32, f: impl FnOnce(&mut Canvas)) {
         // A layer of its own: clips nest (the logo inside a scrolled page), and one layer cannot be pushed twice.
         let Some(layer) = (unsafe { self.rt.CreateLayer(None) }).ok().or_else(|| self.layer.clone()) else {
             f(self);
             return;
         };
         let params = D2D1_LAYER_PARAMETERS {
-            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            contentBounds: bounds.map_or(D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }, |b| rf(b.x, b.y, b.w, b.h)),
             geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
             maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             maskTransform: Matrix3x2::identity(),

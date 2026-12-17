@@ -22,7 +22,7 @@ use super::draw::{self, R, Surface, Text, icon, theme};
 use super::config::Edge;
 use super::screens::Anchor;
 use super::{App, config, gdi, with_app};
-use crate::sys::{self, tray};
+use crate::sys::{self, status::Battery, tray};
 use crate::util;
 
 /// Height in DIPs (on the top or bottom edge).
@@ -200,7 +200,7 @@ struct Flyout {
 impl Topbar {
     pub fn create() -> Topbar {
         let class = gdi::register_class("HullTopbar", Some(proc_));
-        let hwnd = draw::layered_popup(class, WS_EX_TOPMOST);
+        let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
         unsafe {
             let _ = SetWindowTextW(hwnd, w!("Hull top bar"));
         }
@@ -268,7 +268,7 @@ pub fn sync_screens() {
     }
     let class = gdi::register_class("HullBarView", Some(view_proc));
     for m in want.iter().filter(|m| !keep.iter().any(|k| same(k, m))) {
-        let h = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        let h = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
         with_app(|a| a.topbar.views.push(BarView::new(h, *m)));
     }
     let shell = with_app(|a| a.mode == sys::mode::Mode::Shell).unwrap_or(false);
@@ -557,8 +557,8 @@ fn runs<'a>(sized: &[(&'a str, f32)], bar: bool) -> Vec<Run<'a>> {
     out
 }
 
-fn bat(cx: &Ctx) -> Option<(u8, bool)> {
-    cx.status.as_ref().and_then(|s| s.battery).and_then(|b| b.percent.map(|p| (p, b.charging)))
+fn bat(cx: &Ctx) -> Option<(u8, Battery)> {
+    cx.status.as_ref().and_then(|s| s.battery).and_then(|b| b.percent.map(|p| (p, b)))
 }
 
 fn bat_text() -> Text {
@@ -789,13 +789,13 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 super::island::speaker(c, r.cx(), r.cy(), 15.0, cx.vol.map(|v| if v.muted { None } else { Some(v.level) }).unwrap_or(Some(0.5)), lit(Hit::Sound));
                 hits.push((r, Hit::Sound));
                 ix += 26.0;
-                if let Some((p, charging)) = bat(cx) {
+                if let Some((p, b)) = bat(cx) {
                     if v {
-                        battery(c, cc - 11.0, ix + 9.0, p, charging);
+                        battery(c, cc - 11.0, ix + 9.0, p, b);
                         c.text(&p.to_string(), slot.x, ix + 15.0, slot.w, 15.0, &Text::new(10.5, lit(Hit::Battery)).w(500).num().center());
                         hits.push((R::new(slot.x, ix, slot.w, slot.bottom() - ix), Hit::Battery));
                     } else {
-                        battery(c, ix + 4.0, cc, p, charging);
+                        battery(c, ix + 4.0, cc, p, b);
                         let t = bat_text().color(lit(Hit::Battery));
                         c.text(&format!("{p}%"), ix + 31.0, slot.y, slot.right() - ix - 31.0, slot.h, &t);
                         hits.push((R::new(ix, slot.y, slot.right() - ix, slot.h), Hit::Battery));
@@ -977,7 +977,7 @@ fn render_view(a: &mut App, vi: usize) {
     let (sw, sh) = if vert { (thick, width) } else { (width, thick) };
     v.surf.draw(sw, sh, |c| {
         if bar_style {
-            c.material(0.0, 0.0, sw, sh, 0.0);
+            c.ground(0.0, 0.0, sw, sh, 0.0);
             edge_line(c, edge, sw, sh);
         }
         let cy = thick / 2.0;
@@ -999,7 +999,7 @@ fn render_view(a: &mut App, vi: usize) {
                 let p = if bar_style { if vert { R::new(0.0, x, thick, w) } else { R::new(x, 0.0, w, thick) } } else { pill(x, w) };
                 let (lit, r) = (over == Some(z), if bar_style { 0.0 } else { 13.0 });
                 if !bar_style {
-                    c.material(p.x, p.y, p.w, p.h, r);
+                    c.ground(p.x, p.y, p.w, p.h, r);
                 }
                 if lit {
                     c.rrect(p.x, p.y, p.w, p.h, r, theme::accent().alpha(0.18));
@@ -1038,7 +1038,7 @@ fn render_view(a: &mut App, vi: usize) {
                 } else if run.island {
                     if !bar_style {
                         let p = pill(x, run.width);
-                        c.material(p.x, p.y, p.w, p.h, 13.0);
+                        c.ground(p.x, p.y, p.w, p.h, 13.0);
                         c.rrect_line(p.x, p.y, p.w, p.h, 13.0, theme::border(), 1.0);
                     }
                     draw_item(c, "island", x, run.width, cy, &ctx, &mut hits);
@@ -1046,7 +1046,7 @@ fn render_view(a: &mut App, vi: usize) {
                     if !bar_style {
                         // A pill of its own, the island's colour.
                         let p = pill(x, run.width);
-                        c.material(p.x, p.y, p.w, p.h, 13.0);
+                        c.ground(p.x, p.y, p.w, p.h, 13.0);
                         c.rrect_line(p.x, p.y, p.w, p.h, 13.0, theme::border(), 1.0);
                     }
                     let mut ix = x + run.pad;
@@ -1105,14 +1105,47 @@ fn render_view(a: &mut App, vi: usize) {
     }
 }
 
-/// A battery: outline, fill for the charge (accent while charging), and its tip.
-pub fn battery(c: &mut draw::Canvas, x: f32, cy: f32, percent: u8, charging: bool) {
+/// What a battery's charge means: plugged in, plenty, getting low (20% and less), nearly empty (under 10%). Pure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Charge {
+    Plugged,
+    Plenty,
+    Low,
+    Empty,
+}
+
+pub fn charge(percent: u8, b: Battery) -> Charge {
+    match percent {
+        _ if b.charging || b.on_ac => Charge::Plugged,
+        0..10 => Charge::Empty,
+        10..=20 => Charge::Low,
+        _ => Charge::Plenty,
+    }
+}
+
+/// The colour of a battery's charge.
+pub fn charge_colour(ch: Charge) -> draw::Color {
+    match ch {
+        Charge::Plugged => theme::good(),
+        Charge::Plenty => theme::text(),
+        Charge::Low => theme::low(),
+        Charge::Empty => theme::empty(),
+    }
+}
+
+/// A battery: outline, its tip, the charge in its colour, and a bolt while it charges.
+pub fn battery(c: &mut draw::Canvas, x: f32, cy: f32, percent: u8, b: Battery) {
     let (w, h) = (20.0, 10.0);
     c.rrect_line(x, cy - h / 2.0, w, h, 3.0, theme::muted(), 1.2);
     c.rrect(x + w + 1.0, cy - 2.0, 1.6, 4.0, 0.8, theme::muted());
     let fill = ((w - 4.0) * percent.min(100) as f32 / 100.0).max(1.5);
-    let col = if charging { theme::accent() } else if percent <= 15 { theme::DANGER } else { theme::text() };
-    c.rrect(x + 2.0, cy - h / 2.0 + 2.0, fill, h - 4.0, 1.5, col);
+    c.rrect(x + 2.0, cy - h / 2.0 + 2.0, fill, h - 4.0, 1.5, charge_colour(charge(percent, b)));
+    if b.charging {
+        // Set off from the charge by a rim of the background.
+        let (bx, size) = (x + w / 2.0, 15.0);
+        c.icon(icon::BOLT, bx, cy, size, theme::solid(), 3.2);
+        c.icon(icon::BOLT_F, bx, cy, size, theme::text(), 1.0);
+    }
 }
 
 /// A strip's corner, slid `off` pixels past its edge. Pure.
@@ -1721,7 +1754,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 // An icon's menu has the keyboard now: the tray stays until that closes.
                 if super::trayhold::showing_from_flyout() {
                     unsafe {
@@ -1908,6 +1941,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_charge_means() {
+        let on_battery = |p| charge(p, Battery { percent: Some(p), charging: false, on_ac: false });
+        assert_eq!([100, 21, 20, 10, 9, 0].map(on_battery), [Charge::Plenty, Charge::Plenty, Charge::Low, Charge::Low, Charge::Empty, Charge::Empty]);
+        assert_eq!(charge(5, Battery { percent: Some(5), charging: true, on_ac: true }), Charge::Plugged);
+        assert_eq!(charge(80, Battery { percent: Some(80), charging: false, on_ac: true }), Charge::Plugged, "held at a limit");
+    }
 
     #[test]
     fn a_dragged_icon_goes_between_two() {

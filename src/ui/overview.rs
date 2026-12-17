@@ -131,11 +131,7 @@ fn render(a: &mut App) {
     let mut hits = Vec::new();
     let mut thumbs: Vec<(usize, R)> = Vec::new();
     o.surf.draw(sw, sh, |c| {
-        if theme::see_through() {
-            c.material(0.0, 0.0, sw, sh, 0.0);
-        } else {
-            c.rect(0.0, 0.0, sw, sh, theme::BLACK.alpha(0.62));
-        }
+        c.rect(0.0, 0.0, sw, sh, theme::BLACK.alpha(0.62));
         // The desktops, along the top.
         let top = super::topbar::HEIGHT + 18.0;
         let (n_d, cur_d) = desktops;
@@ -173,7 +169,7 @@ fn render(a: &mut App) {
             let (w, h) = sizes.get(i).copied().unwrap_or((16.0, 10.0));
             let (px_, py_, pw, ph) = thumbs::fit(w, h, cell.x, cell.y + HEAD, cell.w, cell.h - HEAD);
             let card = R::new(px_ - 8.0, py_ - HEAD, pw + 16.0, ph + HEAD + 8.0);
-            c.rrect(card.x, card.y, card.w, card.h, 14.0, if on || hov { theme::fill_sel().alpha(2.4) } else if theme::see_through() { theme::fill() } else { theme::solid() });
+            c.rrect(card.x, card.y, card.w, card.h, 14.0, if on || hov { theme::fill_sel().alpha(2.4) } else { theme::solid() });
             if on {
                 c.rrect_line(card.x, card.y, card.w, card.h, 14.0, theme::accent().alpha(0.95), 2.0);
             }
@@ -344,7 +340,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE && !super::shots::holding() {
+            if util::loword(wparam.0) as u32 == WA_INACTIVE {
                 close();
             }
             LRESULT(0)

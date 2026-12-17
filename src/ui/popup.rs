@@ -228,7 +228,7 @@ fn render(a: &mut App, kind: Kind) {
         c.with_transform(1.0, 0.0, 0.0, 0.0, slide, |c| {
             let r = if matches!(show, Show::Note(_)) { 18.0 } else { h / 2.0 };
             c.shadow(pill.x, pill.y, pill.w, pill.h, r, 0.8);
-            c.material(pill.x, pill.y, pill.w, pill.h, r);
+            c.ground(pill.x, pill.y, pill.w, pill.h, r);
             c.rrect_line(pill.x, pill.y, pill.w, pill.h, r, theme::border(), 1.0);
             c.with_clip(pill.x, pill.y, pill.w, pill.h, r, 1.0, |c| super::island::draw_content(c, pill, &show, lv));
         });
