@@ -1,36 +1,43 @@
-//! Files dragged onto the dock. Held over a window's tile for a moment, that window comes forward (so the files can be
-//! dropped into it); let go on a tile, the files open in that app.
+//! Files dragged onto the dock. Held over a window's tile for a moment, that window comes forward (so they can be dropped into
+//! it); let go on a tile, the files open in that app; let go on the shelf (`shelf`), they wait there.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
-use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, ShellExecuteW};
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, Ref, implement};
 
+use super::taskbar::Hit;
 use super::with_app;
+use crate::sys::files;
 
-/// How long files rest over a tile before its window comes forward.
+/// How long something rests over a tile before its window comes forward.
 const RAISE_MS: u128 = 600;
 
 #[implement(IDropTarget)]
 struct Target {
     dock: HWND,
-    /// The tile under the files, and since when.
-    over: Cell<Option<(super::taskbar::Hit, Instant, bool)>>,
+    /// The tile under what is dragged, and since when.
+    over: Cell<Option<(Hit, Instant, bool)>>,
+    /// Files are dragged (an app can open them), not something else.
     files: Cell<bool>,
+    /// It can wait on the shelf.
+    shelf: Cell<bool>,
+    /// What draws the picture of the dragged thing while it is over the dock.
+    helper: RefCell<Option<IDropTargetHelper>>,
 }
 
 /// Makes the dock a place to drop files (call once on the UI thread).
 pub fn register(dock: HWND) {
     unsafe {
         let _ = OleInitialize(None);
-        let t: IDropTarget = Target { dock, over: Cell::new(None), files: Cell::new(false) }.into();
+        let t: IDropTarget = Target { dock, over: Cell::new(None), files: Cell::new(false), shelf: Cell::new(false), helper: RefCell::new(None) }.into();
         match RegisterDragDrop(dock, &t) {
             Ok(()) => crate::log!("dock: files can be dropped on its tiles"),
             Err(e) => crate::log!("dock: file drops not available: {e}"),
@@ -39,118 +46,187 @@ pub fn register(dock: HWND) {
 }
 
 impl Target {
-    /// The app tile (a window's or a pinned app's) under the screen point.
-    fn tile_at(&self, pt: &POINTL) -> Option<super::taskbar::Hit> {
+    /// The app tile (a window's or a pinned app's) or the shelf under the screen point.
+    fn tile_at(&self, pt: &POINTL) -> Option<Hit> {
         let mut p = POINT { x: pt.x, y: pt.y };
         unsafe {
             let _ = ScreenToClient(self.dock, &mut p);
         }
-        super::taskbar::tile_at(self.dock, p.x, p.y)
+        super::taskbar::drop_at(self.dock, p.x, p.y).filter(|t| *t != Hit::Shelf || self.shelf.get())
     }
 
-    fn over(&self, pt: &POINTL, effect: *mut DROPEFFECT) {
-        let tile = if self.files.get() { self.tile_at(pt) } else { None };
+    /// What a drop on a tile would do, from what the program allows.
+    fn effect(&self, tile: Option<Hit>, allowed: DROPEFFECT) -> DROPEFFECT {
+        match tile {
+            Some(Hit::Shelf) => files::answer(allowed),
+            Some(_) if self.files.get() => DROPEFFECT_COPY,
+            // A picture or a text is for the window, not for its tile: that comes forward to take it.
+            _ => DROPEFFECT_NONE,
+        }
+    }
+
+    fn over(&self, pt: &POINTL) -> Option<Hit> {
+        let tile = self.tile_at(pt);
         let now = Instant::now();
         let next = match (self.over.get(), tile) {
             (Some((h, since, raised)), Some(t)) if h == t => {
-                if !raised && since.elapsed().as_millis() >= RAISE_MS {
-                    if let super::taskbar::Hit::Task(w) = t {
-                        crate::sys::tasks::activate(super::taskbar::latest_of(w));
-                    }
-                    Some((h, since, true))
-                } else {
-                    Some((h, since, raised))
+                let raise = !raised && since.elapsed().as_millis() >= RAISE_MS;
+                if let (true, Hit::Task(w)) = (raise, t) {
+                    crate::sys::tasks::activate(super::taskbar::latest_of(w));
                 }
+                Some((h, since, raised || raise))
             }
             (_, Some(t)) => Some((t, now, false)),
             _ => None,
         };
         self.over.set(next);
         super::taskbar::drop_hover(self.dock, tile);
-        unsafe {
-            *effect = if tile.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        }
+        tile
+    }
+
+    fn gone(&self) {
+        self.over.set(None);
+        super::taskbar::drop_hover(self.dock, None);
     }
 }
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        self.files.set(data.ok().is_ok_and(|d| has_files(d)));
+        let d = data.as_ref();
+        self.files.set(d.is_some_and(files::has_files));
+        // What comes from the shelf does not go back on it: let go there, it just stays.
+        self.shelf.set(super::shelf::on() && !super::shelf::dragging_out() && d.is_some_and(files::can_take));
         self.over.set(None);
         super::autohide::wake();
-        self.over(pt, effect);
+        if self.shelf.get() {
+            super::shelf::offer();
+        }
+        let tile = self.over(pt);
+        unsafe {
+            *effect = self.effect(tile, *effect);
+            let h: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+            if let (Some(h), Some(d)) = (&h, d) {
+                let _ = h.DragEnter(self.dock, d, &POINT { x: pt.x, y: pt.y }, *effect);
+            }
+            *self.helper.borrow_mut() = h;
+        }
         Ok(())
     }
 
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        self.over(pt, effect);
+        let tile = self.over(pt);
+        let helper = self.helper.borrow().clone();
+        unsafe {
+            *effect = self.effect(tile, *effect);
+            if let Some(h) = helper {
+                let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, *effect);
+            }
+        }
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        self.over.set(None);
-        super::taskbar::drop_hover(self.dock, None);
+        self.gone();
+        if let Some(h) = self.helper.take() {
+            unsafe {
+                let _ = h.DragLeave();
+            }
+        }
         Ok(())
     }
 
     fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let tile = self.tile_at(pt);
-        self.over.set(None);
-        super::taskbar::drop_hover(self.dock, None);
-        let files = data.ok().map(files_of).unwrap_or_default();
+        let would = self.effect(tile, unsafe { *effect });
+        self.gone();
+        super::shelf::offer_ends();
         unsafe {
             *effect = DROPEFFECT_NONE;
         }
-        let Some(tile) = tile else { return Ok(()) };
-        if files.is_empty() {
+        let Some(d) = data.as_ref() else { return Ok(()) };
+        if let Some(h) = self.helper.take() {
+            unsafe {
+                let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, would);
+            }
+        }
+        if would == DROPEFFECT_NONE {
             return Ok(());
         }
-        let win = match tile {
-            super::taskbar::Hit::Task(w) => w,
-            // A pinned app not running: it starts with them.
-            super::taskbar::Hit::Pin(i) => {
-                super::taskbar::launch_pin(i, &files);
-                unsafe {
-                    *effect = DROPEFFECT_COPY;
-                }
-                return Ok(());
-            }
-            _ => return Ok(()),
+        let done = match tile {
+            Some(Hit::Shelf) => super::shelf::take(files::take(d)),
+            Some(t) => open_in(t, &files::files_of(d)),
+            None => false,
         };
-        let exe = with_app(|a| a.taskbar.tasks.iter().find(|t| t.hwnd == win).and_then(|t| t.exe.clone())).flatten();
-        let Some(exe) = exe else { return Ok(()) };
-        // The app opens them as it would from a command line: each path quoted.
-        let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
-        unsafe {
-            ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(exe.as_str()), &HSTRING::from(args.as_str()), PCWSTR::null(), SW_SHOWNORMAL);
-            *effect = DROPEFFECT_COPY;
+        if done {
+            unsafe {
+                *effect = would;
+            }
         }
-        crate::log!("dock: {} file(s) opened in {}", files.len(), crate::util::file_name(&exe));
         Ok(())
     }
 }
 
-fn format() -> FORMATETC {
-    FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
-}
-
-fn has_files(d: &IDataObject) -> bool {
-    unsafe { d.QueryGetData(&format()) }.is_ok()
-}
-
-fn files_of(d: &IDataObject) -> Vec<String> {
-    let mut out = Vec::new();
-    unsafe {
-        let Ok(mut m) = d.GetData(&format()) else { return out };
-        let drop = HDROP(m.u.hGlobal.0);
-        let n = DragQueryFileW(drop, u32::MAX, None);
-        for i in 0..n {
-            let len = DragQueryFileW(drop, i, None) as usize;
-            let mut buf = vec![0u16; len + 1];
-            DragQueryFileW(drop, i, Some(&mut buf));
-            out.push(String::from_utf16_lossy(&buf[..len]));
-        }
-        ReleaseStgMedium(&mut m);
+/// Opens files in a tile's app.
+fn open_in(tile: Hit, files: &[String]) -> bool {
+    if files.is_empty() {
+        return false;
     }
-    out
+    let win = match tile {
+        Hit::Task(w) => w,
+        // A pinned app not running: it starts with them.
+        Hit::Pin(i) => {
+            super::taskbar::launch_pin(i, files);
+            return true;
+        }
+        _ => return false,
+    };
+    let exe = with_app(|a| a.taskbar.tasks.iter().find(|t| t.hwnd == win).and_then(|t| t.exe.clone())).flatten();
+    let Some(exe) = exe else { return false };
+    // The app opens them as it would from a command line: each path quoted.
+    let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
+    unsafe {
+        ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(exe.as_str()), &HSTRING::from(args.as_str()), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+    crate::log!("dock: {} file(s) opened in {}", files.len(), crate::util::file_name(&exe));
+    true
+}
+
+/// The strip along a hidden dock's edge: something dragged there brings the dock out, as the pointer alone does. (While
+/// something is dragged, a window hears of the pointer only as a place to drop it.)
+#[implement(IDropTarget)]
+struct Strip;
+
+pub fn register_strip(h: HWND) {
+    unsafe {
+        let _ = OleInitialize(None);
+        let t: IDropTarget = Strip.into();
+        if let Err(e) = RegisterDragDrop(h, &t) {
+            crate::log!("dock: dragging to its edge does not bring it out: {e}");
+        }
+    }
+}
+
+impl IDropTarget_Impl for Strip_Impl {
+    fn DragEnter(&self, _: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        self.DragOver(keys, pt, effect)
+    }
+
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        super::autohide::dragged_to(pt.x, pt.y);
+        unsafe {
+            *effect = DROPEFFECT_NONE;
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        unsafe {
+            *effect = DROPEFFECT_NONE;
+        }
+        Ok(())
+    }
 }

@@ -13,7 +13,7 @@ use super::{App, with_app};
 
 pub const TIMER_WARM: usize = 42;
 
-const PANELS: [fn(&mut App); 7] = [
+const PANELS: [fn(&mut App); 9] = [
     super::launcher::warm,
     super::quick::warm,
     super::notif::warm,
@@ -21,6 +21,8 @@ const PANELS: [fn(&mut App); 7] = [
     super::menu::warm,
     super::power_menu::warm,
     super::clipboard::warm,
+    super::shelf::warm,
+    super::picker::warm,
 ];
 
 /// How long after the index arrived starting up counts as done.

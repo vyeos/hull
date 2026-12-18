@@ -6,7 +6,7 @@
 //! items are dragged into place. A changed setting has a mark that puts it back; Undo (Ctrl+Z) takes back the last change,
 //! whatever it was. Everything can be reached with Tab and the arrows.
 
-mod colour;
+pub mod colour;
 mod model;
 mod picture;
 mod tryout;

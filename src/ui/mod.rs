@@ -7,6 +7,8 @@
 //! | top bar (top edge): desktops, app in front, tray, status | `topbar` | always |
 //! | island (top centre): clock, volume/brightness, notifications | `island` | always |
 //! | dock (bottom edge) | `taskbar` | always |
+//! | shelf: dragged files that wait | `shelf` | its tile on the dock |
+//! | colour picker | `picker` | Win+Shift+C |
 //! | search palette | `launcher` | dock's search button, Win tap, Win+R |
 //! | Alt+Tab switcher | `switcher` | Alt+Tab (keyboard layer) |
 //! | control centre | `quick` | status cluster, Win+A |
@@ -50,6 +52,8 @@ pub mod quick;
 pub mod remote;
 pub mod quick_view;
 pub mod settings;
+pub mod shelf;
+pub mod picker;
 pub mod shots;
 pub mod snap_picker;
 pub mod switcher;
@@ -168,6 +172,8 @@ pub struct App {
     pub menu: menu::Menu,
     pub clip: clipboard::Clip,
     pub calendar: calendar::Calendar,
+    pub shelf: shelf::Shelf,
+    pub picker: picker::Picker,
     pub ghost: ghost::Ghost,
     /// Most recently activated windows first (from the shell hook).
     pub settings: settings::Settings,
@@ -268,6 +274,8 @@ pub fn run(opts: Options) {
         menu: menu::Menu::create(),
         clip: clipboard::Clip::create(),
         calendar: calendar::Calendar::create(),
+        shelf: shelf::Shelf::create(),
+        picker: picker::Picker::create(),
         ghost: ghost::Ghost::create(),
         settings: settings::Settings::create(),
         dock_reveal: autohide::Reveal::new(),
@@ -339,6 +347,7 @@ pub fn run(opts: Options) {
     // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on. Saved entries are the real Hull's: a
     // self-test and a Hull started for pictures leave them alone.
     clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
+    shelf::start(opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     let clip_on = config::get().clipboard_history;
     sys::clip::listen(tb_hwnd, clip_on);
     drop::register(tb_hwnd);
@@ -746,6 +755,12 @@ pub fn close_popups_except(keep: HWND) {
     if with_app(|a| a.calendar.hwnd != keep).unwrap_or(false) {
         calendar::close();
     }
+    if with_app(|a| a.shelf.hwnd != keep).unwrap_or(false) {
+        shelf::close();
+    }
+    if with_app(|a| a.picker.hwnd != keep).unwrap_or(false) {
+        picker::close();
+    }
     if keep != ov {
         overview::close();
     }
@@ -914,7 +929,7 @@ fn place_bars() {
 /// Nothing shows on the dock now.
 fn dock_empty(a: &App) -> bool {
     let c = config::get();
-    c.dock_is_empty() || (c.start_button == "none" && (3..config::ZONE_COUNT).all(|z| c.zone(z).is_empty()) && c.dock_pinned.is_empty() && !taskbar::any_window(&a.taskbar))
+    !shelf::stays(a) && (c.dock_is_empty() || (c.start_button == "none" && (3..config::ZONE_COUNT).all(|z| c.zone(z).is_empty()) && c.dock_pinned.is_empty() && !taskbar::any_window(&a.taskbar)))
 }
 
 /// The dock or the bar came to hold nothing, or something again: hidden, or back with its strip.

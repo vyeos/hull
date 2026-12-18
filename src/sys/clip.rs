@@ -152,7 +152,7 @@ pub fn read() -> Option<Copied> {
 }
 
 /// A bitmap as it is on the clipboard (header, colours, pixels) as a BMP file: the file's own header before it. Pure.
-fn bmp_of(dib: &[u8]) -> Option<Vec<u8>> {
+pub fn bmp_of(dib: &[u8]) -> Option<Vec<u8>> {
     let u32_at = |i: usize| dib.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let head = u32_at(0)?;
     if head < 40 || head as usize > dib.len() {

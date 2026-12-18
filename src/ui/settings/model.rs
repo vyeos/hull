@@ -4,6 +4,7 @@
 use super::State;
 use crate::ui::commands::{self, COMMANDS};
 use crate::ui::config::{self, BAR_ITEMS, Config, EDGES};
+use crate::ui::picker::FORMATS;
 use crate::ui::draw::icon;
 use crate::ui::looks::{CORNERS, LOOKS};
 use crate::util;
@@ -179,6 +180,7 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "dock_preview_minimized" => c.dock_preview_minimized,
         "dock_apps" => c.dock_apps,
         "dock_hide_minimized" => c.dock_hide_minimized,
+        "dock_shelf_keep" => c.dock_shelf_keep,
         "dock_all_monitors" => c.dock_all_monitors,
         "bar_all_monitors" => c.bar_all_monitors,
         "bar_reserve" => c.bar_reserve,
@@ -207,6 +209,7 @@ pub fn flip(c: &mut Config, key: &str) {
         "dock_preview_minimized" => &mut c.dock_preview_minimized,
         "dock_apps" => &mut c.dock_apps,
         "dock_hide_minimized" => &mut c.dock_hide_minimized,
+        "dock_shelf_keep" => &mut c.dock_shelf_keep,
         "dock_all_monitors" => &mut c.dock_all_monitors,
         "bar_all_monitors" => &mut c.bar_all_monitors,
         "bar_reserve" => &mut c.bar_reserve,
@@ -242,10 +245,14 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
         "note_pos" => &["From the island", "Top right", "Bottom right"],
         "dock_delay" | "bar_delay" => &["Instant", "0.2 s", "0.5 s", "1 s", "2 s"],
         "dock_size" => &["Small", "Medium", "Large"],
+        "dock_shelf" => &["When needed", "Always", "Off"],
         "start_button" => &["Windows", "Search", "Hull", "Picture", "None"],
         "tray" => &["Windows' choice", "All"],
         "text_size" => &["90%", "100%", "110%", "120%"],
         "clipboard_items" => &["50", "100", "200", "500", "1000"],
+        "picker_format" => &["Hex", "RGBA", "OKLCH", "HSL"],
+        "picker_left" => &["Copy", "Copy and show all", "Show all"],
+        "picker_right" => &["Show all", "Copy", "Cancel"],
         "clipboard_days" => &["1 day", "1 week", "1 month", "1 year", "Always"],
         _ => &[],
     }
@@ -269,6 +276,9 @@ fn set_delay(instant: &mut bool, ms: &mut u32, i: usize) {
 
 const NOTE_POS: [&str; 3] = ["top", "top-right", "bottom-right"];
 const ALIGN: [&str; 3] = ["start", "center", "end"];
+const SHELF: [&str; 3] = ["auto", "always", "off"];
+const PICK_LEFT: [&str; 3] = ["copy", "both", "values"];
+const PICK_RIGHT: [&str; 3] = ["values", "copy", "cancel"];
 const DOCK_SIZE: [&str; 3] = ["small", "medium", "large"];
 const START: [&str; 5] = ["windows", "search", "hull", "image", "none"];
 
@@ -287,6 +297,10 @@ pub fn seg_value(c: &Config, key: &str) -> usize {
         "dock_delay" => delay_value(c.dock_instant, c.dock_hide_delay),
         "bar_delay" => delay_value(c.bar_instant, c.bar_hide_delay),
         "dock_size" => of(&c.dock_size, &DOCK_SIZE, 1),
+        "dock_shelf" => of(&c.dock_shelf, &SHELF, 0),
+        "picker_format" => of(&c.picker_format, &FORMATS, 0),
+        "picker_left" => of(&c.picker_left, &PICK_LEFT, 0),
+        "picker_right" => of(&c.picker_right, &PICK_RIGHT, 0),
         "start_button" => of(&c.start_button, &START, 0),
         "tray" => (c.tray == "all") as usize,
         "text_size" => nearest(c.text_size, &SIZES),
@@ -312,6 +326,10 @@ pub fn set_seg(c: &mut Config, key: &str, i: usize) {
         "dock_delay" => set_delay(&mut c.dock_instant, &mut c.dock_hide_delay, i),
         "bar_delay" => set_delay(&mut c.bar_instant, &mut c.bar_hide_delay, i),
         "dock_size" => c.dock_size = DOCK_SIZE[i.min(2)].into(),
+        "dock_shelf" => c.dock_shelf = SHELF[i.min(2)].into(),
+        "picker_format" => c.picker_format = FORMATS[i.min(3)].into(),
+        "picker_left" => c.picker_left = PICK_LEFT[i.min(2)].into(),
+        "picker_right" => c.picker_right = PICK_RIGHT[i.min(2)].into(),
         "start_button" => c.start_button = START[i.min(4)].into(),
         "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
         "text_size" => c.text_size = SIZES[i.min(3)],
@@ -480,6 +498,11 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
     v.push(set(Kind::Slider, "dock_magnify", "Grow under the pointer", "Tiles grow as the pointer passes and push their neighbours aside. Off at the far left.", "magnification magnify zoom"));
     v.push(toggle("dock_previews", "Window previews", "Rest on an app's tile to see its window live beside the dock.", "hover thumbnail peek"));
     v.push(toggle("dock_preview_minimized", "Preview minimized windows", "Minimized windows show their last picture too, in the dock's previews and in Alt+Tab.", "minimised minimize thumbnail peek switcher alt+tab"));
+    v.push(Row::Head("Shelf"));
+    v.push(seg("dock_shelf", "Hold dragged files", "A place beside the apps to drop files, pictures and folders on, and to drag them out of again, together or one by one. When needed: it shows while something is dragged to the dock and while it holds anything.", "shelf drop zone drag and drop stash tray temporary files images videos"));
+    if c.dock_shelf != "off" {
+        v.push(toggle("dock_shelf_keep", "Keep what I drag out", "What you drag out of the shelf stays on it too, to drop in more places. Off: it leaves the shelf.", "shelf drop zone files copy stay"));
+    }
     v.push(Row::Head("Pinned apps"));
     if c.dock_pinned.is_empty() {
         v.push(Row::Note("Nothing is pinned. Right-click an app on the dock and choose Pin to dock."));
@@ -631,6 +654,10 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
                 let info = format!("{kept} on this PC, {pinned} of them pinned. This deletes every one, pinned ones too, and cannot be undone.");
                 v.push(set(Kind::Button(label), "delete_copies", "Saved copies", info, "clipboard history clear delete remove forget"));
             }
+            v.push(Row::Head("Colour picker"));
+            v.push(seg("picker_format", "Preferred format", "How a colour is written beside the pointer while you pick, and how a click copies it. Win+Shift+C starts picking.", "color picker dropper eyedropper hex rgb rgba oklch hsl copy"));
+            v.push(seg("picker_left", "Left click", "On the colour you want. Copy: it is on the clipboard in the preferred format, and nothing opens. Show all: a small window with every format. Enter and Space do the same. With Shift held, the colour is kept and you go on picking; the next click is for all of them.", "color picker dropper click copy window format"));
+            v.push(seg("picker_right", "Right click", "On the colour you want. Show all: a small window with every format, to copy any of them. Esc always cancels.", "color picker dropper click window format"));
             v.push(Row::Head("Updates"));
             if crate::sys::update::installed() {
                 v.push(toggle("auto_update", "Update automatically", "Once a day Hull asks GitHub for a newer version, and puts it in while you are away from the PC. Off: Hull goes online only when you press the button below.", "automatic updates upgrade new version download"));
@@ -713,10 +740,10 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 56] = [
+    const SETTINGS: [&str; 61] = [
         "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
-        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
-        "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "auto_update", "sign_in", "cli_path",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_shelf", "dock_shelf_keep", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_all_monitors", "dnd", "note_pos",
+        "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "picker_format", "picker_left", "picker_right", "auto_update", "sign_in", "cli_path",
     ];
 
     /// Every setting as it is not when it comes.

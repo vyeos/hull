@@ -89,6 +89,8 @@ pub enum Hit {
     Task(HWND),
     /// A pinned app with no window open (index into `[dock] pinned`).
     Pin(usize),
+    /// Where dragged files wait (see `shelf`).
+    Shelf,
     /// One of the top bar's items, at the dock's ends.
     Item(super::topbar::Hit),
 }
@@ -99,6 +101,7 @@ fn tile_key(h: Hit) -> isize {
         Hit::Task(w) => w.0 as isize,
         Hit::Pin(i) => -(i as isize) - 2,
         Hit::Search => -1,
+        Hit::Shelf => -998,
         Hit::Item(_) => -999,
     }
 }
@@ -401,15 +404,16 @@ pub fn main_line() -> Option<(Edge, i32, RECT)> {
     Some(inner_line(h))
 }
 
-/// Where an item (or "start") is on the dock of screen `s` (the main screen's when that one has none), while the dock
+/// Where an item (or "start", or "shelf") is on the dock of screen `s` (the main screen's when that one has none), while the dock
 /// shows: the dock's window, and the item in pixels.
 pub fn item_rect(item: &str, s: &RECT) -> Option<(HWND, RECT)> {
     let cfg = super::config::get();
     with_app(|a| {
         let views = &a.taskbar.views;
         let v = views.iter().find(|v| same(&v.monitor, s)).or(views.first())?;
-        let r = if item == "start" {
-            v.hits.iter().find(|(_, h)| *h == Hit::Search)?.0
+        let r = if item == "start" || item == "shelf" {
+            let want = if item == "start" { Hit::Search } else { Hit::Shelf };
+            v.hits.iter().find(|(_, h)| *h == want)?.0
         } else {
             v.slots.iter().find(|(z, k, _)| cfg.zone(*z).get(*k).is_some_and(|i| i == item))?.2
         };
@@ -688,6 +692,7 @@ fn render_view(a: &mut App, vi: usize) {
     let (dh, dp) = (item(a.taskbar.views[vi].hover), item(a.taskbar.views[vi].pressed));
     let ictx = super::topbar::item_ctx(a, dh, dp, true);
     let target = super::itemdrag::target();
+    let shelf = super::shelf::tile(a);
     let tb = &mut a.taskbar;
     let start_img = tb.start_image.as_ref().filter(|(p, _)| *p == cfg.start_image).map(|(_, i)| i.clone());
     let pics = tb.pics.clone();
@@ -730,6 +735,14 @@ fn render_view(a: &mut App, vi: usize) {
     let side = if bar_style { 0.0 } else { 8.0 };
     let room = |w: f32| if w > 0.0 { w + 12.0 + 8.0 } else { 0.0 };
     let (lo, hi) = (side + room(flw), len - side - room(frw));
+    // The shelf's island sits past the apps, or before them where those end the dock.
+    let shelf_w = tile_max + 12.0;
+    let shelf_first = cfg.dock_align == "end";
+    let (lo, hi) = match shelf {
+        Some(_) if shelf_first => (lo + shelf_w + 8.0, hi),
+        Some(_) => (lo, hi - shelf_w - 8.0),
+        None => (lo, hi),
+    };
     // Tiles shrink when there are many windows.
     let n = shown.len();
     let used = parts([lw, start_w, if n > 0 { 0.001 } else { 0.0 }, rw]).1;
@@ -912,6 +925,16 @@ fn render_view(a: &mut App, vi: usize) {
                 let m = mapr(u - 1.5, outer + 6.0 + (tile_max - 24.0) / 2.0, 3.0, 24.0);
                 c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::accent());
             }
+        }
+        if let Some(t) = &shelf {
+            let u = if !has_pill { pill_u(tile_max) } else if shelf_first { pu - 8.0 - shelf_w } else { pu + inner + 12.0 + 8.0 };
+            let p = mapr(u, outer, shelf_w, thick);
+            if !bar_style {
+                dock_panel(c, p, edge);
+            }
+            let on = |h: Option<Hit>| h == Some(Hit::Shelf);
+            super::shelf::draw_tile(c, p, mapr(u + 6.0, outer + 6.0, tile_max, tile_max), t, on(hover), on(pressed));
+            hits.push((p, Hit::Shelf));
         }
         if start_w > 0.0 {
             // The start button: Windows' four panes, a search glass, or the user's picture.
@@ -1236,9 +1259,9 @@ pub fn shot_drag_end() {
     });
 }
 
-/// The app tile at (`x`, `y`) in a dock's pixels (a window's or a pinned app's).
-pub fn tile_at(dock: HWND, x: i32, y: i32) -> Option<Hit> {
-    hit_at(dock, x, y).filter(|h| matches!(h, Hit::Task(_) | Hit::Pin(_)))
+/// What is at (`x`, `y`) in a dock's pixels that takes a drop: an app's tile (a window's or a pinned app's), or the shelf.
+pub fn drop_at(dock: HWND, x: i32, y: i32) -> Option<Hit> {
+    hit_at(dock, x, y).filter(|h| matches!(h, Hit::Task(_) | Hit::Pin(_) | Hit::Shelf))
 }
 
 /// Files are being dragged over this tile of a dock (lit as if hovered), or off the tiles.
@@ -1302,6 +1325,12 @@ fn on_click(hwnd: HWND, x: i32, y: i32, right: bool) {
         Hit::Search => {
             super::screens::point_at(hwnd);
             super::launcher::toggle()
+        }
+        Hit::Shelf => {
+            if let Some(r) = tile_rect(hwnd, hit) {
+                super::screens::anchor_at(hwnd, r, true);
+            }
+            if right { super::shelf::tile_menu(super::screens::panel_anchor(&[])) } else { super::shelf::toggle() }
         }
         Hit::Task(_) | Hit::Pin(_) if right => tile_menu(hwnd, hit),
         Hit::Task(h) => click_task(h),
@@ -1638,7 +1667,7 @@ fn move_tile(h: Hit, before: Option<Hit>) {
         match h {
             Hit::Pin(i) => Some(i),
             Hit::Task(w) => tiles(&a.taskbar, &pins, |_| true).into_iter().find(|t| t.is(Hit::Task(w))).and_then(|t| t.pin),
-            Hit::Search | Hit::Item(_) => None,
+            Hit::Search | Hit::Shelf | Hit::Item(_) => None,
         }
     };
     let Some((moved_pin, before_pin)) = with_app(|a| (pin_of_hit(a, h), before.and_then(|b| pin_of_hit(a, b)))) else { return };
@@ -1699,6 +1728,9 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                     };
                 }
             });
+            if hit == Some(Hit::Shelf) {
+                super::shelf::press_tile();
+            }
             // An item at the ends can be moved along the dock, to the bar, or away.
             super::topbar::tray_press(match hit {
                 Some(Hit::Item(h)) => Some(h),
@@ -1718,6 +1750,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             unsafe {
                 let _ = ReleaseCapture();
             }
+            super::shelf::release();
             let pressed = with_app(|a| a.taskbar.view(hwnd).and_then(|v| v.pressed.take())).flatten();
             gdi::invalidate(hwnd);
             if msg == WM_LBUTTONUP && (super::topbar::drag_end() || super::itemdrag::release()) {
@@ -1752,6 +1785,15 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 }
                 _ => return mouse(hwnd, WM_LBUTTONDOWN, lparam),
             }
+        }
+        // All that is on the shelf, dragged out by its tile: it is over by the time this returns.
+        WM_MOUSEMOVE if super::shelf::on_move(hwnd) => {
+            with_app(|a| {
+                if let Some(v) = a.taskbar.view(hwnd) {
+                    (v.pressed, v.hover) = (None, None);
+                }
+            });
+            gdi::invalidate(hwnd);
         }
         WM_MOUSEMOVE if super::topbar::tray_pressed() => {
             super::topbar::drag_move();
@@ -2032,7 +2074,7 @@ pub fn tile_of(exe: &str) -> Option<(i32, i32)> {
     Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
 }
 
-/// Draws it now (`selftest speed`).
+/// Draws it now, for what needs to know where things are on it (and `selftest speed`).
 pub fn draw_now() {
     with_app(render);
 }

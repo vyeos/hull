@@ -83,6 +83,8 @@ you want them.
 | **Alt+Tab** | With live previews, and <kbd>Alt</kbd> <kbd>`</kbd> for one app's windows |
 | **Snap layouts** | <kbd>Win</kbd> <kbd>Z</kbd>, or drag a window to the top |
 | **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Texts and pictures, with a preview and a search. Saved encrypted on your PC; what password managers mark private is skipped |
+| **Shelf** | Drag files onto the dock to hold them there, from as many places as you like, then drag them all out where you need them |
+| **Colour picker** | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd>. Any colour on the screen as hex, RGBA, OKLCH or HSL |
 | **Tray icons** | All your programs' icons, on the bar or behind an arrow |
 | **Volume and brightness** | A small pop-up of Hull's instead of Windows' |
 | **Trackpad** | Three-finger tap for search, four for notifications. Swipe up for Task View, three fingers sideways to switch windows, four to switch desktops |
@@ -101,6 +103,7 @@ you want them.
 | <kbd>Win</kbd> <kbd>N</kbd> | Notifications |
 | <kbd>Win</kbd> <kbd>Tab</kbd> | Task View |
 | <kbd>Win</kbd> <kbd>V</kbd> | Clipboard history |
+| <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> | Colour picker |
 | <kbd>Win</kbd> <kbd>Z</kbd> | Snap layouts |
 | <kbd>Win</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Apps on the dock |
 | <kbd>Win</kbd> <kbd>X</kbd> | Power menu |

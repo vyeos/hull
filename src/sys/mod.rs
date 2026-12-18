@@ -8,6 +8,7 @@ pub mod clip_store;
 pub mod brightness;
 pub mod bt;
 pub mod extra;
+pub mod files;
 pub mod guard;
 pub mod image;
 pub mod desktops;

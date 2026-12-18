@@ -98,6 +98,17 @@ unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     }
 }
 
+/// Something is being dragged along an edge strip: at the dock's edge, the dock comes out. Not the top bar, which has nowhere
+/// to drop it and would be in the way of what is there.
+pub fn dragged_to(x: i32, y: i32) {
+    let c = super::config::get();
+    let s = if c.dock_all_monitors { gdi::monitor_at(x, y) } else { gdi::screen() };
+    if c.dock_auto_hide && at_edge(&s, c.dock_edge, &POINT { x, y }, 2) {
+        wake();
+        poll();
+    }
+}
+
 fn edge_window() -> HWND {
     let class = gdi::register_class("HullEdge", Some(edge_proc));
     let h = super::draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
@@ -105,6 +116,7 @@ fn edge_window() -> HWND {
     unsafe {
         let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), 1, LWA_ALPHA);
     }
+    super::drop::register_strip(h);
     h
 }
 
@@ -232,7 +244,7 @@ pub fn poll() {
     with_app(|a| {
         let dragging = dragging || a.topbar.dragging();
         // The bar an open panel belongs to stays as long as the panel.
-        let panel = a.quick.pres.open || a.notif.pres.open || a.calendar.open || a.topbar.flyout_open() || a.menu.open || a.power.open;
+        let panel = a.quick.pres.open || a.notif.pres.open || a.calendar.open || a.topbar.flyout_open() || a.menu.open || a.power.open || a.shelf.open;
         let host = super::screens::host().filter(|_| panel);
         let mut held = false;
         if a.dock_reveal.enabled {

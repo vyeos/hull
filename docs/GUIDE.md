@@ -67,6 +67,8 @@ right = []
 far_left = []            # items at the far ends of its edge
 far_right = []
 start_image = ""         # a PNG, JPEG, ICO or BMP
+shelf = "auto"           # holds dragged files: auto (its tile shows while needed) | always | off
+shelf_keep = false       # true: what is dragged out of it stays on it too
 pinned = []              # programs' paths, or Store apps' IDs ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
 
 [topbar]
@@ -90,6 +92,11 @@ dnd = false              # do not disturb: notifications go quietly to the panel
 history = true           # Win+V lists what was copied
 max_entries = 200        # 10 to 1000; pinned ones do not count
 keep_days = 30           # 0: always; pinned ones stay
+
+[picker]
+format = "hex"           # how the colour picker writes a colour: hex | rgba | oklch | hsl
+left_click = "copy"      # copy (in that format) | values (shows every format) | both
+right_click = "values"   # values | copy | cancel
 
 [updates]
 automatic = false        # ask GitHub once a day, and update while nobody is at the PC
@@ -127,7 +134,7 @@ The Settings window has six pages:
 | Control centre | Which controls it has, and where its button is |
 | Notifications | Do not disturb, where notifications and volume appear |
 | Shortcuts | The trackpad's taps and swipes, and every command's keys |
-| System | What Hull replaces, starting at sign-in, the clipboard, updates, the settings file |
+| System | What Hull replaces, starting at sign-in, the clipboard, the colour picker, updates, the settings file |
 
 - **Search** (the field at the top, Ctrl+F, or just type) finds every setting, item, theme and shortcut, with its control
   right there.
@@ -190,7 +197,7 @@ the theme's corners too.
   setting allows desktop apps.
 - **Bluetooth**: scan, pair, connect, disconnect, forget. Connecting works for audio devices; others connect when used.
 - Also: app volumes and the output device, project, cast, keyboard layout, hotspot, microphone, screenshot, screen
-  recording, lock, battery, accessibility.
+  recording, colour picker, lock, battery, accessibility.
 - Right-click a control for its Windows settings page and its other choices.
 
 ## Search prefixes
@@ -322,6 +329,8 @@ saved clipboard entries come back. `--shots <folder> use-settings` tries the Set
 | `hull selftest banner` | A notification posted through Windows shows in the island with its app's logo (the test removes it again) |
 | `hull selftest notes` | A click on a notification (corner card, island, panel) brings its app to the front, whether it has to start, is behind another window or minimized, for a desktop and a Store app; a right click on a screenshot's brings up Snipping Tool (Character Map, Calculator and Snipping Tool must be closed) |
 | `hull selftest dock` | With the real mouse: a click on an app's tile minimizes its window and the next brings it back, also with two windows; a preview stays while the pointer is on it and shows its window; a desktop and a Store app open in front, from a pin and from search (Character Map and Calculator must be closed) |
+| `hull selftest shelf` | With the real mouse: files, and things that are no files yet, dragged from another program onto the shelf, also with the dock hidden, and all of them out again; nothing comes out when it is off |
+| `hull selftest picker` | With the real mouse: the pointer is the dropper, the glass is really seen over everything and zooms, colours picked to the pixel with either button, several kept with Shift, the preferred value and the others copied, Esc stops it (copying is tried only when the clipboard holds plain text, which is put back) |
 | `hull selftest swipes` | Swipes of three and four fingers, from the moment Hull has understood them: the switcher held open and picked from, Task View, the desktop and back, the desktops; Windows' own actions for them are set aside in Explorer and put back |
 | `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
 
@@ -389,7 +398,35 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
 - **Hide minimized windows** (`[dock] hide_minimized`, off by default): the dock leaves them out. Alt+Tab and Task View
   still have them, and so does the menu of their app's tile. A click on a pinned app brings its minimized window back.
 - **Drag a tile** to reorder. **Drag files onto a tile**: held there a moment, its window comes forward; dropped, the
-  files open in that app.
+  files open in that app. A hidden dock comes out when something is dragged to its edge.
+
+## The shelf
+
+- **Drag files, folders or pictures onto the dock** and a tile comes out beside the apps. Let go there and they wait,
+  also when they come one by one from different places. A picture dragged out of a browser waits as a file.
+- **Drag the tile** into another window to take everything there at once. Click it to see what it holds: drag one out,
+  Ctrl+click several, or copy them (Ctrl+C) and paste them anywhere. Ctrl+V puts copied files on it.
+- **The files stay where they are** until you drop them somewhere; taking one off the shelf deletes nothing. What you
+  drag out leaves the shelf, unless Settings > Layout > *Keep what I drag out* is on.
+- Files still wait there after Hull restarts. Only what had no file of its own is kept by Hull, in
+  `%LOCALAPPDATA%\Hull\shelf`, and cleared away at a later start, once it has left the shelf.
+- **To turn it off**: Settings > Layout > *Hold dragged files* > Off (`[dock] shelf = "off"`). "Always" keeps the tile there.
+
+## The colour picker
+
+- **Win+Shift+C**, or "colour picker" in the search. The screen holds still and the pointer becomes a dropper. A round
+  glass beside it shows each pixel big on a grid, the one you would pick framed, and the colour in your preferred format.
+  The wheel (or + and -) shows pixels bigger or smaller.
+- **A left click** copies the colour in that format; nothing opens. **A right click** opens a small window with hex, RGBA,
+  OKLCH and HSL. The arrow keys move one pixel (with Shift, ten), Enter is a left click, Esc stops.
+- **Several at once**: hold Shift and click each colour; the kept ones line up under the glass, and Backspace takes the
+  last one away. The next click without Shift ends it: all of them are copied, one on a line, or open in the window, where
+  *Copy all* does the same.
+- **In the window**, click a value to copy it, or press 1 to 4. Space picks another colour. A colour on the screen is never
+  see-through, so RGBA always ends in 1.
+- **Settings > System > Colour picker** has the preferred format and what each button does: copy, show all of them, or
+  (left) both or (right) cancel. In the file: `[picker] format`, `left_click`, `right_click`.
+- It can have a button on the bar, the dock or in the control centre, and other keys in Settings > Shortcuts.
 
 ## Pinned apps, the tile menu, badges
 

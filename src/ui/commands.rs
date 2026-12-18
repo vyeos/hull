@@ -33,13 +33,14 @@ const CAPTURE: &str = "Capture";
 const HULL: &str = "Hull";
 const POWER: &str = "Power";
 
-pub const COMMANDS: [Command; 63] = [
+pub const COMMANDS: [Command; 65] = [
     cmd(OPEN, "search", "Search", icon::SEARCH, &["Win", "Win+S", "Win+R"]),
     cmd(OPEN, "commands", "Search commands", icon::SEARCH, &[]),
     cmd(OPEN, "control", "Control centre", icon::CONTROLS, &["Win+A"]),
     cmd(OPEN, "notifications", "Notifications", icon::BELL, &["Win+N"]),
     cmd(OPEN, "calendar", "Calendar", icon::CLOCK, &[]),
     cmd(OPEN, "clipboard", "Clipboard history", icon::CLIPBOARD, &["Win+V"]),
+    cmd(OPEN, "shelf", "Shelf", icon::SHELF, &[]),
     cmd(OPEN, "overview", "Task View", icon::GRID, &["Win+Tab"]),
     cmd(OPEN, "files", "File manager", icon::FOLDER, &["Win+E"]),
     cmd(OPEN, "wifi-networks", "Wi-Fi networks", icon::WIFI, &[]),
@@ -86,6 +87,7 @@ pub const COMMANDS: [Command; 63] = [
     cmd(SOUND, "previous", "Previous track", icon::PREV, &[]),
     cmd(CAPTURE, "screenshot", "Screenshot", icon::CROP, &[]),
     cmd(CAPTURE, "record", "Record the screen", icon::RECORD, &[]),
+    cmd(CAPTURE, "color-picker", "Colour picker", icon::DROPPER, &["Win+Shift+C"]),
     cmd(HULL, "settings", "Hull settings", icon::SLIDERS, &[]),
     cmd(HULL, "shortcuts", "Hull's shortcuts", icon::KEYBOARD, &[]),
     cmd(HULL, "next-theme", "Next theme", icon::CONTRAST, &[]),
@@ -111,6 +113,8 @@ pub fn is_open(id: &str) -> Option<bool> {
             "control" | "wifi-networks" | "bluetooth-devices" | "mixer" | "project" | "keyboard" => a.quick.pres.open,
             "notifications" => a.notif.pres.open,
             "calendar" => a.calendar.open,
+            "shelf" => a.shelf.open,
+            "color-picker" => a.picker.open || a.picker.picking(),
             "overview" => a.overview.open,
             "power-menu" => a.power.open,
             _ => return None,
@@ -133,6 +137,8 @@ pub fn run(id: &str) -> bool {
         "notifications" => notif::toggle_panel(),
         "calendar" => super::calendar::toggle(),
         "clipboard" => super::clipboard::toggle(),
+        "shelf" => super::shelf::toggle(),
+        "color-picker" => super::picker::toggle(),
         "overview" => super::overview::toggle(),
         "files" => super::opening::start("files", Default::default(), || {
             sys::apps::open_file_manager();
@@ -305,10 +311,12 @@ pub fn keys_of(c: &Config, cmd: &Command) -> Vec<u32> {
     }
 }
 
-/// Every shortcut in use: chord and command. Win+V is Hull's only while it keeps a clipboard history. Pure.
+/// Every shortcut in use: chord and command. One the user gave a command stays with it, also when a new command comes with
+/// the same. Win+V is Hull's only while it keeps a clipboard history. Pure.
 pub fn bindings(c: &Config) -> Vec<(u32, &'static str)> {
     let mut out: Vec<(u32, &'static str)> = Vec::new();
-    for cmd in &COMMANDS {
+    let own = |cmd: &&Command| c.keys.iter().any(|k| k.0 == cmd.id);
+    for cmd in COMMANDS.iter().filter(own).chain(COMMANDS.iter().filter(|x| !own(x))) {
         if cmd.id == "clipboard" && !c.clipboard_history {
             continue;
         }
@@ -391,6 +399,11 @@ mod tests {
         set_keys(&mut c, "calendar", vec![]);
         set_keys(&mut c, "notifications", vec![n]);
         assert!(c.keys.is_empty());
+        // One a later command comes with.
+        let p = parse_chord("Win+Shift+C").unwrap();
+        assert!(bindings(&c).contains(&(p, "color-picker")));
+        c.keys = vec![("quit".into(), vec!["Win+Shift+C".into()])];
+        assert!(bindings(&c).contains(&(p, "quit")));
         c.clipboard_history = false;
         assert!(!bindings(&c).iter().any(|b| b.1 == "clipboard"));
     }

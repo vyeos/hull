@@ -254,6 +254,7 @@ fn spec(v: &View, id: &str) -> Spec {
         "keyboard" => s(icon::KEYBOARD, v.layout.as_ref().map(|l| l.short.clone()).unwrap_or_default(), false),
         "screenshot" => s(icon::CROP, "Choose area".into(), false),
         "record" => s(icon::RECORD, "Snipping Tool".into(), false),
+        "color-picker" => s(icon::DROPPER, "Any colour".into(), false),
         "lock" => s(icon::LOCK, "Now".into(), false),
         "accessibility" => s(icon::PERSON, "Windows".into(), false),
         "battery" => {

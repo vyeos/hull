@@ -62,7 +62,7 @@ fn state() -> String {
     let c = config::get();
     let (dock_empty, bar_empty) = config::empty();
     with_app(|a| {
-        let open = [("search", a.launcher.open), ("control", a.quick.pres.open), ("notifications", a.notif.pres.open), ("calendar", a.calendar.open), ("tray", a.topbar.flyout_open()), ("overview", a.overview.open), ("power-menu", a.power.open)];
+        let open = [("search", a.launcher.open), ("control", a.quick.pres.open), ("notifications", a.notif.pres.open), ("calendar", a.calendar.open), ("tray", a.topbar.flyout_open()), ("overview", a.overview.open), ("power-menu", a.power.open), ("shelf", a.shelf.open), ("color-picker", a.picker.open || a.picker.picking())];
         J::obj([
             ("version", J::s(env!("CARGO_PKG_VERSION"))),
             ("pid", J::N(std::process::id() as f64)),

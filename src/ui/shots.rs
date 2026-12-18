@@ -1,6 +1,6 @@
 //! `hull --shots <folder> [part]`: opens each of Hull's windows in turn and saves a picture of that window alone, then quits. For
 //! checking the design without capturing the rest of the screen. Layered windows are saved from the picture Hull drew;
-//! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "clipboard", "settings",
+//! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "clipboard", "shelf", "picker", "settings",
 //! "themes", "apps", "notes", "view", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -44,6 +44,9 @@ enum Win {
     Power,
     Overview,
     Clip,
+    Shelf,
+    Lens,
+    Picker,
     Calendar,
     Peek,
     Menu,
@@ -720,6 +723,96 @@ fn search_steps() -> Vec<Step> {
     v
 }
 
+/// The colour picker: its glass over a made-up picture, in the middle and in a corner, and the values of two colours.
+fn picker_steps() -> Vec<Step> {
+    use super::picker::{self, shot_dropper, shot_lens, shot_panel};
+    const SOME: [u32; 5] = [0xb4340f, 0xf59e0b, 0xfdf6e3, 0x2dd4bf, 0x1c1c1e];
+    vec![
+        step_(&[], || shot_lens(false, 2, &[])),
+        step_(&[(Win::Lens, "picker-glass")], || {}),
+        step_(&[], || shot_lens(false, 0, &[0xb4340f])),
+        step_(&[(Win::Lens, "picker-glass-far")], || {}),
+        step_(&[], || shot_lens(false, 5, &SOME)),
+        step_(&[(Win::Lens, "picker-glass-near")], || {}),
+        step_(&[], || shot_panel(&SOME)),
+        step_(&[(Win::Picker, "picker-several")], || {}),
+        step_(&[], picker::close),
+        step_(&[], shot_dropper),
+        step_(&[(Win::Lens, "picker-pointer")], || {}),
+        step_(&[], || {
+            look(|c| c.picker_format = "oklch".into())();
+            shot_lens(true, 2, &[]);
+        }),
+        step_(&[(Win::Lens, "picker-glass-corner")], || {}),
+        step_(&[], || shot_panel(&[0x2dd4bf])),
+        step_(&[(Win::Picker, "picker-values")], || {}),
+        step_(&[], || shot_panel(&[0x1c1c1e])),
+        step_(&[(Win::Picker, "picker-values-dark")], || {}),
+        step_(&[], || {
+            picker::close();
+            look(|c| (c.background, c.foreground) = (0xf7f5f0, 0x1c1c1e))();
+            shot_panel(&[0xfdf6e3]);
+        }),
+        step_(&[(Win::Picker, "picker-values-light")], || {}),
+        step_(&[], || {
+            picker::close();
+            look(|_| {})();
+            super::settings::open();
+        }),
+        step_(&[], || super::settings::shot("find:color picker", 0.0)),
+        step_(&[(Win::Settings, "picker-settings")], || {}),
+    ]
+}
+
+/// The shelf with files of this repository: offered to a drag, holding one and several, its panel, its menu, every edge.
+fn shelf_steps() -> Vec<Step> {
+    use super::shelf::{self, shot, shot_select};
+    const ONE: [&str; 1] = [concat!(env!("CARGO_MANIFEST_DIR"), "\\media\\apps\\reading.png")];
+    const SOME: [&str; 6] = [
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\README.md"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\Cargo.toml"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\docs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\assets\\hull-256.png"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\media\\apps\\playing.png"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "\\media\\apps\\viewing.png"),
+    ];
+    let mut v = vec![
+        step_(&[(Win::Dock, "shelf-none")], look(|_| {})),
+        step_(&[(Win::Dock, "shelf-offered")], || shot(&[], true)),
+        step_(&[], || shot(&ONE, false)),
+        step_(&[(Win::Dock, "shelf-one")], || {}),
+        step_(&[(Win::Dock, "shelf-offered-one")], || shot(&ONE, true)),
+        step_(&[], || {
+            shot(&SOME, false);
+            shelf::open();
+        }),
+        step_(&[(Win::SceneBottom, "shelf-panel")], || {}),
+        step_(&[(Win::Shelf, "shelf-selected")], shot_select),
+        step_(&[(Win::Shelf, "shelf-empty")], || shot(&[], false)),
+    ];
+    for e in [config::Edge::Left, config::Edge::Right, config::Edge::Top] {
+        v.push(step_(&[], move || {
+            shelf::close();
+            look(move |c| c.set_edge(true, e))();
+            shot(&SOME, false);
+        }));
+        v.push(step_(&[(Win::Scene, &format!("shelf-{}", e.name()))], shelf::open));
+    }
+    v.push(step_(&[], || {
+        shelf::close();
+        look(|c| {
+            c.dock_style = "bar".into();
+            c.dock_align = "end".into();
+        })();
+    }));
+    v.push(step_(&[(Win::Dock, "shelf-bar-end")], || {}));
+    v.push(step_(&[(Win::Dock, "shelf-off")], look(|c| c.dock_shelf = "off".into())));
+    v.push(step_(&[], super::settings::open));
+    v.push(step_(&[], || super::settings::shot("find:shelf", 0.0)));
+    v.push(step_(&[(Win::Settings, "shelf-settings")], || {}));
+    v
+}
+
 /// The clipboard's panel with sample entries: what a text can be, a picture, a search, the question, then the same entries in
 /// the search palette and in Settings.
 fn clipboard_steps() -> Vec<Step> {
@@ -857,6 +950,8 @@ pub fn step() {
                 "round" => hint_steps(),
                 "search" => search_steps(),
                 "clipboard" => clipboard_steps(),
+                "shelf" => shelf_steps(),
+                "picker" => picker_steps(),
                 "settings" => settings_steps(),
                 "themes" => theme_steps(),
                 // Nothing but the dock and the bar, as the settings have them, for measuring.
@@ -900,11 +995,14 @@ pub fn step() {
                 Win::Power => with_app(|a| a.power.hwnd).unwrap_or_default(),
                 Win::Overview => with_app(|a| a.overview.hwnd).unwrap_or_default(),
                 Win::Clip => with_app(|a| a.clip.hwnd).unwrap_or_default(),
+                Win::Shelf => with_app(|a| a.shelf.hwnd).unwrap_or_default(),
+                Win::Lens => super::picker::windows().unwrap_or_default().1,
+                Win::Picker => super::picker::windows().unwrap_or_default().2,
                 Win::Calendar => with_app(|a| a.calendar.hwnd).unwrap_or_default(),
                 Win::Peek => with_app(|a| a.peek.hwnd).unwrap_or_default(),
                 Win::Menu => with_app(|a| a.menu.hwnd).unwrap_or_default(),
                 Win::SceneTop | Win::SceneBottom | Win::Scene => {
-                    let wins = with_app(|a| vec![a.taskbar.hwnd, a.peek.hwnd, a.topbar.hwnd, a.island.hwnd, a.osd.hwnd, a.toast.hwnd, a.menu.hwnd, a.notif.panel, a.calendar.hwnd, a.quick.hwnd, a.topbar.flyout_hwnd(), a.ghost.hwnd, a.power.hwnd]).unwrap_or_default();
+                    let wins = with_app(|a| vec![a.taskbar.hwnd, a.peek.hwnd, a.topbar.hwnd, a.island.hwnd, a.osd.hwnd, a.toast.hwnd, a.menu.hwnd, a.notif.panel, a.calendar.hwnd, a.quick.hwnd, a.topbar.flyout_hwnd(), a.ghost.hwnd, a.power.hwnd, a.shelf.hwnd]).unwrap_or_default();
                     save_scene(&wins, win, &out, &name);
                     continue;
                 }

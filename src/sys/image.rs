@@ -173,6 +173,27 @@ pub fn shell_item(parse_name: &str, max: u32) -> Option<Arc<Image>> {
     }
 }
 
+/// What a file looks like: its own picture (a photo, a video, a page) and true, else its program's icon.
+pub fn thumbnail(path: &str, max: u32) -> Option<(Arc<Image>, bool)> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY};
+    unsafe {
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&windows::core::HSTRING::from(path), None).ok()?;
+        let size = SIZE { cx: max as i32, cy: max as i32 };
+        let (hbm, own) = match f.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) {
+            Ok(h) => (h, true),
+            Err(_) => (f.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?, false),
+        };
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let read = |alpha| from_source(&wic, &wic.CreateBitmapFromHBITMAP(hbm, Default::default(), alpha).ok()?.into(), max);
+        // Some say nothing of how see-through they are: not at all.
+        let img = read(WICBitmapUseAlpha).filter(|i| i.px.chunks_exact(4).any(|p| p[3] != 0)).or_else(|| read(WICBitmapIgnoreAlpha));
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(hbm.into());
+        // One with see-through parts (a folder, a logo) has a shape of its own, as an icon has.
+        img.map(|i| (own && i.px.chunks_exact(4).all(|p| p[3] == 255), i)).map(|(own, i)| (i, own))
+    }
+}
+
 /// A picture as an icon, which the caller owns.
 pub fn to_icon(i: &Image) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};

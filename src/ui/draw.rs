@@ -528,6 +528,10 @@ pub mod icon {
     pub const UNDO: &str = "M9 14L4 9L9 4 M4 9H14.5A5.5 5.5 0 0 1 14.5 20H11";
     pub const RESET: &str = "M5 12a7 7 0 1 0 2.1-5 M5 4.5V8h3.5";
     pub const TRASH: &str = "M5 7h14 M10 4.5h4 M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.5h5.4a1.5 1.5 0 0 0 1.5-1.5L17 7 M10.5 11v5.5M13.5 11v5.5";
+    /// A tray, and something coming down into it.
+    /// The colour picker.
+    pub const DROPPER: &str = "M12.9 7.7l3.4-3.4a2.4 2.4 0 0 1 3.4 3.4l-3.4 3.4 M11.3 6.1l6.6 6.6 M13.2 8L5.8 15.4a2.6 2.6 0 0 0-.8 1.9V19h1.700a2.6 2.6 0 0 0 1.9-.8L16 10.800 M5 19l-1.400 1.400";
+    pub const SHELF: &str = "M4 13.5h4l1.5 2.500h5L16 13.500h4V17a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17z M12 3.500v7.500 M8.800 8l3.200 3.200L15.200 8";
     pub const DOCK: &str = "M3.5 15.5h17a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M6 9.5h3.5V13H6z M10.25 9.5h3.5V13h-3.5z M14.5 9.5H18V13h-3.5z";
     pub const BAR: &str = "M3.5 4.5h17a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z M5 11h14v9H5z";
 }
@@ -1017,7 +1021,21 @@ fn recolour(px: &[u8], from: u32, to: u32) -> Vec<u8> {
 }
 
 /// Hull's logo as a window icon, `px` pixels square, in the settings' icon colour (for the title, dock and Alt+Tab).
-pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+pub fn keel_icon(px: i32) -> Option<HICON> {
+    draw_icon(px, 1.0, None, |c| {
+        let pad = (px as f32 * 0.04).max(0.5);
+        c.keel(R::new(pad, pad, px as f32 - pad * 2.0, px as f32 - pad * 2.0), theme::icon());
+    })
+}
+
+/// A pointer drawn by `f` at `scale`, `size` DIPs square; `hot` is the place in it that points. Whoever has it destroys it.
+pub fn pointer(size: f32, scale: f32, hot: (f32, f32), f: impl FnOnce(&mut Canvas)) -> Option<HCURSOR> {
+    let d = |v: f32| (v * scale) as u32;
+    draw_icon((size * scale).ceil() as i32, scale, Some((d(hot.0), d(hot.1))), f).map(|i| HCURSOR(i.0))
+}
+
+/// An icon, or with a `hot` place in pixels a pointer, `px` pixels square.
+fn draw_icon(px: i32, scale: f32, hot: Option<(u32, u32)>, f: impl FnOnce(&mut Canvas)) -> Option<HICON> {
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -1031,8 +1049,8 @@ pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HIC
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: ON_THE_CPU,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
+            dpiX: 96.0 * scale,
+            dpiY: 96.0 * scale,
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
@@ -1044,9 +1062,8 @@ pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HIC
             let mut bitmaps = HashMap::new();
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: 1.0 };
-            let pad = (px as f32 * 0.04).max(0.5);
-            c.keel(R::new(pad, pad, px as f32 - pad * 2.0, px as f32 - pad * 2.0), theme::icon());
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale };
+            f(&mut c);
             rt.EndDraw(None, None).ok()
         })();
         SelectObject(dc, old);
@@ -1064,7 +1081,8 @@ pub fn keel_icon(px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HIC
             }
         }
         let mask = CreateBitmap(px, px, 1, 1, None);
-        let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bmp };
+        let (x, y) = hot.unwrap_or_default();
+        let info = ICONINFO { fIcon: hot.is_none().into(), xHotspot: x, yHotspot: y, hbmMask: mask, hbmColor: bmp };
         let icon = CreateIconIndirect(&info).ok();
         let _ = DeleteObject(mask.into());
         let _ = DeleteObject(bmp.into());

@@ -65,8 +65,8 @@ pub enum Hit {
 }
 
 /// The control centre's controls that can sit on the bar (or the dock), and their icons.
-pub const BAR_CONTROLS: [&str; 17] = [
-    "wifi", "bluetooth", "airplane", "dnd", "dark", "nightlight", "volume", "brightness", "mic", "mixer", "project", "cast", "keyboard", "hotspot", "screenshot", "record", "lock",
+pub const BAR_CONTROLS: [&str; 18] = [
+    "wifi", "bluetooth", "airplane", "dnd", "dark", "nightlight", "volume", "brightness", "mic", "mixer", "project", "cast", "keyboard", "hotspot", "screenshot", "record", "color-picker", "lock",
 ];
 
 fn ctl_id(name: &str) -> Option<&'static str> {
@@ -122,6 +122,7 @@ pub fn icon_of(item: &str) -> &'static str {
         "hotspot" => icon::HOTSPOT,
         "screenshot" => icon::CROP,
         "record" => icon::RECORD,
+        "color-picker" => icon::DROPPER,
         "lock" => icon::LOCK,
         "battery" => icon::BATTERY,
         "accessibility" => icon::PERSON,

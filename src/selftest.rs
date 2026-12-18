@@ -11,6 +11,10 @@
 //!   look; and how long the UI thread is ever busy while nothing is asked of it. Takes nothing over.
 //! - `dock`: with the real mouse, a click on a tile minimizes and brings back, previews stay and show their window, and
 //!   apps started from a pin or from search open in front.
+//! - `shelf`: with the real mouse, files and things that are no files yet are dragged from another program onto the shelf,
+//!   also with the dock hidden, and all of them out again into that program.
+//! - `picker`: with the real mouse, a colour is picked from a window of known colours, and copied (only when the clipboard
+//!   holds nothing but plain text, which is put back).
 //! - `banner`: Hull runs with banners on; a test notification is posted through Windows, Hull's banner must show it; the
 //!   notification is removed again.
 //! - `notes`: a click on a notification brings its app to the front, from each place one shows and whether the app runs, is
@@ -23,7 +27,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetStockObject, HBRUSH, WHITE_BRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -148,6 +152,9 @@ pub fn run(part: &str, args: &[String]) {
         "panels" => panels(),
         "speed" => speed(),
         "dock" => dock(),
+        "shelf" => shelf(),
+        "shelf-client" => shelf_client(),
+        "picker" => picker(),
         "swipes" => swipes(),
         "show-desktop" => {
             unsafe {
@@ -156,7 +163,7 @@ pub fn run(part: &str, args: &[String]) {
             show_desktop_check(HWND::default());
             finish();
         }
-        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | swipes | speed"),
+        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | swipes | dock | shelf | picker | speed"),
     }
 }
 
@@ -1490,6 +1497,510 @@ fn swipes() {
     finish();
 }
 
+/// Moves the real pointer to a place on the main screen, pressing or letting go there.
+fn point(x: i32, y: i32, flags: MOUSE_EVENT_FLAGS) {
+    unsafe {
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let mi = MOUSEINPUT { dx: (x * 65536 + w / 2) / w, dy: (y * 65536 + h / 2) / h, dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dwExtraInfo: sys::keys::TEST_MARK, ..Default::default() };
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Where the other program's window is, and the height of each of its parts: files, promised files, another file, the place
+/// to drop.
+const CLIENT: (i32, i32, i32) = (900, 300, 120);
+
+/// Files of the test's own, away from the temporary folder (what is there is copied).
+fn shelf_files() -> Vec<String> {
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("hull-shelf-test"))).unwrap_or_default();
+    let _ = std::fs::create_dir_all(dir.join("folder"));
+    ["one.txt", "two words.txt", "three.txt"]
+        .iter()
+        .map(|n| {
+            let _ = std::fs::write(dir.join(n), n);
+            dir.join(n)
+        })
+        .chain([dir.join("folder")])
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The other program: a window to drag out of, and to drop on.
+fn shelf_client() {
+    use windows::Win32::Foundation::{DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, POINTL, S_OK};
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+    use windows::core::{BOOL, HRESULT, Ref, implement};
+
+    /// Two files that are nowhere on the disk, as a browser or a mail program has them: one in memory, one in a stream.
+    #[implement(IDataObject)]
+    struct Promises;
+    const BODIES: [&[u8]; 2] = [b"in memory", b"in a stream"];
+
+    fn memory(b: &[u8]) -> HGLOBAL {
+        unsafe {
+            let g = GlobalAlloc(GMEM_MOVEABLE, b.len()).expect("memory");
+            std::ptr::copy_nonoverlapping(b.as_ptr(), GlobalLock(g) as *mut u8, b.len());
+            let _ = GlobalUnlock(g);
+            g
+        }
+    }
+
+    impl Promises_Impl {
+        fn format(f: &FORMATETC) -> (bool, bool) {
+            let is = |n| f.cfFormat as u32 == unsafe { RegisterClipboardFormatW(n) };
+            (is(w!("FileGroupDescriptorW")), is(w!("FileContents")))
+        }
+    }
+
+    impl IDataObject_Impl for Promises_Impl {
+        fn GetData(&self, f: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            let f = unsafe { &*f };
+            let mut m = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+            match Self::format(f) {
+                (true, _) => {
+                    let mut b = 2u32.to_le_bytes().to_vec();
+                    for (name, body) in ["web picture.png", "letter.pdf"].iter().zip(BODIES) {
+                        let mut one = vec![0u8; 592];
+                        one[0] = 0x40;
+                        one[68] = body.len() as u8;
+                        for (i, c) in name.encode_utf16().enumerate() {
+                            one[72 + i * 2..74 + i * 2].copy_from_slice(&c.to_le_bytes());
+                        }
+                        b.extend(one);
+                    }
+                    m.u.hGlobal = memory(&b);
+                }
+                (_, true) if f.lindex == 0 => m.u.hGlobal = memory(BODIES[0]),
+                (_, true) => {
+                    m.tymed = TYMED_ISTREAM.0 as u32;
+                    m.u.pstm = std::mem::ManuallyDrop::new(unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(BODIES[1])) });
+                }
+                _ => return Err(DV_E_FORMATETC.into()),
+            }
+            Ok(m)
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn QueryGetData(&self, f: *const FORMATETC) -> HRESULT {
+            if Self::format(unsafe { &*f }) == (false, false) { DV_E_FORMATETC } else { S_OK }
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            DATA_S_SAMEFORMATETC
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> windows::core::Result<u32> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+    }
+
+    #[implement(IDropSource)]
+    struct Source;
+    impl IDropSource_Impl for Source_Impl {
+        fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+            if esc.as_bool() { DRAGDROP_S_CANCEL } else if keys.0 & MK_LBUTTON.0 == 0 { DRAGDROP_S_DROP } else { S_OK }
+        }
+        fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+            DRAGDROP_S_USEDEFAULTCURSORS
+        }
+    }
+
+    #[implement(IDropTarget)]
+    struct Here;
+    impl IDropTarget_Impl for Here_Impl {
+        fn DragEnter(&self, _: Ref<IDataObject>, k: MODIFIERKEYS_FLAGS, p: &POINTL, e: *mut DROPEFFECT) -> windows::core::Result<()> {
+            self.DragOver(k, p, e)
+        }
+        fn DragOver(&self, _: MODIFIERKEYS_FLAGS, p: &POINTL, e: *mut DROPEFFECT) -> windows::core::Result<()> {
+            unsafe {
+                *e = if p.y > CLIENT.1 + CLIENT.2 * 3 { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            }
+            Ok(())
+        }
+        fn DragLeave(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> windows::core::Result<()> {
+            for f in d.as_ref().map(sys::files::files_of).unwrap_or_default() {
+                println!("got {f}");
+            }
+            println!("dropped");
+            let _ = std::io::stdout().flush();
+            unsafe {
+                *e = DROPEFFECT_COPY;
+            }
+            Ok(())
+        }
+    }
+
+    unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_LBUTTONDOWN {
+            let files = shelf_files();
+            match util::lparam_point(l).1 / CLIENT.2 {
+                // From two places at once: a file and a folder.
+                0 => _ = sys::files::drag(h, &[files[0].clone(), files[3].clone()]),
+                1 => {
+                    let (d, s): (IDataObject, IDropSource) = (Promises.into(), Source.into());
+                    let mut e = DROPEFFECT_NONE;
+                    let r = unsafe { DoDragDrop(&d, &s, DROPEFFECT_COPY, &mut e) };
+                    println!("promised: {r:?} {}", e.0);
+                }
+                _ => _ = sys::files::drag(h, &files[1..3]),
+            }
+            return LRESULT(0);
+        }
+        if m == WM_DESTROY {
+            unsafe { PostQuitMessage(0) }
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = OleInitialize(None);
+        let h = make_window(w!("HullShelfClient"), w!("Hull shelf test"), Some(proc_), WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, (CLIENT.0, CLIENT.1, 360, CLIENT.2 * 4));
+        let t: IDropTarget = Here.into();
+        RegisterDragDrop(h, &t).expect("a place to drop");
+        println!("ready");
+        let _ = std::io::stdout().flush();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Asks the UI thread.
+fn ask<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    ui::ui_call(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// The clipboard's text, when that is all there is: plain, not marked private. Nothing on it is no text.
+fn only_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EnumClipboardFormats, GetClipboardFormatNameW, OpenClipboard};
+    let plain = unsafe {
+        OpenClipboard(None).map_err(|e| crate::log!("selftest: the clipboard does not open: {e}")).ok()?;
+        let mut f = EnumClipboardFormats(0);
+        let (mut plain, empty) = (true, f == 0);
+        while f != 0 {
+            // Text in its three encodings, and the language it is in.
+            // Beside them, what browsers and Windows note about where it is from; nobody pastes that.
+            plain &= matches!(f, 1 | 7 | 13 | 16) || {
+                let mut b = [0u16; 64];
+                let n = GetClipboardFormatNameW(f, &mut b).max(0) as usize;
+                let name = String::from_utf16_lossy(&b[..n]);
+                name.starts_with("Chromium internal source") || ["CanIncludeInClipboardHistory", "DataObject", "Ole Private Data"].contains(&name.as_str())
+            };
+            f = EnumClipboardFormats(f);
+        }
+        let _ = CloseClipboard();
+        if empty {
+            return Some(String::new());
+        }
+        plain
+    };
+    match sys::clip::read() {
+        Some(sys::clip::Copied::Text { text, .. }) if plain => Some(text),
+        _ => None,
+    }
+}
+
+/// A colour picked off the screen, with the real mouse.
+fn picker() {
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, FillRect, GetDC, ReleaseDC};
+    const COLOURS: [u32; 2] = [0x2dd4bf, 0xb4340f];
+    const AT: (i32, i32, i32) = (700, 300, 200);
+    /// Two squares side by side, each of one colour.
+    unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_ERASEBKGND {
+            unsafe {
+                let dc = GetDC(Some(h));
+                for (i, c) in COLOURS.iter().enumerate() {
+                    let bgr = (c & 0xFF) << 16 | (c & 0xFF00) | c >> 16;
+                    let x = AT.2 * i as i32;
+                    FillRect(dc, &RECT { left: x, top: 0, right: x + AT.2, bottom: AT.2 }, CreateSolidBrush(COLORREF(bgr)));
+                }
+                ReleaseDC(Some(h), dc);
+            }
+            return LRESULT(1);
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let driver = std::thread::spawn(|| {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        ask(|| {
+            make_window(w!("HullPickerTest"), w!("Hull picker test"), Some(proc_), WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, (AT.0, AT.1, AT.2 * 2, AT.2));
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let shown = |h: HWND| ui::gdi::visible(h);
+        let windows = || ask(|| ui::picker::windows().map(|w| [w.0.0 as isize, w.1.0 as isize, w.2.0 as isize])).flatten().unwrap_or_default().map(|h| HWND(h as *mut _));
+        let [stage, lens, panel] = windows();
+        let press = |x: i32, y: i32, right: bool| {
+            let (down, up) = if right { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+            point(x, y, Default::default());
+            std::thread::sleep(Duration::from_millis(80));
+            point(x, y, down);
+            std::thread::sleep(Duration::from_millis(50));
+            point(x, y, up);
+        };
+        let click = |x: i32, y: i32| press(x, y, false);
+        let clicks = |left: &'static str, right: &'static str| {
+            ask(move || {
+                let c = ui::config::Config { picker_format: "oklch".into(), picker_left: left.into(), picker_right: right.into(), ..Default::default() };
+                ui::config::preview(&c);
+            });
+        };
+        clicks("values", "values");
+        let begin = || {
+            ask(|| ui::commands::run("color-picker"));
+            wait_until(2000, || shown(stage) && shown(lens))
+        };
+        for (i, want) in COLOURS.into_iter().enumerate() {
+            let began = begin();
+            std::thread::sleep(Duration::from_millis(200));
+            if i == 0 {
+                point(AT.0 + 40, AT.1 + 40, Default::default());
+                std::thread::sleep(Duration::from_millis(200));
+                let mut now = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+                let mut about = ICONINFO::default();
+                unsafe {
+                    let _ = GetCursorInfo(&mut now);
+                    let _ = GetIconInfo(now.hCursor.into(), &mut about);
+                }
+                let ours = ask(ui::picker::dropper).unwrap_or(0);
+                // It points with its middle.
+                let r = ui::gdi::window_rect(lens);
+                let near = r.right > AT.0 && r.left < AT.0 + 120;
+                check("the pointer is the dropper, with the glass beside it", ours != 0 && now.hCursor.0 as isize == ours && about.xHotspot > 0 && about.xHotspot == about.yHotspot && near, format!("the dropper {}, points at {}, {}", now.hCursor.0 as isize == ours, about.xHotspot, about.yHotspot));
+            }
+            if i == 0 {
+                let seen = ask(ui::picker::glass_seen).unwrap_or(0.0);
+                check("the glass is on the screen, over everything", seen > 0.98, format!("{:.1}% of it", seen * 100.0));
+            }
+            // The last pixel of one square, or the first of the other.
+            press(AT.0 + AT.2 - 1 + i as i32, AT.1 + 50, i == 1);
+            let opened = wait_until(2000, || shown(panel) && !shown(stage) && !shown(lens));
+            let got = ask(ui::picker::picked_last).unwrap_or_default();
+            check(&format!("#{want:06x} is picked to the pixel with the {} button", ["left", "right"][i]), began && opened && got == want, format!("began {began}, values shown {opened}, picked #{got:06x}"));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+
+        // The values, copied with a click on each.
+        let plain = ask(only_text).flatten();
+        match plain {
+            Some(before) => {
+                let r = ui::gdi::window_rect(panel);
+                let mut good = Vec::new();
+                for (k, (name, v)) in ui::picker::values(COLOURS[1]).into_iter().enumerate() {
+                    let (x, y) = ask(move || ui::picker::place_of(k)).flatten().unwrap_or_default();
+                    click(r.left + x, r.top + y);
+                    std::thread::sleep(Duration::from_millis(250));
+                    let now = ask(only_text).flatten().unwrap_or_default();
+                    good.push((now == v, format!("{name}: {now}")));
+                }
+                // Straight from the screen: nothing opens.
+                clicks("copy", "cancel");
+                begin();
+                std::thread::sleep(Duration::from_millis(200));
+                click(AT.0 + 20, AT.1 + 50);
+                std::thread::sleep(Duration::from_millis(400));
+                let now = ask(only_text).flatten().unwrap_or_default();
+                let none = !shown(panel) && !shown(stage) && !shown(lens);
+                check("a click on the colour copies it in the preferred format", none && now == ui::picker::values(COLOURS[0])[2].1, format!("{now}, nothing open {none}"));
+                check("a click on a value copies it", good.iter().all(|g| g.0), good.iter().map(|g| g.1.as_str()).collect::<Vec<_>>().join(", "));
+                ask(move || sys::clip::write(ours(w!("HullTaskbar")), &before));
+            }
+            None => println!("copying was not tried: the clipboard holds more than plain text"),
+        }
+
+        // Two kept with Shift: the pointer stays a dropper between them.
+        clicks("values", "values");
+        begin();
+        std::thread::sleep(Duration::from_millis(200));
+        key(0x10, false);
+        click(AT.0 + 20, AT.1 + 50);
+        std::thread::sleep(Duration::from_millis(250));
+        let on = shown(stage) && shown(lens) && !shown(panel);
+        key(0x10, true);
+        for (zoom, to) in [(1, 3), (-1, 2)] {
+            let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_WHEEL, mouseData: (zoom * 120) as u32, dwExtraInfo: sys::keys::TEST_MARK, ..Default::default() } } };
+            unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+            std::thread::sleep(Duration::from_millis(200));
+            let now = ask(ui::picker::zoomed).unwrap_or_default();
+            let seen = ask(ui::picker::glass_seen).unwrap_or(0.0);
+            check(if zoom > 0 { "the wheel shows pixels bigger" } else { "and smaller again" }, now == to && seen > 0.98, format!("step {now}, {:.1}% of the glass seen", seen * 100.0));
+        }
+        click(AT.0 + AT.2 + 20, AT.1 + 50);
+        let opened = wait_until(2000, || shown(panel) && !shown(stage));
+        let got = ask(ui::picker::picked_all).unwrap_or_default();
+        check("colours clicked with Shift are kept", on && opened && got == COLOURS, format!("went on {on}, {got:06x?}"));
+        std::thread::sleep(Duration::from_millis(300));
+
+        clicks("values", "cancel");
+        let began = begin();
+        press(AT.0 + 20, AT.1 + 50, true);
+        let gone = wait_until(2000, || !shown(stage) && !shown(lens) && !shown(panel));
+        check("the right button cancels when it is to", began && gone, format!("began {began}, gone {gone}"));
+
+        let began = begin();
+        key(0x1B, false);
+        key(0x1B, true);
+        let gone = wait_until(2000, || !shown(stage) && !shown(lens) && !shown(panel));
+        check("Esc stops picking", began && gone, format!("began {began}, gone {gone}"));
+
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(60), ..Default::default() });
+    let _ = driver.join();
+    finish();
+}
+
+/// Things dragged onto the shelf and out of it, with the real mouse. The dock is on the left edge, clear of a Hull that is
+/// running.
+fn shelf() {
+    let (mut client, out) = helper("shelf-client");
+    fn look(hide: bool, shelf: &'static str) {
+        ask(move || {
+            let mut c = ui::config::Config { dock_auto_hide: hide, dock_reserve: false, bar_reserve: false, dock_shelf: shelf.into(), dock_hide_delay: 0, ..Default::default() };
+            c.set_edge(true, ui::config::Edge::Left);
+            c.set_edge(false, ui::config::Edge::Right);
+            ui::config::preview(&c);
+        });
+        std::thread::sleep(Duration::from_millis(900));
+    }
+    let middle = |item: &'static str| {
+        let r = ask(move || ui::taskbar::item_rect(item, &ui::gdi::screen()).map(|r| r.1)).flatten()?;
+        Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+    };
+    let glide = |from: (i32, i32), to: (i32, i32)| {
+        for k in 1..=20 {
+            point(from.0 + (to.0 - from.0) * k / 20, from.1 + (to.1 - from.1) * k / 20, Default::default());
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let held = || ask(ui::shelf::held).unwrap_or_default();
+    let driver = std::thread::spawn(move || {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid() && out.lock().unwrap().iter().any(|l| l == "ready")) {
+            check("setup", false, "Hull or the other program did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        let part = |k: i32| (CLIENT.0 + 180, CLIENT.1 + CLIENT.2 * k + CLIENT.2 / 2);
+        // Picks up part `k` of the other program, and takes it to the dock, by way of `by`; returns where the shelf came out.
+        let carry = |k: i32, by: (i32, i32)| {
+            let from = part(k);
+            point(from.0, from.1, Default::default());
+            std::thread::sleep(Duration::from_millis(80));
+            point(from.0, from.1, MOUSEEVENTF_LEFTDOWN);
+            std::thread::sleep(Duration::from_millis(120));
+            glide(from, by);
+            std::thread::sleep(Duration::from_millis(600));
+            (by, middle("shelf"))
+        };
+        let drop_there = |(by, to): ((i32, i32), Option<(i32, i32)>)| {
+            let at = to.unwrap_or(by);
+            glide(by, at);
+            point(at.0, at.1, MOUSEEVENTF_LEFTUP);
+            std::thread::sleep(Duration::from_millis(700));
+            to.is_some()
+        };
+
+        look(false, "auto");
+        let start = middle("start").unwrap_or((30, 500));
+        let before = middle("shelf").is_none();
+        let came = drop_there(carry(0, start));
+        let h = held();
+        check("files dragged to the dock find the shelf, and wait there", before && came && h.len() == 2 && h[0].ends_with("one.txt") && h[1].ends_with("folder"), format!("not there before {before}, came out {came}, holds {h:?}"));
+
+        drop_there(carry(1, start));
+        let h = held();
+        let read = |n: &str| h.iter().find(|p| p.ends_with(n)).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        check("what is no file yet becomes one", h.len() == 4 && read("web picture.png") == "in memory" && read("letter.pdf") == "in a stream", format!("{:?}", &h[h.len().min(2)..]));
+
+        look(true, "auto");
+        point(CLIENT.0 - 100, CLIENT.1, Default::default());
+        std::thread::sleep(Duration::from_millis(1200));
+        let hidden = ask(|| ui::with_app(|a| a.dock_reveal.value())).flatten().unwrap_or(1.0) < 0.1;
+        // Along the edge, beside the start button.
+        let came = drop_there(carry(2, (0, start.1)));
+        let h = held();
+        check("a hidden dock comes out for a drag", hidden && came && h.len() == 6, format!("hidden before {hidden}, holds {}", h.len()));
+
+        look(false, "auto");
+        let all = held();
+        if let Some(at) = middle("shelf") {
+            point(at.0, at.1, Default::default());
+            std::thread::sleep(Duration::from_millis(150));
+            point(at.0, at.1, MOUSEEVENTF_LEFTDOWN);
+            std::thread::sleep(Duration::from_millis(80));
+            glide(at, part(3));
+            let to = part(3);
+            point(to.0, to.1, MOUSEEVENTF_LEFTUP);
+        }
+        wait_until(3000, || out.lock().unwrap().iter().any(|l| l == "dropped"));
+        std::thread::sleep(Duration::from_millis(300));
+        let got: Vec<String> = out.lock().unwrap().iter().filter_map(|l| l.strip_prefix("got ").map(str::to_string)).collect();
+        let left = held().len();
+        let still = all.iter().all(|p| std::path::Path::new(p).exists());
+        check("the tile drags everything out, and is empty then", got.len() == 6 && got == all && left == 0 && still, format!("arrived {}, left {left}, every file still where it was {still}", got.len()));
+
+        look(false, "off");
+        let (by, to) = carry(0, start);
+        point(by.0, by.1, MOUSEEVENTF_LEFTUP);
+        std::thread::sleep(Duration::from_millis(400));
+        check("switched off, it stays away", to.is_none() && held().is_empty(), format!("came out {}", to.is_some()));
+
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(90), ..Default::default() });
+    let _ = driver.join();
+    let _ = client.kill();
+    if let Some(d) = shelf_files().first().and_then(|f| std::path::Path::new(f).parent()) {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    let _ = std::fs::remove_dir_all(sys::files::folder());
+    finish();
+}
+
 fn dock() {
     let (mut dummy_proc, dummy_out) = helper("dummy");
     let driver = std::thread::spawn(move || {
@@ -1497,17 +2008,17 @@ fn dock() {
             check("setup", false, "Hull did not start");
             return;
         }
+        // The user's dock, kept in sight: its tiles are clicked where they are.
+        ask(|| {
+            let c = ui::config::Config { dock_auto_hide: false, ..ui::config::get() };
+            ui::config::preview(&c);
+        });
         std::thread::sleep(Duration::from_millis(3000));
         let dummy = unsafe { FindWindowW(w!("HullTestWindow"), None) }.unwrap_or_default();
         let mut saved = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut saved);
         }
-        let point = |x: i32, y: i32, flags: MOUSE_EVENT_FLAGS| unsafe {
-            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let mi = MOUSEINPUT { dx: (x * 65536 + w / 2) / w, dy: (y * 65536 + h / 2) / h, dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dwExtraInfo: sys::keys::TEST_MARK, ..Default::default() };
-            SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32);
-        };
         let tile = |exe: &str| -> Option<(i32, i32)> {
             let exe = exe.to_string();
             let (tx, rx) = std::sync::mpsc::channel();

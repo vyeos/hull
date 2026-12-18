@@ -44,6 +44,11 @@ pub struct Config {
     pub dock_windows: String,
     /// Minimized windows are left off the dock (Alt+Tab and Task View still have them).
     pub dock_hide_minimized: bool,
+    /// The shelf, where dragged files wait: "auto" (its tile shows while files are dragged to the dock and while it holds
+    /// some), "always" or "off".
+    pub dock_shelf: String,
+    /// What was dragged out of the shelf stays on it too.
+    pub dock_shelf_keep: bool,
     /// A top bar on every screen.
     pub bar_all_monitors: bool,
     /// How long the dock stays after the pointer leaves it, in ms.
@@ -91,6 +96,13 @@ pub struct Config {
     /// The most entries kept, and for how many days (0: always). Pinned ones stay and do not count.
     pub clipboard_items: u32,
     pub clipboard_days: u32,
+    // [picker]
+    /// How a picked colour is copied, and shown while picking: "hex", "rgba", "oklch" or "hsl".
+    pub picker_format: String,
+    /// What a click on a colour does: "copy" it, open the panel with all its "values", or "both"; with the right button
+    /// "values", "copy" or "cancel".
+    pub picker_left: String,
+    pub picker_right: String,
     // [updates]
     /// Ask GitHub once a day for a newer Hull, and put it in while nobody is at the PC.
     pub auto_update: bool,
@@ -216,7 +228,7 @@ pub const GESTURES: [(&str, &str); 15] = [
 ];
 
 /// Everything the top bar and the dock can show. The last ones are the control centre's controls, dragged out of it.
-pub const BAR_ITEMS: [(&str, &str); 27] = [
+pub const BAR_ITEMS: [(&str, &str); 28] = [
     ("desktops", "Desktops"),
     ("app", "App in front"),
     ("island", "Island (date and time)"),
@@ -243,6 +255,7 @@ pub const BAR_ITEMS: [(&str, &str); 27] = [
     ("hotspot", "Mobile hotspot"),
     ("screenshot", "Screenshot"),
     ("record", "Screen recording"),
+    ("color-picker", "Colour picker"),
     ("lock", "Lock screen"),
 ];
 
@@ -288,7 +301,7 @@ const MS: &[Size] = &[Size::Medium, Size::Small];
 const SMF: &[Size] = &[Size::Small, Size::Medium, Size::Full];
 const LM: &[Size] = &[Size::Large, Size::Medium];
 
-pub const CONTROLS: [Control; 23] = [
+pub const CONTROLS: [Control; 24] = [
     ctl("wifi", "Wi-Fi", SMF),
     ctl("bluetooth", "Bluetooth", SMF),
     ctl("airplane", "Airplane", SM),
@@ -309,6 +322,7 @@ pub const CONTROLS: [Control; 23] = [
     ctl("hotspot", "Mobile hotspot", SM),
     ctl("screenshot", "Screenshot", SM),
     ctl("record", "Record screen", SM),
+    ctl("color-picker", "Colour picker", SM),
     ctl("lock", "Lock", SM),
     ctl("battery", "Battery", &[Size::Medium, Size::Small]),
     ctl("accessibility", "Accessibility", SM),
@@ -393,6 +407,8 @@ impl Default for Config {
             dock_all_monitors: false,
             dock_windows: "all".into(),
             dock_hide_minimized: false,
+            dock_shelf: "auto".into(),
+            dock_shelf_keep: false,
             bar_all_monitors: false,
             dock_hide_delay: 500,
             dock_instant: false,
@@ -418,6 +434,9 @@ impl Default for Config {
             clipboard_history: true,
             clipboard_items: 200,
             clipboard_days: 30,
+            picker_format: "hex".into(),
+            picker_left: "copy".into(),
+            picker_right: "values".into(),
             auto_update: false,
             dock_left: Vec::new(),
             dock_right: Vec::new(),
@@ -482,6 +501,8 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.dock_all_monitors = d.dock_all_monitors;
             c.dock_windows = d.dock_windows;
             c.dock_hide_minimized = d.dock_hide_minimized;
+            c.dock_shelf = d.dock_shelf;
+            c.dock_shelf_keep = d.dock_shelf_keep;
             c.dock_style = d.dock_style;
             c.dock_align = d.dock_align;
             c.dock_apps = d.dock_apps;
@@ -527,6 +548,9 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.clipboard_history = d.clipboard_history;
             c.clipboard_items = d.clipboard_items;
             c.clipboard_days = d.clipboard_days;
+            c.picker_format = d.picker_format;
+            c.picker_left = d.picker_left;
+            c.picker_right = d.picker_right;
             c.auto_update = d.auto_update;
         }
         _ => return false,
@@ -628,6 +652,7 @@ impl Config {
         o += &format!("all_monitors = {}   # a dock on every screen\n", b(self.dock_all_monitors));
         o += &format!("windows = {}   # with a dock on every screen: all, here (only that screen's windows)\n", q(&self.dock_windows));
         o += &format!("hide_minimized = {}   # true: minimized windows are not on the dock\n", b(self.dock_hide_minimized));
+        o += &format!("shelf = {}   # where dragged files wait: auto (there when needed), always, off\nshelf_keep = {}   # true: what is dragged out of it stays on it too\n", q(&self.dock_shelf), b(self.dock_shelf_keep));
         o += &format!("size = {}   # small, medium, large\nstart_button = {}   # windows, search, hull, image, none\nstart_image = {}\n", q(&self.dock_size), q(&self.start_button), q(&self.start_image));
         o += &format!("pinned = {}   # programs' paths, or Store apps' IDs\n", l(&self.dock_pinned));
         o += &format!("apps = {}   # pinned apps and open windows\nedge = {}   # bottom, top, left, right\n", b(self.dock_apps), q(self.dock_edge.name()));
@@ -651,6 +676,9 @@ impl Config {
         o += "\n[clipboard]\n";
         o += &format!("history = {}   # Win+V lists what was copied\n", b(self.clipboard_history));
         o += &format!("max_entries = {}   # 10 to 1000; pinned ones do not count\nkeep_days = {}   # 0: always; pinned ones stay\n", self.clipboard_items, self.clipboard_days);
+        o += "\n[picker]\n";
+        o += &format!("format = {}   # how the colour picker writes a colour: hex, rgba, oklch, hsl\n", q(&self.picker_format));
+        o += &format!("left_click = {}   # copy (in that format), values (shows every format), both\nright_click = {}   # values, copy, cancel\n", q(&self.picker_left), q(&self.picker_right));
         o += "\n[updates]\n";
         o += &format!("automatic = {}   # ask GitHub once a day, and update while nobody is at the PC\n", b(self.auto_update));
         o += "\n[control_centre]\n";
@@ -798,6 +826,8 @@ impl Config {
                 ("dock", "all_monitors") => c.dock_all_monitors = flag(),
                 ("dock", "windows") if s == "all" || s == "here" => c.dock_windows = s,
                 ("dock", "hide_minimized") => c.dock_hide_minimized = flag(),
+                ("dock", "shelf") if ["auto", "always", "off"].contains(&s.as_str()) => c.dock_shelf = s,
+                ("dock", "shelf_keep") => c.dock_shelf_keep = flag(),
                 ("topbar", "all_monitors") => c.bar_all_monitors = flag(),
                 ("dock", "magnify") => c.dock_magnify = v.parse::<u32>().unwrap_or(0).min(100),
                 ("popups", "osd") if s == "top" || s == "bottom" => c.osd_pos = s,
@@ -833,6 +863,9 @@ impl Config {
                 ("state", "settings_height") => c.settings_size.1 = v.parse().unwrap_or(700).clamp(360, 4000),
                 ("clipboard", "history") => c.clipboard_history = flag(),
                 ("clipboard", "max_entries") => c.clipboard_items = v.parse().unwrap_or(c.clipboard_items).clamp(10, 1000),
+                ("picker", "format") if super::picker::FORMATS.contains(&s.as_str()) => c.picker_format = s,
+                ("picker", "left_click") if ["copy", "values", "both"].contains(&s.as_str()) => c.picker_left = s,
+                ("picker", "right_click") if ["values", "copy", "cancel"].contains(&s.as_str()) => c.picker_right = s,
                 ("clipboard", "keep_days") => c.clipboard_days = v.parse().unwrap_or(c.clipboard_days).min(3650),
                 ("updates", "automatic") => c.auto_update = flag(),
                 ("dock", "left") => c.dock_left = zone(arr()),
@@ -1039,6 +1072,7 @@ mod tests {
         c.take_banners = false;
         c.auto_update = true;
         (c.clipboard_items, c.clipboard_days) = (500, 0);
+        (c.picker_format, c.picker_left, c.picker_right) = ("oklch".into(), "both".into(), "cancel".into());
         c.dnd = true;
         c.dock_pinned = vec![r"C:\Windows\notepad.exe".into(), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()];
         c.dock_right = vec!["clock".into(), "tray".into()];

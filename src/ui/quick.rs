@@ -985,6 +985,7 @@ pub fn act(which: Act) {
                 }
             });
         }
+        Act::Toggle("color-picker") => super::picker::toggle(),
         Act::Toggle("lock") => {
             close(false);
             unsafe {
