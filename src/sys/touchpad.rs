@@ -98,6 +98,8 @@ struct Swiping {
     dir: Dir,
     /// How far the fingers were at the last step.
     from: f32,
+    /// How far each is from the next.
+    step: f32,
     lifted: bool,
 }
 
@@ -109,8 +111,16 @@ const STILL: f32 = 0.035;
 const SWIPE: f32 = 0.07;
 /// And every this far after it, one step more.
 const STEP: f32 = 0.09;
+/// Both for three fingers going sideways: through the windows, a small move is enough.
+const SIDE_SWIPE: f32 = 0.04;
+const SIDE_STEP: f32 = 0.055;
 /// A fourth finger may come this much after the third.
 const JOIN_MS: u64 = 50;
+
+/// How far this many fingers go this way for a swipe, and for each step after it. Pure.
+fn reach(fingers: usize, sideways: bool) -> (f32, f32) {
+    if fingers == 3 && sideways { (SIDE_SWIPE, SIDE_STEP) } else { (SWIPE, STEP) }
+}
 
 /// How far `gone` is towards `dir`. Pure.
 fn towards(dir: Dir, gone: (f32, f32)) -> f32 {
@@ -188,25 +198,27 @@ impl Gesture {
     /// Whether the fingers have gone far enough: to be a swipe, or for its next step.
     fn judge(&mut self, out: &mut Vec<Heard>) {
         if let Some(s) = self.swipe.as_mut() {
-            let steps = ((towards(s.dir, self.gone) - s.from) / STEP) as i32;
+            let steps = ((towards(s.dir, self.gone) - s.from) / s.step) as i32;
             if steps != 0 && !s.lifted {
-                s.from += steps as f32 * STEP;
+                s.from += steps as f32 * s.step;
                 out.push(Heard::Step(steps));
             }
             return;
         }
         let (x, y) = self.gone;
-        if self.done || self.pressed || !(3..=4).contains(&self.most) || x.abs().max(y.abs()) < SWIPE {
+        let sideways = x.abs() >= y.abs();
+        let (start, step) = reach(self.most, sideways);
+        if self.done || self.pressed || !(3..=4).contains(&self.most) || x.abs().max(y.abs()) < start {
             return;
         }
-        let dir = match (x.abs() >= y.abs(), x > 0.0, y > 0.0) {
+        let dir = match (sideways, x > 0.0, y > 0.0) {
             (true, true, _) => Dir::Right,
             (true, false, _) => Dir::Left,
             (false, _, true) => Dir::Down,
             (false, _, false) => Dir::Up,
         };
         self.done = true;
-        self.swipe = Some(Swiping { dir, from: towards(dir, self.gone), lifted: false });
+        self.swipe = Some(Swiping { dir, from: towards(dir, self.gone), step, lifted: false });
         out.push(Heard::Swipe(self.most, dir));
     }
 
@@ -522,18 +534,22 @@ mod tests {
         }
         assert_eq!(swipe(2, &line(0.3, 0.0)), [], "two fingers scroll");
         assert_eq!(swipe(5, &line(0.3, 0.0)), [Heard::Landed], "five are nobody's");
-        assert_eq!(swipe(3, &line(0.05, 0.0)), [Heard::Landed], "neither a tap nor a swipe");
+        assert_eq!(swipe(3, &line(0.038, 0.0)), [Heard::Landed], "neither a tap nor a swipe");
+        // Sideways, three fingers need to go less far than any others.
+        assert_eq!(swipe(3, &line(0.05, 0.0)), [Heard::Landed, Heard::Swipe(3, Right), Heard::Lifted]);
+        assert_eq!(swipe(3, &line(0.0, 0.05)), [Heard::Landed]);
+        assert_eq!(swipe(4, &line(0.05, 0.0)), [Heard::Landed]);
     }
 
     #[test]
     fn a_swipe_goes_on_in_steps_and_back() {
-        let steps = |p: &[(f32, f32)]| swipe(3, p).iter().map(|h| if let Heard::Step(n) = h { *n } else { 0 }).sum::<i32>();
+        let of = |n: usize, p: &[(f32, f32)]| swipe(n, p).iter().map(|h| if let Heard::Step(n) = h { *n } else { 0 }).sum::<i32>();
         // A slow one: the swipe, then a step for every part of the pad.
         let slow: Vec<_> = (0..=40).map(|i| (i as f32 * 0.01, 0.0)).collect();
-        assert_eq!(steps(&slow), 3);
+        assert_eq!((of(3, &slow), of(4, &slow)), (6, 3));
         let mut back = slow.clone();
         back.extend(slow.iter().rev());
-        assert!(steps(&back) <= 0);
+        assert!(of(3, &back) <= 0 && of(4, &back) <= 0);
     }
 
     #[test]

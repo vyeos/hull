@@ -12,7 +12,7 @@ use crate::sys::thumbs::{self, Thumbs};
 use crate::util;
 
 const HEAD: f32 = 34.0;
-const GAP: f32 = 28.0;
+const GAP: f32 = 24.0;
 const TIMER_REFRESH: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -97,6 +97,20 @@ pub fn close() {
     });
 }
 
+/// Where the previews go on a screen of this size: under the desktops, above the line of help. Pure.
+fn room(sw: f32, sh: f32) -> R {
+    let top = super::topbar::HEIGHT + 18.0 + 36.0 + 16.0;
+    R::new(28.0, top, sw - 56.0, sh - top - 52.0)
+}
+
+/// The size of one preview's cell, its header included. A few windows do not fill the screen: it would look as if one of
+/// them was open. Pure.
+fn cell(cols: usize, rows: usize, area: R) -> (f32, f32) {
+    let w = (area.w - GAP * (cols - 1) as f32) / cols as f32;
+    let h = (area.h - GAP * (rows - 1) as f32) / rows as f32;
+    (w.min(area.w * 0.7), h.min(area.h * 0.8))
+}
+
 /// Columns and rows for `n` previews in a `w` x `h` area, near the shape of a screen. Pure.
 pub fn grid(n: usize, w: f32, h: f32) -> (usize, usize) {
     if n == 0 {
@@ -141,7 +155,7 @@ fn render(a: &mut App) {
             let r = R::new(dx0 + i as f32 * (dw + 10.0), top, dw, 36.0);
             let on = i == cur_d;
             let hov = hover == Some(Hit::Desktop(i));
-            c.rrect(r.x, r.y, r.w, r.h, 18.0, if on { theme::fill_sel().alpha(2.2) } else if hov { theme::fill_hover().alpha(2.0) } else { theme::fill().alpha(2.0) });
+            c.rrect(r.x, r.y, r.w, r.h, 18.0, if on || hov { theme::solid_sel() } else { theme::solid() });
             if on {
                 c.rrect_line(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 18.0, theme::accent().alpha(0.9), 1.5);
             }
@@ -153,10 +167,9 @@ fn render(a: &mut App) {
             return;
         }
         // The previews.
-        let area = R::new(72.0, top + 36.0 + 40.0, sw - 144.0, sh - (top + 36.0 + 40.0) - 72.0);
+        let area = room(sw, sh);
         let (cols, rows) = grid(items.len(), area.w, area.h);
-        let cw = ((area.w - GAP * (cols - 1) as f32) / cols as f32).min(480.0);
-        let ch = ((area.h - GAP * (rows - 1) as f32) / rows as f32).min(340.0);
+        let (cw, ch) = cell(cols, rows, area);
         let total_h = rows as f32 * ch + (rows - 1) as f32 * GAP;
         for (i, t) in items.iter().enumerate() {
             let (row, col) = (i / cols, i % cols);
@@ -169,7 +182,7 @@ fn render(a: &mut App) {
             let (w, h) = sizes.get(i).copied().unwrap_or((16.0, 10.0));
             let (px_, py_, pw, ph) = thumbs::fit(w, h, cell.x, cell.y + HEAD, cell.w, cell.h - HEAD);
             let card = R::new(px_ - 8.0, py_ - HEAD, pw + 16.0, ph + HEAD + 8.0);
-            c.rrect(card.x, card.y, card.w, card.h, 14.0, if on || hov { theme::fill_sel().alpha(2.4) } else { theme::solid() });
+            c.rrect(card.x, card.y, card.w, card.h, 14.0, if on || hov { theme::solid_sel() } else { theme::solid() });
             if on {
                 c.rrect_line(card.x, card.y, card.w, card.h, 14.0, theme::accent().alpha(0.95), 2.0);
             }
@@ -207,7 +220,7 @@ fn render(a: &mut App) {
             }
             hits.push((card, Hit::Card(i)));
         }
-        c.text("Click a window to switch   ·   Esc to close", 0.0, sh - 44.0, sw, 20.0, &Text::new(12.0, theme::muted()).center());
+        c.text("Click a window to switch   ·   Esc to close", 0.0, sh - 34.0, sw, 20.0, &Text::new(12.0, theme::muted()).center());
     });
     // Close buttons first: they sit on top of their card.
     hits.sort_by_key(|(_, h)| !matches!(h, Hit::Close(_)));
@@ -257,8 +270,8 @@ fn move_sel(vk: usize) {
             return;
         }
         let s = gdi::screen();
-        let (w, h) = ((s.right - s.left) as f32 / o.surf.scale - 144.0, (s.bottom - s.top) as f32 / o.surf.scale - 260.0);
-        let (cols, _) = grid(n, w, h);
+        let area = room((s.right - s.left) as f32 / o.surf.scale, (s.bottom - s.top) as f32 / o.surf.scale);
+        let (cols, _) = grid(n, area.w, area.h);
         o.sel = match vk {
             0x25 => (o.sel + n - 1) % n,
             0x27 | 0x09 => (o.sel + 1) % n,
@@ -361,5 +374,17 @@ mod tests {
         assert_eq!(super::grid(4, 1300.0, 700.0), (2, 2));
         let (c, r) = super::grid(7, 1300.0, 700.0);
         assert!(c * r >= 7 && c >= r);
+    }
+
+    #[test]
+    fn previews_use_the_room_there_is() {
+        let area = super::room(1440.0, 900.0);
+        for n in 1..=12 {
+            let (cols, rows) = super::grid(n, area.w, area.h);
+            let (w, h) = super::cell(cols, rows, area);
+            assert!(cols as f32 * w + (cols - 1) as f32 * super::GAP <= area.w + 0.1 && rows as f32 * h + (rows - 1) as f32 * super::GAP <= area.h + 0.1, "{n} fit");
+        }
+        let (w, _) = super::cell(1, 1, area);
+        assert!(w > 900.0 && w < area.w * 0.75, "one is large, and still a preview: {w}");
     }
 }

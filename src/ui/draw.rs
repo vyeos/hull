@@ -77,6 +77,10 @@ pub mod theme {
     pub fn solid() -> Color {
         bg()
     }
+    /// The same, selected or under the pointer: another colour, and as solid (for what has no panel behind it).
+    pub fn solid_sel() -> Color {
+        solid().lerp(Color(fg().0, fg().1, fg().2, solid().3), if light() { 0.14 } else { 0.18 })
+    }
     pub fn border() -> Color {
         fg().alpha(if light() { 0.12 } else { 0.08 })
     }
