@@ -62,6 +62,7 @@ jobs:
           # The console program that runs when `hull` is typed (see src/bin/hull-cli.rs).
           Copy-Item target\release\hull-cli.exe dist\hull\hull.com
           Copy-Item LICENSE dist\hull\LICENSE.txt
+          Copy-Item assets\fonts\LICENSE-JETBRAINS-MONO.txt dist\hull\JetBrainsMono-LICENSE
           Compress-Archive -Path dist\hull\* -DestinationPath dist\hull-windows-x64.zip
 
       - name: Installer

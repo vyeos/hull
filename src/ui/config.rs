@@ -18,7 +18,7 @@ pub struct Config {
     pub foreground: u32,
     /// Hull's logo colour (None: the accent).
     pub icon_color: Option<u32>,
-    /// Font families ("" = Segoe UI Variable / Cascadia Mono).
+    /// Font families ("" = Segoe UI Variable / JetBrains Mono).
     pub font: String,
     pub mono_font: String,
     /// How round corners are: "sharp", "soft", "round".
@@ -639,7 +639,7 @@ impl Config {
         o += "\n[look]\n";
         o += &format!("accent = \"#{:06x}\"\nbackground = \"#{:06x}\"\nforeground = \"#{:06x}\"\n", self.accent, self.background, self.foreground);
         o += &format!("icon_color = {}   # Hull's logo; \"\" = the accent\n", q(&self.icon_color.map(|c| format!("#{c:06x}")).unwrap_or_default()));
-        o += &format!("font = {}        # \"\" = Segoe UI Variable\nmono_font = {}   # \"\" = Cascadia Mono\n", q(&self.font), q(&self.mono_font));
+        o += &format!("font = {}        # \"\" = Segoe UI Variable\nmono_font = {}   # \"\" = JetBrains Mono\n", q(&self.font), q(&self.mono_font));
         o += &format!("corners = {}   # sharp, soft, round\n", q(&self.corners));
         o += &format!("text_size = {}   # percent, 80..130\n", self.text_size);
         o += &format!("clock_24h = {}\nshow_app_name = {}\nreduce_motion = {}\n", b(self.clock_24h), b(self.show_app_name), b(self.reduce_motion));

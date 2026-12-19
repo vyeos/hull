@@ -6,7 +6,7 @@ Windows shell works, and what was tried, is in [RESEARCH.md](RESEARCH.md).
 ## The design: Studio
 
 Near-black zinc, hairline borders, one accent (#7c8cff by default, six to choose from in Settings) that only ever means "on" or "selected", Segoe UI Variable with
-fixed-width numbers, Cascadia Mono for keys. Every window is drawn with Direct2D and DirectWrite into a per-pixel-alpha
+fixed-width numbers, [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) for keys (it is in the program, so nothing needs installing). Every window is drawn with Direct2D and DirectWrite into a per-pixel-alpha
 layered window, so corners are rounded, shadows are soft and clicks pass through the transparent parts.
 
 | Part | What it is |
@@ -46,7 +46,7 @@ background = "#141417"   # panels and bars; every grey and border is mixed from 
 foreground = "#fafafa"   # text and icons (a light background and dark foreground give a light theme)
 font = ""                # "" = Segoe UI Variable; any installed family
 corners = "soft"         # sharp | soft | round
-mono_font = ""           # "" = Cascadia Mono
+mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80..130
 clock_24h = true
 reduce_motion = false

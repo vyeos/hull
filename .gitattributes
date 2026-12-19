@@ -1,6 +1,7 @@
 * text=auto
 *.yml text eol=lf
 *.png binary
+*.ttf binary
 *.ico binary
 *.webp binary
 *.mp4 binary

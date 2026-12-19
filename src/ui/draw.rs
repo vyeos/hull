@@ -182,7 +182,7 @@ fn knob_radius(r: f32) -> f32 {
 
 static FONT_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
-/// Font families installed on this PC (for Settings), sorted.
+/// Font families there are to choose from (for Settings), sorted: those on this PC, and Hull's own.
 pub fn installed_fonts() -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
@@ -201,6 +201,7 @@ pub fn installed_fonts() -> Vec<String> {
             }
         }
     }
+    out.push(OWN_MONO.to_string());
     out.sort_by_key(|s| s.to_lowercase());
     out.dedup();
     out
@@ -214,6 +215,7 @@ struct Res {
     wic: IWICImagingFactory,
     ui: RefCell<HSTRING>,
     mono: RefCell<HSTRING>,
+    own: Option<IDWriteFontCollection>,
     font_gen: std::cell::Cell<u32>,
     formats: RefCell<HashMap<(u8, u32, u16, u8, bool), IDWriteTextFormat>>,
     tabular: IDWriteTypography,
@@ -241,7 +243,8 @@ fn make_res() -> windows::core::Result<Res> {
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let (ui, mono) = families(&dw);
+        let own = own_fonts(&dw).inspect_err(|e| crate::log!("draw: Hull's own font: {e}")).ok();
+        let (ui, mono) = families(&dw, &own);
         let tabular = dw.CreateTypography()?;
         tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
         let round = d2d.CreateStrokeStyle(
@@ -257,26 +260,59 @@ fn make_res() -> windows::core::Result<Res> {
             None,
         )?;
         crate::log!("draw: fonts {} / {}", ui, mono);
-        Ok(Res { d2d, dw, wic, ui: RefCell::new(ui), mono: RefCell::new(mono), font_gen: std::cell::Cell::new(FONT_GEN.load(std::sync::atomic::Ordering::Relaxed)), formats: RefCell::new(HashMap::new()), tabular, icons: RefCell::new(HashMap::new()), round })
+        Ok(Res { d2d, dw, wic, ui: RefCell::new(ui), mono: RefCell::new(mono), own, font_gen: std::cell::Cell::new(FONT_GEN.load(std::sync::atomic::Ordering::Relaxed)), formats: RefCell::new(HashMap::new()), tabular, icons: RefCell::new(HashMap::new()), round })
     }
 }
 
-/// The font families to use: the settings' choice when it is installed, else Segoe UI Variable and Cascadia Mono.
-fn families(dw: &IDWriteFactory) -> (HSTRING, HSTRING) {
+/// Hull's own font for numbers and keys: in the program itself, so that it need not be installed (SIL Open Font
+/// License, see `assets/fonts`). The one for text comes with Windows 11.
+const OWN_MONO: &str = "JetBrains Mono";
+const OWN_FILES: [&[u8]; 3] = [
+    include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+];
+
+/// The font used until another is chosen, for Settings.
+pub fn own_font(mono: bool) -> &'static str {
+    if mono { OWN_MONO } else { "Segoe UI Variable" }
+}
+
+/// The font Hull carries, as DirectWrite wants it.
+fn own_fonts(dw: &IDWriteFactory) -> windows::core::Result<IDWriteFontCollection> {
+    let dw: IDWriteFactory5 = dw.cast()?;
+    unsafe {
+        let loader = dw.CreateInMemoryFontFileLoader()?;
+        dw.RegisterFontFileLoader(&loader)?;
+        let set: IDWriteFontSetBuilder1 = dw.CreateFontSetBuilder()?.cast()?;
+        for f in OWN_FILES {
+            set.AddFontFile(&loader.CreateInMemoryFontFileReference(&dw, f.as_ptr() as *const _, f.len() as u32, None)?)?;
+        }
+        dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
+    }
+}
+
+/// Where to look for the font `family`: in Hull itself, or (None) among the PC's.
+fn home(own: &Option<IDWriteFontCollection>, family: &str) -> Option<IDWriteFontCollection> {
+    own.clone().filter(|_| OWN_MONO.eq_ignore_ascii_case(family))
+}
+
+/// The font families to use: the settings' choice when it is installed, else Segoe UI Variable and Hull's own.
+fn families(dw: &IDWriteFactory, own: &Option<IDWriteFontCollection>) -> (HSTRING, HSTRING) {
     let mut coll = None;
     unsafe {
         let _ = dw.GetSystemFontCollection(&mut coll, false);
     }
     let has = |name: &str| {
         !name.is_empty()
-            && coll.as_ref().is_some_and(|c| {
+            && home(own, name).or_else(|| coll.clone()).is_some_and(|c| {
                 let (mut i, mut e) = (0u32, windows::core::BOOL(0));
                 unsafe { c.FindFamilyName(&HSTRING::from(name), &mut i, &mut e).is_ok() && e.as_bool() }
             })
     };
     let (ui_want, mono_want) = FONTS.lock().map(|f| f.clone()).unwrap_or_default();
     let pick = |names: &[&str]| HSTRING::from(*names.iter().find(|n| has(n)).unwrap_or(&"Segoe UI"));
-    (pick(&[ui_want.as_str(), "Segoe UI Variable Text", "Segoe UI"]), pick(&[mono_want.as_str(), "Cascadia Mono", "Consolas"]))
+    (pick(&[ui_want.as_str(), "Segoe UI Variable Text", "Segoe UI"]), pick(&[mono_want.as_str(), OWN_MONO, "Consolas"]))
 }
 
 // ------------------------------------------------------------------------------------------------------------------ text
@@ -338,7 +374,7 @@ fn format(t: &Text) -> Option<IDWriteTextFormat> {
     let r = res();
     let fgen = FONT_GEN.load(std::sync::atomic::Ordering::Relaxed);
     if r.font_gen.get() != fgen {
-        let (ui, mono) = families(&r.dw);
+        let (ui, mono) = families(&r.dw, &r.own);
         *r.ui.borrow_mut() = ui;
         *r.mono.borrow_mut() = mono;
         r.formats.borrow_mut().clear();
@@ -360,7 +396,7 @@ fn format(t: &Text) -> Option<IDWriteTextFormat> {
         };
         let f = r
             .dw
-            .CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us"))
+            .CreateTextFormat(&family, home(&r.own, &family.to_string()).as_ref(), DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us"))
             .ok()?;
         let _ = f.SetTextAlignment(match t.align {
             1 => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -1433,7 +1469,7 @@ impl Canvas<'_> {
         let r = res();
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
-            let Ok(f) = r.dw.CreateTextFormat(&HSTRING::from(family), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us")) else { return };
+            let Ok(f) = r.dw.CreateTextFormat(&HSTRING::from(family), home(&r.own, family).as_ref(), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us")) else { return };
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             if let Ok(l) = r.dw.CreateTextLayout(&wide, &f, w, size * 2.0) {
@@ -1724,6 +1760,24 @@ pub fn show(hwnd: HWND, topmost: bool, activate: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hull_carries_its_font() {
+        let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+        let own = own_fonts(&dw).unwrap();
+        // One family, every weight a face of it.
+        assert_eq!(unsafe { own.GetFontFamilyCount() }, 1);
+        let (mut i, mut e) = (0u32, windows::core::BOOL(0));
+        unsafe { own.FindFamilyName(&HSTRING::from(OWN_MONO), &mut i, &mut e).unwrap() };
+        assert!(e.as_bool());
+        let family = unsafe { own.GetFontFamily(i).unwrap() };
+        let real = (0..unsafe { family.GetFontCount() }).filter(|&f| unsafe { family.GetFont(f).unwrap().GetSimulations() } == DWRITE_FONT_SIMULATIONS_NONE).count();
+        assert_eq!(real, OWN_FILES.len());
+        // Only it is looked for there.
+        let own = Some(own);
+        assert!(home(&own, "jetbrains mono").is_some());
+        assert!(home(&own, "Segoe UI").is_none());
+    }
 
     #[test]
     fn tokens() {

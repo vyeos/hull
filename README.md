@@ -168,4 +168,5 @@ from the Windhawk mod "hide-volume-brightness-osd".
 The other apps in the pictures are [Still](https://github.com/vyeos/still), [Reel](https://github.com/vyeos/reel),
 [Leaf](https://github.com/vyeos/leaf) and [Hush](https://github.com/vyeos/hush).
 
-MIT licensed.
+MIT licensed. Hull comes with [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), under the SIL Open Font
+License (see `assets/fonts`).

@@ -154,11 +154,6 @@ fn button_width(label: &str) -> f32 {
     draw::measure(label, &chip_text()) + 28.0
 }
 
-/// The font Hull comes with.
-fn own_font(key: &str) -> &'static str {
-    if key == "font" { "Segoe UI Variable" } else { "Cascadia Mono" }
-}
-
 /// How many lines `text` takes in `w`.
 fn lines(text: &str, t: &Text, w: f32) -> f32 {
     // A little less than the width: words do not break at its end.
@@ -625,7 +620,7 @@ impl Page<'_> {
                 c.rrect(r.x, r.y, r.w, r.h, 9.0, if self.hot(ctl) || open { theme::fill_hover().alpha(1.6) } else { theme::fill().alpha(1.4) });
                 c.rrect_line(r.x, r.y, r.w, r.h, 9.0, theme::border(), 1.0);
                 let name = model::field_value(cfg, key);
-                let name = if name.is_empty() { own_font(key).to_string() } else { name };
+                let name = if name.is_empty() { draw::own_font(key != "font").to_string() } else { name };
                 c.text_in(&name, &name, r.x + 13.0, r.cy(), r.w - 44.0, 13.5, 400, theme::text());
                 self.chevron(c, r, open);
                 self.add(r, ctl);
@@ -792,7 +787,7 @@ impl Page<'_> {
             if n == l.sel {
                 c.rrect(o.x, o.y, o.w, o.h, 8.0, theme::fill_hover().alpha(1.6));
             }
-            let name = f.map(|i| self.s.fonts[i].as_str()).unwrap_or(own_font(l.key));
+            let name = f.map(|i| self.s.fonts[i].as_str()).unwrap_or(draw::own_font(l.key != "font"));
             let on = if f.is_some() { now.eq_ignore_ascii_case(name) } else { now.is_empty() };
             c.text_in(name, name, o.x + 10.0, o.cy(), o.w - 44.0, 14.5, 400, theme::text());
             if on {

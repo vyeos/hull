@@ -2,7 +2,7 @@
 //! corners are, together. Anything can be changed afterwards; nothing remembers which theme it was, a theme
 //! is "on" when everything it sets is as it sets it.
 //!
-//! Fonts are ones Windows 11 comes with; one that is missing falls back to Segoe UI Variable or Cascadia Mono.
+//! Fonts are ones Windows 11 comes with; one that is missing falls back to the usual one (`draw::own_font`).
 
 use super::config::Config;
 

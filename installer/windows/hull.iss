@@ -1,6 +1,6 @@
 ; Inno Setup script for Hull's installer (hull-windows-x64-setup.exe). The release workflow compiles it:
 ;
-;   ISCC.exe /DAppVersion=1.0.0 /DSourceDir=<folder with hull.exe and hull.com> /DOutputDir=<folder> hull.iss
+;   ISCC.exe /DAppVersion=1.0.0 /DSourceDir=<folder with hull.exe, hull.com and JetBrainsMono-LICENSE> /DOutputDir=<folder> hull.iss
 ;
 ; It installs for the current user, with no administrator rights, into %LOCALAPPDATA%\Programs\Hull. It adds a Start
 ; menu entry, `hull` on PATH, starting at sign-in if asked, and an uninstall entry. A Hull that runs is stopped first,
@@ -58,6 +58,7 @@ Name: signin; Description: "Start Hull when I sign in"; Flags: unchecked
 [Files]
 Source: "{#SourceDir}\hull.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\hull.com"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\JetBrainsMono-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Hull"; Filename: "{app}\hull.exe"; Comment: "Start Hull, or open its settings when it runs"
