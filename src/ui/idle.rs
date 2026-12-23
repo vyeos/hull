@@ -30,6 +30,14 @@ pub fn follow_screen(hwnd: HWND) {
     crate::log!("screen on/off events: {}", if ok { "on" } else { "not available" });
 }
 
+/// Asks Windows to tell `hwnd` when it is locked and unlocked (WM_WTSSESSION_CHANGE).
+pub fn follow_lock(hwnd: HWND) {
+    use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
+        crate::log!("lock and unlock events: {e}");
+    }
+}
+
 /// WM_POWERBROADCAST: returns Some(true) when the screen came back on, Some(false) when it went off.
 pub fn on_power(wparam: usize, lparam: LPARAM) -> Option<bool> {
     if wparam != PBT_POWERSETTINGCHANGE || lparam.0 == 0 {

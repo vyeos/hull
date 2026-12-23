@@ -8,6 +8,9 @@
 //! - Windows opens Start when Win is released with no other key seen, and an app opens its menu when Alt is released alone. A
 //!   swallowed chord key would make both happen, so before such a release Hull sends one press and release of an unassigned
 //!   key (`0xE8`, the "mask key").
+//! - What happens on the lock screen, at a "run as administrator" question or after Ctrl+Alt+Del is not heard: Win+L goes
+//!   down here and comes up there. So what Hull believes to be held is checked against the keyboard itself when Windows is
+//!   unlocked, and before the first key after a while without any.
 //! - Injected keys (other programs' `SendInput`, including our own mask) pass untouched.
 //! - The callback does nothing slow: no allocation, no lock, no logging, no COM. It decides, posts one message, and returns.
 //!   Windows silently removes a hook that is too slow.
@@ -312,6 +315,36 @@ pub fn step(mut s: State, vk: u32, down: bool, injected: bool, cfg: Config, reco
     (s, a)
 }
 
+/// How long without a key before what is believed to be held is checked (ms). A key that is held repeats after at most a
+/// second.
+const QUIET: u32 = 1500;
+
+impl State {
+    /// Whether anything is believed to be held: only then is there something to check.
+    fn holds(&self) -> bool {
+        self.win_down || self.alt_down || self.shift_down || self.ctrl_down || self.switcher || self.swallowed.is_some()
+    }
+}
+
+/// What is really held, after a time Hull heard nothing: a key let go of meanwhile is let go of here too, and Alt+Tab
+/// without Alt closes. `held`: whether a key is down now. Pure.
+pub fn resync(mut s: State, held: impl Fn(u32) -> bool) -> (State, Option<Out>) {
+    if !held(VK_LWIN_) && !held(VK_RWIN_) {
+        (s.win_down, s.win_chord, s.masked) = (false, false, false);
+    }
+    s.shift_down &= held(VK_SHIFT_);
+    s.ctrl_down &= held(VK_CONTROL_);
+    s.swallowed = None;
+    if s.alt_down && !held(VK_ALT_) {
+        s.alt_down = false;
+        s.mask_alt = false;
+        s.masked = false;
+    }
+    let left_open = s.switcher && !s.alt_down;
+    s.switcher &= !left_open;
+    (s, left_open.then_some(Out::SwitchCancel))
+}
+
 // --- The hook itself ---------------------------------------------------------------------------------------------------
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -325,6 +358,45 @@ static DRY_RUN: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// Only the hook thread touches it.
     static STATE: Cell<State> = Cell::new(State::default());
+    /// When the last key came (the hook's own clock, in ms).
+    static LAST: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Asks the hook's thread to look at what is really held.
+const WM_CHECK: u32 = WM_APP + 1;
+
+/// Windows was unlocked, or another of its own screens went: keys were let go of unheard.
+pub fn check_held() {
+    let tid = HOOK_THREAD.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_CHECK, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// On the hook's thread. Windows calls the hook before it notes the key itself, so this is how things were before it.
+fn check() {
+    let s = STATE.with(|s| s.get());
+    if !s.holds() {
+        return;
+    }
+    let (now, out) = resync(s, |vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
+    STATE.with(|s| s.set(now));
+    if let Some(out) = out {
+        post(out);
+    }
+}
+
+/// Tells the UI thread, which acts on it.
+fn post(out: Out) {
+    let (k, v) = out.encode();
+    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
+    // In a dry run the kind is offset by 100 so the UI only logs it.
+    let k = if DRY_RUN.load(Ordering::Relaxed) { k + 100 } else { k };
+    unsafe {
+        let _ = PostMessageW(Some(target), TARGET_MSG.load(Ordering::Relaxed), WPARAM(k), LPARAM(v));
+    }
 }
 
 static TRACE: AtomicBool = AtomicBool::new(false);
@@ -359,6 +431,9 @@ pub fn install(target: HWND, msg: u32, cfg: Config, dry_run: bool) -> windows::c
             let _ = tx.send(Ok(()));
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.message == WM_CHECK {
+                    check();
+                }
                 DispatchMessageW(&m);
             }
             let _ = UnhookWindowsHookEx(h);
@@ -403,6 +478,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0
             && !(ACCEPT_TEST.load(Ordering::Relaxed) && kb.dwExtraInfo == TEST_MARK && kb.vkCode != MASK_KEY as u32);
+        if kb.time.wrapping_sub(LAST.with(|l| l.replace(kb.time))) > QUIET {
+            check();
+        }
         let cfg = Config { alt_tab: ALT_TAB.load(Ordering::Relaxed), win_keys: WIN_KEYS.load(Ordering::Relaxed), media_keys: MEDIA_KEYS.load(Ordering::Relaxed) };
         let (next, act) = STATE.with(|s| {
             let (n, a) = step(s.get(), kb.vkCode, down, injected, cfg, RECORDING.load(Ordering::Relaxed), is_chord);
@@ -414,13 +492,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             crate::log!("keys trace: vk {:#x} down {down} injected {injected} extra {:#x} -> {:?} {:?}", kb.vkCode, kb.dwExtraInfo, act, next);
         }
         if let Some(out) = act.post {
-            let (k, v) = out.encode();
-            let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
-            // In a dry run the kind is offset by 100 so the UI only logs it.
-            let k = if DRY_RUN.load(Ordering::Relaxed) { k + 100 } else { k };
-            unsafe {
-                let _ = PostMessageW(Some(target), TARGET_MSG.load(Ordering::Relaxed), WPARAM(k), LPARAM(v));
-            }
+            post(out);
         }
         if !DRY_RUN.load(Ordering::Relaxed) {
             if act.mask {
@@ -454,6 +526,42 @@ mod tests {
             out.push(a);
         }
         out
+    }
+
+    fn after(events: &[(u32, bool)]) -> State {
+        events.iter().fold(State::default(), |s, &(vk, down)| step(s, vk, down, false, ON, false, taken).0)
+    }
+
+    #[test]
+    fn win_let_go_of_on_the_lock_screen_does_not_stay_down() {
+        // Win+L: both come up where Hull does not hear it. Then E is typed.
+        let s = after(&[(VK_LWIN_, true), (0x4C, true)]);
+        assert_eq!(step(s, 0x45, true, false, ON, false, taken).1.post, Some(Out::Chord(WIN | 0x45)), "what went wrong");
+        let (s, out) = resync(s, |_| false);
+        assert_eq!((s, out), (State::default(), None));
+        assert_eq!(step(s, 0x45, true, false, ON, false, taken).1, Action::default(), "typed");
+        // The next tap of Win is one.
+        let s = step(s, VK_LWIN_, true, false, ON, false, taken).0;
+        assert_eq!(step(s, VK_LWIN_, false, false, ON, false, taken).1.post, Some(Out::WinTap));
+    }
+
+    #[test]
+    fn what_is_still_held_stays_so() {
+        // Alt+Tab, and a long look at the windows before the next Tab.
+        let s = after(&[(VK_LALT_, true), (VK_TAB_, true), (VK_TAB_, false)]);
+        assert_eq!(resync(s, |vk| vk == VK_ALT_), (s, None));
+        // Win held through a chord, by the right key.
+        let s = after(&[(VK_RWIN_, true), (0x45, true), (0x45, false)]);
+        assert_eq!(resync(s, |vk| vk == VK_RWIN_), (s, None));
+        assert_eq!(resync(after(&[(VK_LSHIFT_, true)]), |vk| vk == VK_SHIFT_).0, after(&[(VK_LSHIFT_, true)]));
+    }
+
+    #[test]
+    fn alt_tab_closes_when_alt_went_unheard() {
+        let s = after(&[(VK_LALT_, true), (VK_TAB_, true)]);
+        assert_eq!(resync(s, |_| false), (State::default(), Some(Out::SwitchCancel)));
+        // Nothing held, nothing to ask the keyboard.
+        assert!(!State::default().holds() && s.holds());
     }
 
     #[test]

@@ -2023,6 +2023,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        // Unlocked, or this session is on the screen again: keys were let go of unheard.
+        WM_WTSSESSION_CHANGE => {
+            if matches!(wparam.0 as u32, WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) {
+                sys::keys::check_held();
+            }
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
                 battery_changed();
@@ -2039,8 +2046,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         let _ = SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
                     }
                     on_tick();
-                    let c = super::config::get();
-                    let _ = c;
+                    // What came in the dark waits in the panel: a night's worth of banners is no way to be greeted.
+                    with_app(|a| a.notif.first_poll = true);
+                    super::notif::look_now();
                     with_app(super::autohide::configure);
                     super::redraw_all();
                 }

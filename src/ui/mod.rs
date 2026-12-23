@@ -344,6 +344,7 @@ pub fn run(opts: Options) {
     crate::log!("brightness events: {}", if followed { "on" } else { "not available" });
 
     idle::follow_screen(tb_hwnd);
+    idle::follow_lock(tb_hwnd);
     // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on. Saved entries are the real Hull's: a
     // self-test and a Hull started for pictures leave them alone.
     clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
