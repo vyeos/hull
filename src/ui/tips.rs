@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::anim::{self, Curve, Tween};
@@ -73,7 +73,7 @@ fn lines(text: &str) -> Vec<&str> {
 /// The shortcut shown for a command: its first, when it has one that works now.
 fn keys_of(a: &App, command: &str) -> String {
     let c = config::get();
-    if command.is_empty() || !a.opts.win_keys {
+    if command.is_empty() || !a.opts.win_keys && !super::shots::active() {
         return String::new();
     }
     commands::bindings(&c).iter().find(|b| b.1 == command).map(|b| commands::chord_name(b.0)).unwrap_or_default()
@@ -89,6 +89,8 @@ pub fn hover(tip: Option<Tip>) {
     if super::film::on() || super::shots::active() {
         return;
     }
+    // While something is dragged, the pointer is passing by.
+    let tip = tip.filter(|_| unsafe { GetKeyState(0x01) >= 0 && GetKeyState(0x02) >= 0 });
     with_app(|a| {
         let tip = tip.filter(|t| !lines(&t.text).is_empty() && !(t.at.host.is_some() && panel_open(a)));
         let p = &mut a.tips;
@@ -107,6 +109,17 @@ pub fn hover(tip: Option<Tip>) {
                 let _ = SetTimer(Some(p.hwnd), TIMER_OPEN, WAIT_MS, None);
             }
         }
+    });
+}
+
+/// Screenshot mode: a tip in the middle of the screen, at once.
+pub fn shot(text: &str, command: &'static str) {
+    let s = gdi::screen();
+    let (x, y) = ((s.left + s.right) / 2, (s.top + s.bottom) / 2);
+    with_app(|a| {
+        a.tips.tip = Some(Tip { text: text.into(), command, at: above(gdi::rect(x - 16, y - 16, x + 16, y + 16)) });
+        a.tips.t.set(1.0);
+        gdi::invalidate(a.tips.hwnd);
     });
 }
 

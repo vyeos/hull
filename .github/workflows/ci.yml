@@ -20,3 +20,22 @@ jobs:
 
       - name: Test
         run: cargo test --locked --bins
+
+      # Hull itself, started and drawn: nothing is taken over, it only saves pictures of its windows and quits. To look at;
+      # it does not decide whether the build is good.
+      - name: Pictures
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          $p = Start-Process target\debug\hull.exe -ArgumentList '--shots', "$pwd\shots", 'keys' -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Hull did not finish' }
+          Get-ChildItem shots | Format-Table Name, Length
+          if ($p.ExitCode -ne 0) { throw "Hull ended with $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: pictures
+          path: shots
+          retention-days: 7

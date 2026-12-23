@@ -186,6 +186,16 @@ the theme's corners too.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock
   or bar that holds its button, also when a shortcut opened it, and the button closes it again.
 
+## Names and keys
+
+- **Rest on an icon** for half a second and its name shows, with its shortcut: on the bar and at the dock's ends, for tray
+  icons (their program's own tip), pinned apps that are not running, and the control centre's buttons that have only a
+  picture. The next icon's shows at once. An open app shows its windows instead.
+- **The first time Hull runs**, a card names the keys to know and how to leave Hull. It offers to put the apps pinned to
+  Windows' taskbar on the dock; Windows' own pins stay as they are. (A site pinned as an app is left out.) It comes once,
+  and never to somebody who already has a settings file.
+- **What cannot be opened** is said by the island. A no to Windows' question about making changes is not a failure.
+
 ## The control centre
 
 - **Pages**: swipe with two fingers (the page follows them, one page a swipe), scroll, or click the dots. While editing, controls move between pages, and a new page can be added.
@@ -199,6 +209,14 @@ the theme's corners too.
 - Also: app volumes and the output device, project, cast, keyboard layout, hotspot, microphone, screenshot, screen
   recording, colour picker, lock, battery, accessibility.
 - Right-click a control for its Windows settings page and its other choices.
+- **With the keyboard**: Tab and Shift+Tab, or the arrows, go from control to control, with a ring around the one they are
+  on. Enter or Space presses it, left and right move a slider by 5%, the menu key is a right click, and Esc goes back.
+  Before the first Tab, and at the end of a line, left and right turn the page.
+
+## What search finds
+
+Apps, and the files of your own folders. New ones, and ones that were renamed or deleted, are noticed as they come and go,
+with no restart: Windows says that something changed, and a few seconds later Hull looks again.
 
 ## Search prefixes
 
@@ -455,6 +473,8 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   - Entries are still there after Hull restarts or updates. They are files in `%LOCALAPPDATA%\Hull\clipboard`, encrypted
     for your Windows account: other accounts cannot read them, programs you run yourself could. What a program marks
     private (password managers do this) is never kept.
+  - The formatting of something big (a table from Excel) is read from its file only when it is pasted, so it takes no
+    memory. The file is encrypted, and deleted with its entry, like a picture's.
   - Settings > System sets how many are kept (200) and for how long after you last used them (a month); pinned ones stay
     and do not count. Pictures together take at most 512 MB. *Delete all* there removes every one.
   - With it off, nothing new is kept and Win+V is Windows' own. What was saved stays until you delete it.
@@ -462,8 +482,8 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
 ## Notifications, the calendar, moving things
 
 - **Clicking a notification** (its corner card, the island, or a card in the notification centre) opens the app it
-  came from and dismisses it. Hull brings up the app's open window, or starts the app; with no app it can find, the
-  click does nothing. **A right click on a screenshot's notification** opens the picture in Snipping Tool's editor
+  came from and dismisses it. Hull brings up the app's open window, or starts the app; with no app it can find, it
+  says so and the notification stays. **A right click on a screenshot's notification** opens the picture in Snipping Tool's editor
   (when Snipping Tool saved it to the Screenshots folder; else Snipping Tool alone). The notification centre opens under the bell (top right), scrolls with the wheel, by dragging,
   by its scroll bar, and with PgUp/PgDn/Home/End.
 - **The clock** (or the island, when it shows nothing) opens a month calendar under it. ‹ › or the wheel change the
@@ -528,7 +548,7 @@ Explorer keeps running hidden (Store apps need it on Windows Home). Beside it, t
 | Volume and media pop-up | The volume and media keys are Hull's (`Out::Media`); the island shows the level |
 | Snap bar and snap flyout | Off while Hull runs (`EnableSnapBar`, `EnableSnapAssistFlyout`, put back on exit and by `hull --restore`); dragging a window to the top shows Hull's snap layouts |
 | Task View (Win+Tab) | Hull's Task View: live previews, the virtual desktops, close buttons |
-| Quick-link menu (Win+X) | Hull's menu, also on a right click of the dock's start button. Windows' letters work (shown at the right): Win+X, U, R restarts |
+| Quick-link menu (Win+X) | Hull's menu, also on a right click of the dock's start button. Windows' letters work (shown at the right): Win+X, U, R restarts. Hull settings (H) and Quit Hull (Q), which brings Windows' taskbar back, are at its end |
 | Search (Win+S) | The search palette |
 | Alt+Tab | Hull's switcher, now with live previews (DWM thumbnails) |
 

@@ -68,7 +68,8 @@ pub fn start(opts: &Options) {
     });
 }
 
-fn open(pins: Vec<String>) {
+/// `pins`: what Windows' taskbar has pinned.
+pub fn open(pins: Vec<String>) {
     let have = config::get().dock_pinned.clone();
     let hwnd = with_app(|a| {
         let w = &mut a.welcome;
@@ -84,6 +85,9 @@ fn open(pins: Vec<String>) {
 }
 
 fn close() {
+    if super::shots::active() {
+        return;
+    }
     with_app(|a| {
         a.welcome.open = false;
         gdi::hide(a.welcome.hwnd);
@@ -110,7 +114,6 @@ fn press(h: Hit) {
                     }
                 }
             });
-            super::taskbar::pins_changed();
             super::apply_layout_change();
             with_app(|a| {
                 a.welcome.pinned = true;
