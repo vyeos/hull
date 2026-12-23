@@ -36,7 +36,8 @@ Airplane switches both radios off and back to how they were.
 ## Settings
 
 Everything Hull Settings changes is saved to one plain TOML file, `%APPDATA%\Hull\hull.toml`, and applied at once. Hull
-watches the file, so a change saved by hand, or by an agent, applies the same way. Open Settings from the control centre, the search palette ("Hull settings"),
+watches the file, so a change saved by hand, or by an agent, applies the same way. A save that is cut short leaves the
+settings as they were. Open Settings from the control centre, the search palette ("Hull settings"),
 or `hull settings` (which starts Hull with the saved settings when it is not running).
 
 ```toml

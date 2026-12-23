@@ -6,8 +6,9 @@
 
 use crate::sys::touchpad::Dir;
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1012,6 +1013,36 @@ pub fn get() -> Rc<Config> {
     CURRENT.with(|c| c.borrow().0.clone())
 }
 
+/// Writes the file whole or not at all: beside the old one and onto the disk first, then in its place. If Hull or the PC ends
+/// in the middle, or the disk is full, the old settings are still there.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    // A link (settings kept with others elsewhere) stays one.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // `hull set` may be saving at the same time.
+    let new = path.with_extension(format!("{}.new", std::process::id()));
+    let done = put_on_disk(&new, text).and_then(|_| {
+        // Another program may have it open for a moment.
+        for _ in 0..5 {
+            if std::fs::rename(&new, path).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Kept open by a program that lets it be written but not replaced.
+        put_on_disk(path, text)
+    });
+    if new.exists() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
+}
+
+fn put_on_disk(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
+}
+
 /// Changes the settings, writes the file, and returns the new settings.
 pub fn update(f: impl FnOnce(&mut Config)) -> Config {
     let mut c = Config::clone(&get());
@@ -1020,7 +1051,7 @@ pub fn update(f: impl FnOnce(&mut Config)) -> Config {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&p, c.to_toml()) {
+    if let Err(e) = write_whole(&p, &c.to_toml()) {
         crate::log!("settings: could not write {}: {e}", p.display());
     }
     publish(&c);
@@ -1056,6 +1087,52 @@ pub fn changed_on_disk() -> Option<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_is_written_whole() {
+        let dir = std::env::temp_dir().join(format!("hull-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hull.toml");
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let alone = || std::fs::read_dir(&dir).unwrap().count() == 1;
+        write_whole(&file, "first, and longer").unwrap();
+        write_whole(&file, "second").unwrap();
+        assert_eq!(read(), "second");
+        assert!(alone(), "nothing is left beside it");
+
+        // The new file can't be written: the old one is as it was.
+        let new = file.with_extension(format!("{}.new", std::process::id()));
+        std::fs::create_dir(&new).unwrap();
+        assert!(write_whole(&file, "third").is_err());
+        assert_eq!(read(), "second");
+        std::fs::remove_dir(&new).unwrap();
+
+        // Open elsewhere: still saved.
+        let open = std::fs::File::open(&file).unwrap();
+        write_whole(&file, "fourth").unwrap();
+        drop(open);
+        assert_eq!(read(), "fourth");
+        assert!(alone());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A program that lets others write the file but not replace it.
+    #[test]
+    #[cfg(windows)]
+    fn a_file_that_cannot_be_replaced_is_still_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("hull-config-held-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hull.toml");
+        write_whole(&file, "old").unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&file).unwrap();
+        write_whole(&file, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn round_trip() {
