@@ -116,6 +116,16 @@ impl Anchor {
         }
     }
 
+    /// How high a panel can be without lying over the bar it is at or leaving the screen, `gap` pixels free at both ends. Pure.
+    pub fn room(&self, gap: i32) -> i32 {
+        let (top, bottom) = match self.edge {
+            Edge::Top => (self.line, self.screen.bottom),
+            Edge::Bottom => (self.screen.top, self.line),
+            _ => (self.screen.top, self.screen.bottom),
+        };
+        bottom - top - gap * 2
+    }
+
     /// Where in a panel `w`×`h` (DIPs, at `m` from its window's corner) it grows from: the side facing the bar. Pure.
     pub fn origin(&self, w: f32, h: f32, m: f32) -> (f32, f32) {
         match self.edge {

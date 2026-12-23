@@ -2413,6 +2413,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     with_app(|a| open_row(&mut a.quick, None));
                     gdi::invalidate(hwnd);
                 }
+                // Back to the control the page was opened from, when the keyboard is in use.
+                0x1B if detail.is_some() && key.is_some() => press_key(Act::Back),
                 0x1B if detail.is_some() => show_detail(None, false),
                 0x1B => close(false),
                 // The password is typed with the keyboard still on its network: Enter joins.

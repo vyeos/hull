@@ -146,7 +146,7 @@ pub fn toggle(sel: Option<usize>) {
     let at = super::screens::panel_anchor(&["start"]);
     with_app(|a| {
         let p = &mut a.power;
-        p.row = row_height((at.screen.bottom - at.screen.top) as f32 / p.surf.scale - super::screens::GAP * 2.0);
+        p.row = row_height(at.room(p.surf.px(super::screens::GAP)) as f32 / p.surf.scale);
         let (x, y) = at.place(p.surf.px(W), p.surf.px(height(p.row)), p.surf.px(super::screens::GAP));
         p.origin = (x - p.surf.px(M), y - p.surf.px(M));
         p.sel = sel.map(|i| (false, i));
@@ -437,8 +437,18 @@ mod tests {
     #[test]
     fn it_fits_a_low_screen() {
         assert_eq!(row_height(1060.0), ROW);
-        // 1080 lines at 150%, less the gaps: the way out of Hull is the last row, and has to be on the screen.
-        let r = row_height(700.0);
-        assert!(r < ROW && r >= 28.0 && height(r) <= 700.0, "{r}");
+        // 1080 lines at 150% with a dock: the way out of Hull is the last row, and has to be on the screen, beside the dock.
+        let screen = super::gdi::rect(0, 0, 1920, 1080);
+        let gap = 15;
+        for (edge, line) in [(crate::ui::config::Edge::Bottom, 972), (crate::ui::config::Edge::Top, 108), (crate::ui::config::Edge::Left, 108)] {
+            let at = crate::ui::screens::Anchor { item: super::gdi::rect(900, line - 40, 940, line), edge, line, screen, host: None };
+            let r = row_height(at.room(gap) as f32 / 1.5);
+            let h = (height(r) * 1.5) as i32;
+            let y = at.place(402, h, gap).1;
+            assert!(r >= 24.0 && y >= gap && y + h <= 1080 - gap, "{edge:?}: rows of {r}, {y} to {}", y + h);
+            if edge == crate::ui::config::Edge::Bottom {
+                assert!(y + h <= line - gap, "over the dock");
+            }
+        }
     }
 }
