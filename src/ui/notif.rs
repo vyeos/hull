@@ -478,7 +478,8 @@ pub fn what_opens(app_id: &str, app: &str, windows: &[(Option<String>, Option<St
 }
 
 /// A notification clicked (a banner, a corner card or the panel's card): its app comes forward (a window of it, else
-/// it starts) and the notification is dismissed. One that no app can be found for does nothing: returns false.
+/// it starts) and the notification is dismissed. For one that no app can be found for, Hull says so and leaves it: returns
+/// false.
 pub fn open(item: &Item) -> bool {
     let own = super::pins::own_exe();
     let found = with_app(|a| {
@@ -520,6 +521,8 @@ pub fn open(item: &Item) -> bool {
     };
     if ok {
         done(item);
+    } else {
+        super::island::hint(icon::WARN, "This notification does not say which app it is from");
     }
     ok
 }

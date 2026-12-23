@@ -111,14 +111,24 @@ pub fn start(name: &str, want: Want, f: impl FnOnce() -> Result<(), String> + Se
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let r = f();
-        if r.is_err() {
+        if let Err(e) = &r {
             super::ui_call(stop);
+            if !refused_by_user(e) {
+                let text = format!("Could not open {name}");
+                super::ui_call(move || super::island::hint(super::draw::icon::WARN, text));
+            }
         }
         super::post_mail(super::Mail::Log(match r {
             Ok(()) => format!("started {name}"),
             Err(e) => format!("not started: {e}"),
         }));
     });
+}
+
+/// Whether nothing went wrong: somebody said no when Windows asked whether the program may make changes
+/// (`ERROR_CANCELLED`). Pure.
+fn refused_by_user(e: &str) -> bool {
+    e.contains("0x800704C7")
 }
 
 /// Starts an app or opens a file that search listed.
@@ -132,19 +142,19 @@ pub fn entry(e: Entry) {
 
 /// Starts what an app ID or a path stands for.
 pub fn target(t: Target) {
-    start("an app", Want::of(&t), move || apps::launch(&t));
+    start("the app", Want::of(&t), move || apps::launch(&t));
 }
 
 /// Starts a program by its path.
 pub fn program(path: String, args: String) {
     let name = util::file_name(&path).to_string();
-    start(&name, Want { exe: Some(path.clone()), id: None }, move || apps::run_program(&path, &args));
+    start(name.strip_suffix(".exe").unwrap_or(&name), Want { exe: Some(path.clone()), id: None }, move || apps::run_program(&path, &args));
 }
 
 /// Opens a Settings page or any other address.
 pub fn uri(uri: impl Into<String>) {
     let uri = uri.into();
-    start("a page", Want::default(), move || apps::open_uri(&uri));
+    start("the page", Want::default(), move || apps::open_uri(&uri));
 }
 
 fn stop() {
@@ -213,6 +223,13 @@ pub fn look(flashes: Option<HWND>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_no_to_windows_is_no_failure() {
+        let said = |code: i32| format!("could not open taskmgr.exe: {}", windows::core::Error::from_hresult(windows::core::HRESULT(code)));
+        assert!(refused_by_user(&said(0x800704C7u32 as i32)));
+        assert!(!refused_by_user(&said(0x80070002u32 as i32)));
+    }
 
     #[test]
     fn whose_window_it_is() {

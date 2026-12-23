@@ -1,5 +1,6 @@
 //! The quick-link menu (Win+X, or a right click on the dock's start button): the system tools Windows lists there, with
-//! Windows' own letters, shown at the right: Win+X, then U, then R restarts. Signing out, sleeping and turning off are in a
+//! Windows' own letters, shown at the right: Win+X, then U, then R restarts. Below them, Hull's own settings and the way out
+//! of it, which gives Windows' taskbar back. Signing out, sleeping and turning off are in a
 //! panel of their own beside it (U, the right arrow, or the pointer on it). Arrows and Enter work; Esc goes back, then closes.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -45,11 +46,13 @@ pub enum Item {
     Restart,
     ShutDown,
     Desktop,
+    HullSettings,
+    QuitHull,
     Sep,
 }
 
 /// What it lists: the item, its name, and the letter Windows gives it.
-pub const ITEMS: [(Item, &str, char); 22] = [
+pub const ITEMS: [(Item, &str, char); 25] = [
     (Item::Apps, "Installed apps", 'P'),
     (Item::Mobility, "Mobility Center", 'B'),
     (Item::Power, "Power options", 'O'),
@@ -72,6 +75,9 @@ pub const ITEMS: [(Item, &str, char); 22] = [
     (Item::Session, "Shut down or sign out", 'U'),
     (Item::Sep, "", ' '),
     (Item::Desktop, "Desktop", 'D'),
+    (Item::Sep, "", ' '),
+    (Item::HullSettings, "Hull settings", 'H'),
+    (Item::QuitHull, "Quit Hull", 'Q'),
 ];
 
 /// The second panel.
@@ -101,18 +107,26 @@ pub struct PowerMenu {
     rows: Vec<(R, Row)>,
     surf: Surface,
     origin: (i32, i32),
+    /// How high its rows are on this screen.
+    row: f32,
 }
 
 impl PowerMenu {
     pub fn create() -> PowerMenu {
         let class = gdi::register_class("HullPowerMenu", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
-        PowerMenu { hwnd, open: false, sel: None, sub: false, rows: Vec::new(), surf: Surface::new(hwnd), origin: (0, 0) }
+        PowerMenu { hwnd, open: false, sel: None, sub: false, rows: Vec::new(), surf: Surface::new(hwnd), origin: (0, 0), row: ROW }
     }
 }
 
-fn height() -> f32 {
-    PAD * 2.0 + ITEMS.iter().map(|i| if i.0 == Item::Sep { SEP } else { ROW }).sum::<f32>()
+/// The height of a row, less where the screen is too low for the whole list (`room`: DIPs there are). Pure.
+fn row_height(room: f32) -> f32 {
+    let seps = ITEMS.iter().filter(|i| i.0 == Item::Sep).count();
+    ((room - PAD * 2.0 - seps as f32 * SEP) / (ITEMS.len() - seps) as f32).floor().clamp(24.0, ROW)
+}
+
+fn height(row: f32) -> f32 {
+    PAD * 2.0 + ITEMS.iter().map(|i| if i.0 == Item::Sep { SEP } else { row }).sum::<f32>()
 }
 
 /// Win+X: at the dock's start button, first row selected for the keyboard.
@@ -132,7 +146,8 @@ pub fn toggle(sel: Option<usize>) {
     let at = super::screens::panel_anchor(&["start"]);
     with_app(|a| {
         let p = &mut a.power;
-        let (x, y) = at.place(p.surf.px(W), p.surf.px(height()), p.surf.px(super::screens::GAP));
+        p.row = row_height((at.screen.bottom - at.screen.top) as f32 / p.surf.scale - super::screens::GAP * 2.0);
+        let (x, y) = at.place(p.surf.px(W), p.surf.px(height(p.row)), p.surf.px(super::screens::GAP));
         p.origin = (x - p.surf.px(M), y - p.surf.px(M));
         p.sel = sel.map(|i| (false, i));
         p.sub = false;
@@ -163,10 +178,10 @@ pub fn close() {
 
 fn render(a: &mut App) {
     let p = &mut a.power;
-    let (sel, sub) = (p.sel, p.sub);
+    let (sel, sub, rh) = (p.sel, p.sub, p.row);
     let session = session();
     let mut rows = Vec::new();
-    let h = height();
+    let h = height(rh);
     let sh = PAD * 2.0 + session.len() as f32 * ROW;
     // The second panel: to the right, or the left where the screen ends.
     let screen = gdi::monitor_at(p.origin.0 + p.surf.px(M + W / 2.0), p.origin.1 + p.surf.px(M));
@@ -178,7 +193,7 @@ fn render(a: &mut App) {
             if on {
                 c.rrect(r.x, r.y, r.w, r.h, 8.0, theme::fill_sel());
             }
-            c.text(label, r.x + 12.0, r.y + 8.0, r.w - 48.0, 20.0, &Text::new(13.0, if on { theme::text() } else { theme::text_2() }).w(if on { 500 } else { 400 }));
+            c.text(label, r.x + 12.0, r.cy() - 9.0, r.w - 48.0, 20.0, &Text::new(13.0, if on { theme::text() } else { theme::text_2() }).w(if on { 500 } else { 400 }));
             let mut x = r.right() - 10.0;
             if item == Item::Session {
                 c.icon(draw::icon::CHEVRON, x - 5.0, r.cy(), 11.0, theme::faint(), 1.8);
@@ -195,13 +210,13 @@ fn render(a: &mut App) {
                 y += SEP;
                 continue;
             }
-            let r = R::new(x0 + PAD, y, W - PAD * 2.0, ROW);
+            let r = R::new(x0 + PAD, y, W - PAD * 2.0, rh);
             if *item == Item::Session {
                 at = y;
             }
             row(c, r, *item, label, *key, sel == Some((false, i)) || (sub && *item == Item::Session));
             rows.push((r, (false, i)));
-            y += ROW;
+            y += rh;
         }
         if sub {
             let sx = if left { M } else { x0 + W + SGAP };
@@ -253,7 +268,7 @@ fn run(row: Row) {
         Ok(())
     };
     let tool = |file: &'static str, other: Option<&'static str>, verb: Option<&'static str>| {
-        super::opening::start(file, Default::default(), move || apps::shell_execute(file, verb).or_else(|e| other.map_or(Err(e), |o| apps::shell_execute(o, verb))));
+        super::opening::start(ITEMS.iter().find(|i| i.0 == item).map_or(file, |i| i.1), Default::default(), move || apps::shell_execute(file, verb).or_else(|e| other.map_or(Err(e), |o| apps::shell_execute(o, verb))));
         Ok(())
     };
     let r: Result<(), String> = match item {
@@ -294,6 +309,14 @@ fn run(row: Row) {
         Item::ShutDown => std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn().map(|_| ()).map_err(|e| e.to_string()),
         Item::Desktop => {
             super::show_desktop();
+            Ok(())
+        }
+        Item::HullSettings => {
+            super::settings::open();
+            Ok(())
+        }
+        Item::QuitHull => {
+            super::commands::run("quit");
             Ok(())
         }
         Item::Session | Item::Sep => Ok(()),
@@ -409,5 +432,13 @@ mod tests {
             assert_eq!(by_letter(rows, ' '), None);
             assert_eq!(by_letter(rows, 'Z'), None);
         }
+    }
+
+    #[test]
+    fn it_fits_a_low_screen() {
+        assert_eq!(row_height(1060.0), ROW);
+        // 1080 lines at 150%, less the gaps: the way out of Hull is the last row, and has to be on the screen.
+        let r = row_height(700.0);
+        assert!(r < ROW && r >= 28.0 && height(r) <= 700.0, "{r}");
     }
 }

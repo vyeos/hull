@@ -112,6 +112,12 @@ fn link_of(item: &IShellItem) -> Option<(String, String)> {
     }
 }
 
+/// What a shortcut file starts (a program that is there, and its arguments).
+pub fn shortcut(file: &Path) -> Option<(String, String)> {
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(file), None) }.ok()?;
+    link_of(&item)
+}
+
 unsafe fn take(p: windows::core::PWSTR) -> String {
     let s = unsafe { util::pwstr_to_string(p) };
     unsafe { CoTaskMemFree(Some(p.0 as *const _)) };

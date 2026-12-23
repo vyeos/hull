@@ -826,6 +826,17 @@ fn switch(c: &mut draw::Canvas, r: R, on: f32, hot: bool) {
     c.knob(r.x + 3.0 + k + (r.w - 6.0 - k * 2.0) * on, r.cy(), k, theme::text().lerp(theme::on_accent(), on), None);
 }
 
+/// Where a page's list begins and ends, from the row under it.
+pub fn list_span(foot: R) -> (f32, f32) {
+    (M + PAD + HEAD_H - 4.0, foot.y - 15.0)
+}
+
+/// Around the control the keyboard is on.
+pub fn focus_ring(c: &mut draw::Canvas, r: R) {
+    let r = r.inset(-2.0);
+    c.rrect_line(r.x, r.y, r.w, r.h, 12.0f32.min(r.h / 2.0), theme::text(), 2.0);
+}
+
 /// A detail page. `h`: the panel's height now.
 pub fn paint_detail(c: &mut draw::Canvas, v: &View, d: Detail, hits: &mut Vec<(R, Act)>) {
     let x0 = M + PAD;

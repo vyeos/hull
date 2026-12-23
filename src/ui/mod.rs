@@ -29,6 +29,7 @@ pub mod commands;
 pub mod config;
 pub mod draw;
 pub mod film;
+pub mod focus;
 pub mod gdi;
 pub mod island;
 pub mod launcher;
@@ -48,6 +49,7 @@ pub mod power_menu;
 pub mod trayhold;
 pub mod traysync;
 pub mod warm;
+pub mod welcome;
 pub mod quick;
 pub mod remote;
 pub mod quick_view;
@@ -58,6 +60,7 @@ pub mod shots;
 pub mod snap_picker;
 pub mod switcher;
 pub mod taskbar;
+pub mod tips;
 pub mod topbar;
 pub mod update;
 
@@ -177,6 +180,8 @@ pub struct App {
     pub shelf: shelf::Shelf,
     pub picker: picker::Picker,
     pub ghost: ghost::Ghost,
+    pub tips: tips::Tips,
+    pub welcome: welcome::Welcome,
     /// Most recently activated windows first (from the shell hook).
     pub settings: settings::Settings,
     pub dock_reveal: autohide::Reveal,
@@ -281,6 +286,8 @@ pub fn run(opts: Options) {
         shelf: shelf::Shelf::create(),
         picker: picker::Picker::create(),
         ghost: ghost::Ghost::create(),
+        tips: tips::Tips::create(),
+        welcome: welcome::Welcome::create(),
         settings: settings::Settings::create(),
         dock_reveal: autohide::Reveal::new(),
         bar_reveal: autohide::Reveal::new(),
@@ -382,6 +389,7 @@ pub fn run(opts: Options) {
     }
     crate::log!("ready");
     warm::start();
+    welcome::start(&opts);
     install_open_settings_message();
     let mut msg = MSG::default();
     unsafe {
@@ -766,6 +774,7 @@ pub fn show_desktop() {
 /// Closes every pop-up except `keep` (one pop-up at a time, as Windows' flyouts behave).
 pub fn close_popups_except(keep: HWND) {
     let Some((l, q, n, sn, ov, pm, mn)) = with_app(|a| (a.launcher.hwnd, a.quick.hwnd, a.notif.panel, a.snap.hwnd, a.overview.hwnd, a.power.hwnd, a.menu.hwnd)) else { return };
+    tips::close();
     if keep != mn {
         menu::close();
     }

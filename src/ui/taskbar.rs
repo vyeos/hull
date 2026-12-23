@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -1778,6 +1778,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
     let (x, y) = util::lparam_point(lparam);
     match msg {
         WM_LBUTTONDOWN => {
+            super::tips::close();
             let hit = hit_at(hwnd, x, y);
             let p = along(x, y);
             with_app(|a| {
@@ -1809,6 +1810,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             gdi::invalidate(hwnd);
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
+            super::tips::close();
             unsafe {
                 let _ = ReleaseCapture();
             }
@@ -1911,6 +1913,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                     _ => None,
                 });
                 track_leave(hwnd);
+                super::tips::hover(hit.and_then(|h| tip(hwnd, h)));
             }
         }
         _ => {
@@ -1922,17 +1925,44 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 }
             });
             super::peek::hover(None);
+            super::tips::hover(None);
             gdi::invalidate(hwnd);
         }
     }
     LRESULT(0)
 }
 
+/// What resting on this says: a pinned app that is not running, the start button, an item at the dock's ends. An open app has
+/// its preview (its name alone where previews are off).
+fn tip(dock: HWND, hit: Hit) -> Option<super::tips::Tip> {
+    let r = tile_rect(dock, hit)?;
+    let c = super::config::get();
+    let (text, command) = with_app(|a| {
+        // Win+1 to Win+9 go by the main dock's order.
+        let nth = || {
+            let n = tiles(&a.taskbar, &c.dock_pinned, |_| true).iter().position(|t| t.is(hit) || t.hit == hit)?;
+            super::commands::find(&format!("app-{}", n + 1)).map(|c| c.id)
+        };
+        Some(match hit {
+            Hit::Search => ("Search".to_string(), "search"),
+            Hit::Shelf => ("Shelf".to_string(), "shelf"),
+            Hit::Item(x) => super::topbar::say(a, x),
+            Hit::Pin(i) => (super::pins::name(c.dock_pinned.get(i)?, &a.index), nth().unwrap_or("")),
+            Hit::Task(_) if c.dock_previews => return None,
+            Hit::Task(h) => {
+                let t = a.taskbar.tasks.iter().find(|t| t.hwnd == h)?;
+                let id = a.taskbar.app_ids.get(&(h.0 as isize)).cloned().flatten();
+                let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &super::pins::own_exe());
+                (key.map(|k| super::pins::name(&k, &a.index)).unwrap_or_else(|| t.title.clone()), nth().unwrap_or(""))
+            }
+        })
+    })
+    .flatten()?;
+    Some(super::tips::Tip { text, command, at: super::screens::anchor_of(dock, r, true) })
+}
+
 fn track_leave(hwnd: HWND) {
-    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-    unsafe {
-        let _ = TrackMouseEvent(&mut tme);
-    }
+    super::tips::track_leave(hwnd);
 }
 
 /// Another screen's dock: it draws with the main one and answers the pointer; everything else is the main one's.

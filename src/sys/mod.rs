@@ -25,6 +25,7 @@ pub mod shell_hide;
 pub mod snap;
 pub mod startup;
 pub mod status;
+pub mod taskpins;
 pub mod tasks;
 pub mod thumbs;
 pub mod touchpad;

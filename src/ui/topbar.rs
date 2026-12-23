@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -1255,6 +1255,47 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+/// What the pointer's rest on an item says: its name, and the command it stands for. "" when its picture says it all.
+pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
+    let label = |id: &str| config::BAR_ITEMS.iter().find(|b| b.0 == id).map(|b| b.1.to_string()).unwrap_or_default();
+    match hit {
+        Hit::Desk(i) => (format!("Desktop {}", i + 1), ""),
+        Hit::Tray(i) => (tray_tip(a, i), ""),
+        Hit::More => ("Hidden icons".into(), ""),
+        Hit::Awake => ("Keep awake".into(), "awake"),
+        Hit::Net => (a.taskbar.status.as_ref().and_then(|s| s.network.as_ref()).map(|n| if n.internet { n.name.clone() } else { format!("{}\nNo internet", n.name) }).unwrap_or_else(|| "Not connected".into()), "control"),
+        Hit::Sound => (volume_said(a.taskbar.volume), "control"),
+        Hit::Battery => {
+            let b = a.taskbar.status.as_ref().and_then(|s| s.battery);
+            let said = b.and_then(|b| b.percent.map(|p| format!("Battery {p}%{}", if b.charging { ", charging" } else if b.on_ac { ", plugged in" } else { "" })));
+            (said.unwrap_or_else(|| "Battery".into()), "control")
+        }
+        Hit::Bell => ("Notifications".into(), "notifications"),
+        Hit::Search => ("Search".into(), "search"),
+        Hit::Media => ("Play or pause".into(), "play"),
+        Hit::Clock => ("Calendar".into(), "calendar"),
+        Hit::App => (String::new(), ""),
+        Hit::Ctl("volume") => (volume_said(a.taskbar.volume), "control"),
+        Hit::Ctl(id) => (label(id), super::commands::find(id).map(|c| c.id).unwrap_or("")),
+    }
+}
+
+/// Pure.
+fn volume_said(v: Option<sys::audio::Volume>) -> String {
+    match v {
+        Some(v) if v.muted => "Volume: muted".into(),
+        Some(v) => format!("Volume {:.0}%", v.level * 100.0),
+        None => "No sound output".into(),
+    }
+}
+
+/// A tray icon's own tip, else its program's name.
+fn tray_tip(a: &App, i: usize) -> String {
+    tray::MODEL
+        .with(|m| m.borrow().icons.get(i).map(|t| if t.tip.trim().is_empty() { a.topbar.exes.get(&t.owner).map(|e| e.trim_end_matches(".exe").to_string()).unwrap_or_default() } else { t.tip.clone() }))
+        .unwrap_or_default()
+}
+
 /// A click on an item, wherever it is drawn (the bar, or the dock's ends). `r`: the item in screen pixels.
 pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_dock: bool) {
     // Wi-Fi, sound and battery are one button: what opens is centred on all of it, as when a shortcut opens it.
@@ -1729,6 +1770,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_NCHITTEST => draw::panel_hit(hwnd, lparam, FM),
         WM_LBUTTONDOWN => {
+            super::tips::close();
             let (x, y) = util::lparam_point(lparam);
             if let Some((i, _)) = flyout_hit(x, y) {
                 with_app(|a| a.topbar.drag = who_is(i).map(|who| TrayDrag { who, from_bar: false, start: cursor(), active: false }));
@@ -1752,7 +1794,17 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             });
             if changed == Some(true) {
                 gdi::invalidate(hwnd);
+                super::tips::track_leave(hwnd);
+                let what = h.and_then(|i| Some((with_app(|a| tray_tip(a, i))?, tray_rect(i)?)));
+                super::tips::hover(what.map(|(text, r)| super::tips::Tip { text, command: "", at: super::tips::above(r) }));
             }
+            LRESULT(0)
+        }
+        // The pointer left.
+        0x02A3 => {
+            with_app(|a| a.topbar.flyout.hover = None);
+            gdi::invalidate(hwnd);
+            super::tips::hover(None);
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
@@ -1823,6 +1875,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
     let (x, y) = util::lparam_point(lparam);
     match msg {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            super::tips::close();
             let h = hit_at(hwnd, x, y).map(|(h, _)| h);
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
@@ -1877,7 +1930,8 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             });
         }
         WM_MOUSEMOVE => {
-            let hit = hit_at(hwnd, x, y).map(|(h, _)| h);
+            let at = hit_at(hwnd, x, y);
+            let hit = at.map(|(h, _)| h);
             let changed = with_app(|a| {
                 let v = a.topbar.view(hwnd)?;
                 let c = v.hover != hit;
@@ -1887,14 +1941,14 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             .flatten();
             if changed == Some(true) {
                 gdi::invalidate(hwnd);
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut tme);
-                }
+                super::tips::track_leave(hwnd);
+                let what = with_app(|a| at.and_then(|(h, r)| Some((say(a, h), to_screen(a.topbar.view(hwnd)?, r))))).flatten();
+                super::tips::hover(what.map(|((text, command), r)| super::tips::Tip { text, command, at: super::screens::anchor_of(hwnd, r, false) }));
             }
         }
         _ => {
             // WM_MOUSELEAVE
+            super::tips::hover(None);
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
                     v.hover = None;

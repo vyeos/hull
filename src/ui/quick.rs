@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::anim::{self, Curve, Presence, Tween};
 use super::draw::{self, R, Surface, icon};
+use super::focus::{self, Go};
 use super::menu::{self, Entry, Mark};
 use super::quick_view::{self as view, M, Placed, View, W, radio_on};
 use super::{App, Mail, config, gdi, post_mail, spawn, ui_call, with_app};
@@ -236,6 +237,12 @@ pub struct Quick {
     layout_now: Option<extra::Layout>,
     /// The window that was in front when the panel opened: layouts change there.
     before: HWND,
+    /// The control the keyboard is on (None until Tab or an arrow is pressed), and whether a page still to be drawn gives it
+    /// its first or last.
+    key: Option<Act>,
+    going: Option<Go>,
+    /// How far the page's list can be scrolled.
+    scroll_max: f32,
 }
 
 impl Quick {
@@ -294,6 +301,9 @@ impl Quick {
             layouts: Vec::new(),
             layout_now: None,
             before: HWND::default(),
+            key: None,
+            going: None,
+            scroll_max: 0.0,
         }
     }
 }
@@ -612,6 +622,7 @@ fn open_at(animate: bool, items: &[&str]) {
     with_app(|a| {
         let q = &mut a.quick;
         q.before = before;
+        (q.key, q.going) = (None, None);
         q.power_open = false;
         q.armed = None;
         q.detail = None;
@@ -687,12 +698,15 @@ fn show_detail(d: Option<Detail>, animate: bool) {
 }
 
 pub fn close(animate: bool) {
+    if with_app(|a| a.quick.pres.open).unwrap_or(false) {
+        super::tips::close();
+    }
     with_app(|a| {
         if !a.quick.pres.open {
             return;
         }
         a.quick.pres.hide(animate);
-        a.quick.drag = None;
+        (a.quick.drag, a.quick.key) = (None, None);
         a.quick.password.clear();
         a.quick.reveal = false;
         redraw(a);
@@ -1494,6 +1508,129 @@ impl Swipe {
 
 const TIMER_SWIPE: usize = 77;
 
+/// Where a slider stands (0 to 1).
+fn level_of(which: Act) -> f32 {
+    with_app(|a| match which {
+        Act::AppVol(i) => a.quick.sound.apps.get(i).map(|x| x.level).unwrap_or(0.0),
+        Act::Volume => a.taskbar.volume.map(|v| v.level).unwrap_or(0.0),
+        _ => a.taskbar.brightness.map(|b| b as f32 / 100.0).unwrap_or(0.0),
+    })
+    .unwrap_or(0.0)
+}
+
+fn slide_to(which: Act, v: f32) {
+    let r = rect_of(which).unwrap_or_default();
+    drag_to(which, r.x + r.w * v.clamp(0.0, 1.0));
+}
+
+/// Where a control was drawn last.
+fn rect_of(which: Act) -> Option<R> {
+    with_app(|a| a.quick.hits.iter().find(|(_, h)| *h == which).map(|(r, _)| *r)).flatten()
+}
+
+/// Tab, an arrow, Home or End: to another control, along a slider, or to another page.
+fn go(to: Go) {
+    let Some((hits, key, detail, page)) = with_app(|a| (a.quick.hits.clone(), key_of(&a.quick), a.quick.detail, a.quick.page)) else { return };
+    let side = match to {
+        Go::Left => -1,
+        Go::Right => 1,
+        _ => 0,
+    };
+    if let Some(which @ (Act::Volume | Act::Bright | Act::AppVol(_))) = key.filter(|_| side != 0) {
+        return slide_to(which, ((level_of(which) + side as f32 * 0.05) * 20.0).round() / 20.0);
+    }
+    // Left and right turn the page until the keyboard is on a control; after that, where the line ends.
+    let next = if key.is_none() && side != 0 && detail.is_none() { None } else { focus::step(&hits, key, to) };
+    let Some(mut next) = next else {
+        if side != 0 && detail.is_none() {
+            go_page(page as i32 + side, false);
+            with_app(|a| {
+                if key.is_some() && a.quick.page != page {
+                    (a.quick.key, a.quick.going) = (None, Some(if side > 0 { Go::First } else { Go::Last }));
+                }
+            });
+        }
+        return;
+    };
+    // A page's list moves on when the end of what shows of it is reached.
+    let at = |k: Act| hits.iter().find(|h| h.1 == k).map(|h| h.0);
+    let mut by = 0.0;
+    if let (Some((top, bottom)), Some(r)) = (detail.and_then(|d| at(Act::WindowsSettings(d))).map(view::list_span), at(next)) {
+        let (max, now) = with_app(|a| (a.quick.scroll_max, a.quick.scroll.target())).unwrap_or_default();
+        let inside = |r: R| r.bottom() > top && r.y < bottom;
+        let was = key.and_then(at).is_some_and(inside);
+        if was || inside(r) {
+            if matches!(to, Go::Down | Go::Next) && now < max && r.bottom() >= bottom - 1.0 {
+                by = 44.0f32.min(max - now);
+            } else if matches!(to, Go::Up | Go::Prev) && now > 0.0 && r.y <= top + 1.0 {
+                by = -44.0f32.min(now);
+            }
+        }
+        // Past the last that shows, but not the last there is: it stays there meanwhile.
+        if by != 0.0 && !inside(r) {
+            next = key.unwrap_or(next);
+        }
+    }
+    with_app(|a| {
+        let q = &mut a.quick;
+        q.key = Some(next);
+        if by != 0.0 {
+            q.scroll.set(q.scroll.target() + by);
+        }
+        gdi::invalidate(q.hwnd);
+    });
+    super::tips::hover(tip(next));
+}
+
+/// The control the keyboard is on, when it is still there.
+fn key_of(q: &Quick) -> Option<Act> {
+    q.key.filter(|k| q.hits.iter().any(|h| h.1 == *k))
+}
+
+/// Enter or Space on a control.
+fn press_key(key: Act) {
+    let before = with_app(|a| a.quick.detail).flatten();
+    super::tips::close();
+    act(key);
+    with_app(|a| {
+        let q = &mut a.quick;
+        // Into a control's page: to its first control. Back: to the one it was opened from.
+        if q.pres.open && q.detail != before {
+            (q.key, q.going) = (before.map(Act::Open), Some(Go::First));
+            // What a key opens does not move.
+            q.detail_t.set(1.0);
+            gdi::invalidate(q.hwnd);
+        }
+    });
+}
+
+/// What resting on a button that has only a picture says.
+fn tip(on: Act) -> Option<super::tips::Tip> {
+    let r = rect_of(on)?;
+    let (text, command) = match on {
+        Act::Edit => ("Edit controls", "edit-controls"),
+        Act::Settings => ("Windows settings", "windows-settings"),
+        Act::Power => ("Power", ""),
+        // Its name is beside it everywhere but at the foot.
+        Act::Toggle("lock") if r.w < 33.0 => ("Lock screen", "lock"),
+        Act::Open(Detail::Sound) if r.w < 41.0 => ("App volumes and output", "mixer"),
+        Act::Back => ("Back", ""),
+        Act::Rescan => ("Look again", ""),
+        Act::Reveal => ("Show the password", ""),
+        Act::MediaPrev => ("Previous track", "previous"),
+        Act::MediaToggle => ("Play or pause", "play"),
+        Act::MediaNext => ("Next track", "next"),
+        Act::AddPage => ("Add a page", ""),
+        Act::Remove(_) => ("Remove", ""),
+        _ => return None,
+    };
+    let at = with_app(|a| {
+        let (o, s) = (a.quick.origin, a.quick.surf.scale);
+        gdi::rect(o.0 + (r.x * s) as i32, o.1 + (r.y * s) as i32, o.0 + (r.right() * s) as i32, o.1 + (r.bottom() * s) as i32)
+    })?;
+    Some(super::tips::Tip { text: text.into(), command, at: super::tips::above(at) })
+}
+
 /// The wheel or two fingers over the panel: a slider, a page's list, or the pages.
 fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
     let hit = hit_at(x, y).map(|h| h.0);
@@ -1502,12 +1639,7 @@ fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
     let notch = delta % 120 == 0;
     if let Some(which @ (Act::Volume | Act::Bright | Act::AppVol(_))) = hit.filter(|_| !sideways && !busy) {
         // 5 a notch; two fingers move it as finely as they move.
-        let cur = with_app(|a| match which {
-            Act::AppVol(i) => a.quick.sound.apps.get(i).map(|x| x.level).unwrap_or(0.0),
-            Act::Volume => a.taskbar.volume.map(|v| v.level).unwrap_or(0.0),
-            _ => a.taskbar.brightness.map(|b| b as f32 / 100.0).unwrap_or(0.0),
-        })
-        .unwrap_or(0.0);
+        let cur = level_of(which);
         let mut next = cur + delta as f32 / 120.0 * 0.05;
         if notch {
             next = (next * 20.0).round() / 20.0;
@@ -1523,8 +1655,7 @@ fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
                 return;
             }
         }
-        let r = with_app(|a| a.quick.hits.iter().find(|(_, h)| *h == which).map(|(r, _)| *r)).flatten().unwrap_or_default();
-        drag_to(which, r.x + r.w * next.clamp(0.0, 1.0));
+        slide_to(which, next);
         return;
     }
     if detail {
@@ -1841,6 +1972,7 @@ fn render(a: &mut App) {
         Some(d) => {
             let (h, list, shown) = view::detail_height(&v, d);
             let max = (list - shown).max(0.0);
+            q.scroll_max = max;
             if q.scroll.target() > max {
                 q.scroll.set(max);
             }
@@ -1862,6 +1994,7 @@ fn render(a: &mut App) {
     let detail = q.detail;
     let mut hits = Vec::new();
     let mut placed = (Vec::new(), 0);
+    let (mut key, mut going) = (q.key, q.going);
     // Placed each time: whatever its height, it keeps its distance from the bar it opened from.
     let (px, py) = q.anchor.place(q.surf.px(W), q.surf.px(ph), q.surf.px(super::screens::GAP));
     q.origin = (px - q.surf.px(M), py - q.surf.px(M));
@@ -1877,6 +2010,13 @@ fn render(a: &mut App) {
             let still = dk >= 1.0 && (ph - want).abs() < 0.5 && (page_x - v.page as f32).abs() < 0.001;
             if still {
                 body(c, &mut hits, &mut placed);
+                // The keyboard's place: a new page's first control is known only now.
+                if let Some(go) = going.take() && !hits.iter().any(|h| Some(h.1) == key) {
+                    key = focus::step(&hits, None, go);
+                }
+                if let Some((r, _)) = hits.iter().find(|h| Some(h.1) == key) {
+                    view::focus_ring(c, *r);
+                }
             } else {
                 // Between pages and heights: kept inside the panel; a page that opens slides in from its side.
                 c.with_clip(M, M, W, ph, 16.0, dk.clamp(0.02, 1.0), |c| {
@@ -1887,6 +2027,7 @@ fn render(a: &mut App) {
         });
     });
     q.hits = hits;
+    (q.key, q.going) = (key, going);
     PLACED.with(|p| *p.borrow_mut() = placed);
     q.surf.present(q.origin.0, q.origin.1, k);
     if moving {
@@ -2101,8 +2242,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_NCHITTEST => draw::panel_hit(hwnd, lparam, M),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let (x, y) = util::lparam_point(lparam);
+            super::tips::close();
             let hit = hit_at(x, y);
-            with_app(|a| a.quick.pressed = hit.map(|h| h.0));
+            with_app(|a| (a.quick.pressed, a.quick.key) = (hit.map(|h| h.0), None));
             match hit {
                 // Editing: the control is taken, to move.
                 Some((Act::Slot(i), _)) => {
@@ -2148,7 +2290,16 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             });
             if changed == Some(true) {
                 gdi::invalidate(hwnd);
+                super::tips::track_leave(hwnd);
+                super::tips::hover(hit.and_then(tip));
             }
+            LRESULT(0)
+        }
+        // The pointer left.
+        0x02A3 => {
+            with_app(|a| a.quick.hover = None);
+            gdi::invalidate(hwnd);
+            super::tips::hover(None);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -2254,7 +2405,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            let (field, detail, sel, page) = with_app(|a| (field_of(&a.quick), a.quick.detail, a.quick.sel.is_some(), a.quick.page)).unwrap_or((None, None, false, 0));
+            let (field, detail, sel, key) = with_app(|a| (field_of(&a.quick), a.quick.detail, a.quick.sel.is_some(), key_of(&a.quick))).unwrap_or((None, None, false, None));
+            let down = |vk: i32| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk) } < 0;
             match wparam.0 as u32 {
                 // Esc: out of the field, then the page, then the panel.
                 0x1B if detail.is_some() && sel => {
@@ -2263,19 +2415,35 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
                 0x1B if detail.is_some() => show_detail(None, false),
                 0x1B => close(false),
-                0x0D => {
+                // The password is typed with the keyboard still on its network: Enter joins.
+                0x0D if field.is_some() && matches!(key, None | Some(Act::Net(_))) => {
                     if let Some(i) = field {
                         join(i);
                     }
                 }
-                0x56 if field.is_some() && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0 => {
+                // A space is a letter of the password while its field shows.
+                k @ (0x0D | 0x20) if k == 0x0D || field.is_none() => {
+                    if let Some(key) = key {
+                        press_key(key);
+                    }
+                }
+                // The menu key: what a right click offers.
+                0x5D => {
+                    if let Some(r) = key.and_then(rect_of) {
+                        let s = with_app(|a| a.quick.surf.scale).unwrap_or(1.0);
+                        context_menu((r.cx() * s) as i32, (r.cy() * s) as i32);
+                    }
+                }
+                0x56 if field.is_some() && down(0x11) => {
                     let t: String = sys::apps::clipboard_text().unwrap_or_default().lines().next().unwrap_or("").chars().take(63).collect();
                     with_app(|a| a.quick.password.push_str(&t));
                     gdi::invalidate(hwnd);
                 }
-                0x25 if detail.is_none() => go_page(page as i32 - 1, false),
-                0x27 if detail.is_none() => go_page(page as i32 + 1, false),
-                _ => {}
+                k => {
+                    if let Some(to) = Go::of(k, down(0x10)) {
+                        go(to);
+                    }
+                }
             }
             LRESULT(0)
         }
