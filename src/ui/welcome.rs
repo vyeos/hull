@@ -69,7 +69,7 @@ pub fn start(opts: &Options) {
 }
 
 fn open(pins: Vec<String>) {
-    let have = config::get().dock_pinned;
+    let have = config::get().dock_pinned.clone();
     let hwnd = with_app(|a| {
         let w = &mut a.welcome;
         w.pins = pins.into_iter().filter(|p| !have.iter().any(|h| h.eq_ignore_ascii_case(p))).collect();

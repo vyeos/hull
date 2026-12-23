@@ -70,7 +70,7 @@ fn step_(save: &[(Win, &str)], setup: impl Fn() + 'static) -> Step {
 
 /// The settings as the user has them, with nothing auto-hidden (so every bar is in its place for the picture).
 fn base() -> Config {
-    let mut c = config::get();
+    let mut c = Config::clone(&config::get());
     c.dock_auto_hide = false;
     c.bar_auto_hide = false;
     c

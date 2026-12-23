@@ -2010,7 +2010,7 @@ fn dock() {
         }
         // The user's dock, kept in sight: its tiles are clicked where they are.
         ask(|| {
-            let c = ui::config::Config { dock_auto_hide: false, ..ui::config::get() };
+            let c = ui::config::Config { dock_auto_hide: false, ..(*ui::config::get()).clone() };
             ui::config::preview(&c);
         });
         std::thread::sleep(Duration::from_millis(3000));

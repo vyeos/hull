@@ -303,7 +303,7 @@ fn act(line: &str) {
         }
         "theme" => {
             if let Some(l) = super::looks::LOOKS.iter().find(|l| l.id == rest) {
-                let mut c = config::get();
+                let mut c = config::Config::clone(&config::get());
                 super::looks::apply(&mut c, l);
                 config::preview(&c);
             }

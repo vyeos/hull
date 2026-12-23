@@ -1923,7 +1923,7 @@ fn render(a: &mut App) {
         super::itemdrag::Target::Controls(i) => Some(i),
         _ => None,
     };
-    let controls = config::get().controls;
+    let controls = config::get().controls.clone();
     q.page = q.page.min(view::pages(&controls) - 1);
     let sound = q.sound.clone();
     let pics = sound.apps.iter().map(|x| if x.path.is_empty() { super::icons::Icon::None } else { super::icons::get(&x.picture, 32) }).collect();

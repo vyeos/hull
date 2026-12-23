@@ -462,8 +462,7 @@ fn set_sign_in(on: bool) {
 
 /// Changes the settings, applies them, and remembers the change for Undo.
 pub fn apply(f: impl FnOnce(&mut Config)) {
-    let before = config::get();
-    apply_from(before, f);
+    apply_from(Config::clone(&config::get()), f);
 }
 
 /// The same, for a change that began when the settings were `before` (a slider was dragged meanwhile).
@@ -761,7 +760,7 @@ fn pick_menu(key: &'static str) {
 fn slide(ctl: Ctl, x: f32, y: f32, save: bool) {
     let Some(r) = with(|s| s.hits.iter().chain(&s.stops).find(|h| h.1 == ctl).map(|h| h.0)).flatten() else { return };
     let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
-    let mut c = config::get();
+    let mut c = Config::clone(&config::get());
     match ctl {
         // Snapped to fives, so it is easy to land on a value again.
         Ctl::Slider(key) => model::set_slider(&mut c, key, ((u * 20.0).round() * 5.0) as u32),
@@ -776,12 +775,12 @@ fn slide(ctl: Ctl, x: f32, y: f32, save: bool) {
         _ => return,
     }
     if save {
-        let before = with(|s| s.before.take()).flatten().unwrap_or_else(config::get);
+        let before = with(|s| s.before.take()).flatten().unwrap_or_else(|| Config::clone(&config::get()));
         apply_from(before, |now| *now = c);
-    } else if c != config::get() {
+    } else if c != *config::get() {
         with(|s| {
             if s.before.is_none() {
-                s.before = Some(config::get());
+                s.before = Some(Config::clone(&config::get()));
             }
         });
         config::preview(&c);
@@ -881,7 +880,7 @@ fn commit_field() {
     .flatten() else { return };
     refresh();
     let now = config::get();
-    let mut c = now.clone();
+    let mut c = Config::clone(&now);
     // The search keeps what it found.
     if key != "search" && model::set_field(&mut c, key, &v) && model::field_value(&now, key) != model::field_value(&c, key) {
         let at = model::colour_value(&c, key);

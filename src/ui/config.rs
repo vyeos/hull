@@ -6,6 +6,7 @@
 
 use crate::sys::touchpad::Dir;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -960,7 +961,7 @@ pub fn path() -> PathBuf {
 }
 
 thread_local! {
-    static CURRENT: RefCell<(Config, Option<std::time::SystemTime>)> = RefCell::new((Config::default(), None));
+    static CURRENT: RefCell<(Rc<Config>, Option<std::time::SystemTime>)> = RefCell::new((Rc::new(Config::default()), None));
 }
 
 /// The accent, readable from any thread (drawing reads it often).
@@ -1002,17 +1003,18 @@ fn publish(c: &Config) {
 pub fn load() -> Config {
     let c = read_file();
     publish(&c);
-    CURRENT.with(|cur| *cur.borrow_mut() = (c.clone(), mtime()));
+    CURRENT.with(|cur| *cur.borrow_mut() = (Rc::new(c.clone()), mtime()));
     c
 }
 
-pub fn get() -> Config {
+/// The settings now, shared: asked for many times in each drawing.
+pub fn get() -> Rc<Config> {
     CURRENT.with(|c| c.borrow().0.clone())
 }
 
 /// Changes the settings, writes the file, and returns the new settings.
 pub fn update(f: impl FnOnce(&mut Config)) -> Config {
-    let mut c = get();
+    let mut c = Config::clone(&get());
     f(&mut c);
     let p = path();
     if let Some(dir) = p.parent() {
@@ -1022,14 +1024,14 @@ pub fn update(f: impl FnOnce(&mut Config)) -> Config {
         crate::log!("settings: could not write {}: {e}", p.display());
     }
     publish(&c);
-    CURRENT.with(|cur| *cur.borrow_mut() = (c.clone(), mtime()));
+    CURRENT.with(|cur| *cur.borrow_mut() = (Rc::new(c.clone()), mtime()));
     c
 }
 
 /// Shows other settings for a while without writing the file (screenshot mode).
 pub fn preview(c: &Config) {
     publish(c);
-    CURRENT.with(|cur| cur.borrow_mut().0 = c.clone());
+    CURRENT.with(|cur| cur.borrow_mut().0 = Rc::new(c.clone()));
     crate::ui::apply_config(c, false);
 }
 
@@ -1044,8 +1046,8 @@ pub fn changed_on_disk() -> Option<Config> {
     publish(&c);
     let differs = CURRENT.with(|cur| {
         let mut cur = cur.borrow_mut();
-        let d = cur.0 != c;
-        *cur = (c.clone(), now);
+        let d = *cur.0 != c;
+        *cur = (Rc::new(c.clone()), now);
         d
     });
     differs.then_some(c)

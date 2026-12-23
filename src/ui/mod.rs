@@ -702,7 +702,7 @@ pub fn fingers_landed() {
 /// Three or four fingers clicked (or tapped) on the trackpad: their panel opens, or closes when it was open.
 pub fn on_fingers(n: usize) {
     let c = config::get();
-    let what = if n == 3 { c.three_click } else { c.four_click };
+    let what = if n == 3 { c.three_click.clone() } else { c.four_click.clone() };
     let was = AT_LANDING.with(|l| l.replace([false; 2]))[(n > 3) as usize];
     crate::log!("trackpad: {n} fingers: {what}{}", if was { " (was open)" } else { "" });
     // Open when the fingers landed and closed by the press itself: that was the closing.

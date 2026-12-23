@@ -582,7 +582,7 @@ fn pin_picture(pin: String, pic: Option<Picture>) {
 
 /// The pins changed (Settings, the tile menu, the settings file): their logos, and the dock drawn again.
 pub fn pins_changed() {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let missing: Vec<String> = with_app(|a| pins.iter().filter(|p| !a.taskbar.pin_pics.contains_key(*p)).filter(|p| a.taskbar.asking_pins.insert((*p).clone())).cloned().collect()).unwrap_or_default();
     if super::film::on() || super::shots::active() {
         missing.into_iter().for_each(|p| pin_picture(p.clone(), super::pins::picture(&p)));
@@ -612,7 +612,7 @@ pub fn pins_changed() {
 
 /// Counts unread notifications (those in the panel) per app, on the first tile of each app.
 pub fn refresh_badges(a: &mut App) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
     let all = tiles(&a.taskbar, &pins, |_| true);
     // Each tile's program, app ID and name, once.
@@ -668,7 +668,7 @@ pub fn latest_of(h: HWND) -> HWND {
 /// Win+1..9: the nth tile after the start button (a pinned app not running starts). Again and again, it goes through the
 /// app's windows.
 pub fn activate_nth(n: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let hit = with_app(|a| tiles(&a.taskbar, &pins, |_| true).get(n).map(|t| t.hit)).flatten();
     match hit {
         Some(Hit::Task(h)) => {
@@ -687,7 +687,7 @@ pub fn activate_nth(n: usize) {
 /// A click on the `i`th pinned app, which shows no window: its minimized window comes back when the settings hide those
 /// (the one used last), else it starts.
 fn open_pin(i: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let back = with_app(|a| {
         let windows: Vec<HWND> = all_tiles(&a.taskbar, &pins, hidden).into_iter().filter(|t| t.pin == Some(i)).flat_map(|t| t.windows).map(|w| w.hwnd).collect();
         latest(&windows, &a.mru)
@@ -1251,7 +1251,7 @@ pub fn shot_click_item(name: &str) {
 
 /// Screenshot mode: unread badges on tiles (index after the start button, count).
 pub fn shot_badges(on: &[(usize, usize)]) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     with_app(|a| {
         let all = tiles(&a.taskbar, &pins, |_| true);
         a.taskbar.badges = on.iter().filter_map(|(i, n)| all.get(*i).map(|t| (tile_key(t.hit), *n))).collect();
@@ -1261,7 +1261,7 @@ pub fn shot_badges(on: &[(usize, usize)]) {
 
 /// Screenshot mode: the windows of the app that has the most, and its tile.
 pub fn shot_windows() -> Option<(Vec<HWND>, super::screens::Anchor)> {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let (dock, t) = with_app(|a| tiles(&a.taskbar, &pins, |_| true).into_iter().rev().max_by_key(|t| t.windows.len()).map(|t| (a.taskbar.hwnd, t))).flatten()?;
     let r = tile_rect(dock, t.hit)?;
     Some((t.windows.iter().map(|w| w.hwnd).collect(), super::screens::anchor_of(dock, r, true)))
@@ -1269,7 +1269,7 @@ pub fn shot_windows() -> Option<(Vec<HWND>, super::screens::Anchor)> {
 
 /// Screenshot mode: the menu of the app that has the most windows.
 pub fn shot_windows_menu() {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let hit = with_app(|a| tiles(&a.taskbar, &pins, |_| true).into_iter().rev().max_by_key(|t| t.windows.len()).map(|t| (a.taskbar.hwnd, t.hit))).flatten();
     if let Some((dock, hit)) = hit {
         tile_menu(dock, hit);
@@ -1278,7 +1278,7 @@ pub fn shot_windows_menu() {
 
 /// Screenshot mode: the menu of the `n`th tile.
 pub fn shot_menu(n: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let Some((dock, hit)) = with_app(|a| tiles(&a.taskbar, &pins, |_| true).get(n).map(|t| (a.taskbar.hwnd, t.hit))).flatten() else { return };
     tile_menu(dock, hit);
 }
@@ -1399,7 +1399,7 @@ fn tile_menu(dock: HWND, hit: Hit) {
     let Some(tile) = tile_rect(dock, hit) else { return };
     super::screens::anchor_at(dock, tile, true);
     let anchor = super::screens::panel_anchor(&[]);
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
     let Some((key, pinned, window, windows, name, logo)) = with_app(|a| {
         let tb = &a.taskbar;
@@ -1724,7 +1724,7 @@ fn on_mail() {
 /// A tile dropped in front of another (none: at the end). A pinned app's tile moves its pin among the pins; another
 /// window moves among the windows.
 fn move_tile(h: Hit, before: Option<Hit>) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let pin_of_hit = |a: &App, h: Hit| -> Option<usize> {
         match h {
             Hit::Pin(i) => Some(i),
