@@ -25,6 +25,9 @@ fn binary(name: windows::core::PCWSTR) -> Vec<u8> {
     }
 }
 
+/// Where Windows keeps the desktops, in the user's registry: it says when that changes.
+pub const WHERE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+
 /// (count, current index). At least one desktop.
 pub fn read() -> (usize, usize) {
     if let Some(d) = crate::ui::film::desks() {

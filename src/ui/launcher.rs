@@ -23,6 +23,7 @@ use super::icons::{self, Icon};
 use super::clipboard::{self, look};
 use super::{App, calc, config, gdi, looks, with_app};
 use crate::sys::apps::{self, Entry};
+use crate::sys::find;
 use crate::sys::clip_store;
 use crate::util;
 
@@ -246,6 +247,14 @@ pub fn close() {
     });
 }
 
+/// There are new apps or files to find (`first`: there were none before). A list somebody is looking at stays as it is, or
+/// Enter would open what just moved there; the next letter finds the new ones.
+pub fn index_changed(first: bool) {
+    if first || !with_app(|a| a.launcher.open).unwrap_or(true) {
+        requery();
+    }
+}
+
 /// Runs the search for the box's text.
 pub fn requery() {
     let Some(q) = with_app(|a| a.launcher.query.clone()) else { return };
@@ -305,18 +314,15 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
             let mut out: Vec<Item> = sum.into_iter().collect();
             out.extend(
                 with_app(|a| {
-                    let entries = apps::search(&a.index, q, if q.is_empty() { 400 } else { 24 });
+                    let entries = find::search(&a.index, &a.files, q, if q.is_empty() { 400 } else { 24 });
                     if ql.is_empty() {
                         // All apps, A to Z.
-                        let mut all: Vec<Item> = entries.into_iter().cloned().map(Item::Entry).collect();
+                        let mut all: Vec<Item> = entries.into_iter().map(|(_, e)| Item::Entry(e)).collect();
                         all.sort_by_cached_key(|i| i.name().to_lowercase());
                         return all;
                     }
                     // Commands and settings pages rank between apps (+150) and files (+0) of the same match quality.
-                    let mut scored: Vec<(u32, Item)> = entries
-                        .into_iter()
-                        .map(|e| (apps::score(&e.name, &ql).unwrap_or(0) + if e.is_app { 150 } else { 0 }, Item::Entry(e.clone())))
-                        .collect();
+                    let mut scored: Vec<(u32, Item)> = entries.into_iter().map(|(s, e)| (s, Item::Entry(e))).collect();
                     scored.extend(commands(&ql).into_iter().map(|(s, i)| (s + 100, i)));
                     scored.extend(pages(&ql).into_iter().map(|(s, i)| (s + 50, i)));
                     let mut v = ranked(scored, true);
@@ -330,13 +336,7 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
         Mode::Commands => ranked(commands(&ql), !ql.is_empty()),
         Mode::Settings => ranked(pages(&ql), !ql.is_empty()),
         Mode::Calc => calc::eval(q).map(|v| Item::Calc(calc::show(v))).into_iter().collect(),
-        Mode::Files => with_app(|a| a.index.iter().filter(|e| !e.is_app).filter_map(|e| match_of(&e.name, "", &ql).map(|s| (s, e))).collect::<Vec<_>>().into_iter().map(|(s, e)| (s, Item::Entry(e.clone()))).collect::<Vec<_>>())
-            .map(|v| {
-                let mut v = ranked(v, !ql.is_empty());
-                v.truncate(60);
-                v
-            })
-            .unwrap_or_default(),
+        Mode::Files => with_app(|a| find::files_only(&a.files, q, 60)).unwrap_or_default().into_iter().map(Item::Entry).collect(),
         Mode::Windows => {
             let v = crate::sys::tasks::list()
                 .into_iter()

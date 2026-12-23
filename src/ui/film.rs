@@ -248,6 +248,7 @@ fn dress() {
     });
     with_app(|a| {
         a.index = apps;
+        a.files = Vec::new();
         a.taskbar.volume = Some(sys::audio::Volume { level: s.volume, muted: false });
         a.taskbar.brightness = Some(s.brightness);
         let snap = super::quick::Snapshot {

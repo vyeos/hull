@@ -641,13 +641,15 @@ mod tests {
 /// The programs whose tray icons Windows shows on its taskbar rather than in the overflow (Settings > Personalization >
 /// Taskbar > Other system tray icons), as lower-case file names. Windows keeps one key per icon under
 /// `HKCU\Control Panel\NotifyIconSettings` with `ExecutablePath` and `IsPromoted`.
+pub const PROMOTED: &str = r"Control Panel\NotifyIconSettings";
+
 pub fn promoted_programs() -> Vec<String> {
     use windows::Win32::System::Registry::*;
     use windows::core::{HSTRING, PWSTR};
     let mut out = Vec::new();
     unsafe {
         let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(r"Control Panel\NotifyIconSettings"), None, KEY_READ, &mut key).is_err() {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(PROMOTED), None, KEY_READ, &mut key).is_err() {
             return out;
         }
         let mut i = 0;

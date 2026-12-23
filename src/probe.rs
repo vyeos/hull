@@ -86,20 +86,20 @@ fn apps(args: &[String]) {
 
 fn files() {
     let started = std::time::Instant::now();
-    let f = sys::apps::list_files(200_000);
-    println!("{} files and folders indexed in {:?}", f.len(), started.elapsed());
+    let f = sys::index::read_all();
+    println!("{} files and folders indexed in {:?}", f.iter().map(|f| f.len()).sum::<usize>(), started.elapsed());
 }
 
 fn search(args: &[String]) {
     let q = args.join(" ");
     let started = std::time::Instant::now();
-    let mut all = std::thread::spawn(sys::apps::list_apps).join().unwrap_or_default();
-    all.extend(sys::apps::list_files(200_000));
+    let apps = std::thread::spawn(sys::apps::list_apps).join().unwrap_or_default();
+    let files = sys::index::read_all();
     let built = started.elapsed();
     let t = std::time::Instant::now();
-    let hits = sys::apps::search(&all, &q, 15);
-    println!("index of {} entries built in {:?}; query '{}' took {:?}", all.len(), built, q, t.elapsed());
-    for h in hits {
+    let hits = sys::find::search(&apps, &files, &q, 15);
+    println!("index of {} entries built in {:?}; query '{}' took {:?}", apps.len() + files.iter().map(|f| f.len()).sum::<usize>(), built, q, t.elapsed());
+    for (_, h) in hits {
         println!("  {} {:<40} {:?}", if h.is_app { "app " } else { "file" }, h.name, h.target);
     }
 }

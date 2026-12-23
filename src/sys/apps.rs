@@ -1,5 +1,5 @@
-//! The launcher's data: every app in Windows' "All apps" (desktop shortcuts and Store apps alike), a file-name index of the
-//! user's own folders, the search over both, and starting what was picked.
+//! The launcher's data: every app in Windows' "All apps" (desktop shortcuts and Store apps alike), how well a name matches
+//! what is typed, and starting what was picked. The user's files are in `find` and `index`.
 //!
 //! Apps: the virtual folder `FOLDERID_AppsFolder`, enumerated through `IShellItem`. Each item's parsing name is either a Store
 //! app's AppUserModelID (`Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`), a path, or a path under a known folder written as
@@ -126,43 +126,6 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-/// File names under the user's own folders (Desktop, Documents, Downloads, Pictures, Music, Videos), a few levels deep,
-/// bounded. Hidden folders and build/dependency folders are skipped.
-pub fn list_files(limit: usize) -> Vec<Entry> {
-    let roots = [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos];
-    let mut out = Vec::new();
-    for id in roots {
-        if let Some(root) = known_folder(&id) {
-            walk(&root, 0, &mut out, limit);
-        }
-    }
-    out
-}
-
-const SKIP: &[&str] = &["node_modules", "target", ".git", "$recycle.bin", "appdata", "__pycache__", ".venv", "venv"];
-
-fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>, limit: usize) {
-    if depth > 6 || out.len() >= limit {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        if out.len() >= limit {
-            return;
-        }
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || SKIP.contains(&name.to_lowercase().as_str()) {
-            continue;
-        }
-        let path = e.path();
-        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        out.push(Entry { name: name.clone(), target: Target::Path(path.to_string_lossy().into_owned()), is_app: false, link: None });
-        if is_dir {
-            walk(&path, depth + 1, out, limit);
-        }
-    }
-}
-
 /// How well `name` matches `query` (lower-case). `None`: not at all. Higher is better. Pure.
 pub fn score(name: &str, query: &str) -> Option<u32> {
     if query.is_empty() {
@@ -190,7 +153,7 @@ pub fn score(name: &str, query: &str) -> Option<u32> {
     None
 }
 
-/// The best `max` entries for `query`: apps rank above files at the same quality.
+/// The best `max` entries for `query`: apps rank above files at the same quality. (`find::search` goes through many.)
 pub fn search<'a>(entries: &'a [Entry], query: &str, max: usize) -> Vec<&'a Entry> {
     let q = query.trim().to_lowercase();
     let mut hits: Vec<(u32, &Entry)> = entries

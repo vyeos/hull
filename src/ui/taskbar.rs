@@ -1560,9 +1560,9 @@ fn on_tick() {
     if N.load(std::sync::atomic::Ordering::Relaxed) % 60 == 59 {
         super::update::tick();
     }
-    // The file edited by hand (Settings applies its own changes at once): every other second, as asking the disk is the
-    // dearest thing done here while idle.
-    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 1 {
+    // The file edited by hand (Settings applies its own changes at once). Windows says when; else every other second, as
+    // asking the disk is the dearest thing done here while idle.
+    if N.load(std::sync::atomic::Ordering::Relaxed) % if super::following(super::Kept::Settings) { 60 } else { 2 } == 1 {
         super::watch_config();
     }
     super::beside_work_area();
@@ -1636,11 +1636,21 @@ fn on_mail() {
             continue;
         }
         match m {
-            Mail::Index(entries) => {
-                crate::log!("search index ready: {} entries", entries.len());
-                with_app(|a| a.index = entries);
+            Mail::Index(news) => {
+                let (first, files) = with_app(|a| {
+                    let first = a.index.is_empty();
+                    if let Some(x) = news.apps {
+                        a.index = x;
+                    }
+                    if let Some(x) = news.files {
+                        a.files = x;
+                    }
+                    (first, a.files.iter().map(|f| f.len()).sum::<usize>())
+                })
+                .unwrap_or_default();
+                crate::log!("search index {}: {} apps, {files} files", if first { "ready" } else { "read again" }, with_app(|a| a.index.len()).unwrap_or(0));
                 super::idle::trim_soon();
-                super::launcher::requery();
+                super::launcher::index_changed(first);
                 // The pictures search shows first are fetched now, not when it opens.
                 with_app(|a| super::launcher::fetch_pictures(a));
                 super::warm::settle();

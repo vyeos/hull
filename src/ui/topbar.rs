@@ -166,6 +166,8 @@ pub struct Topbar {
     exes: HashMap<u32, String>,
     promoted: Vec<String>,
     promoted_read: Option<std::time::Instant>,
+    /// When the desktops were.
+    desks_read: Option<std::time::Instant>,
     flyout: Flyout,
     /// A tray icon being dragged: between the bar and the flyout, or to another place among the others.
     drag: Option<TrayDrag>,
@@ -217,6 +219,7 @@ impl Topbar {
             exes: HashMap::new(),
             promoted: Vec::new(),
             promoted_read: None,
+            desks_read: None,
             flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_at: None },
             drag: None,
             tray_drop: None,
@@ -379,7 +382,12 @@ pub fn item_rect(item: &str, s: &RECT) -> Option<(HWND, RECT)> {
 
 /// Re-reads the virtual desktops and the window in front.
 pub fn refresh() {
-    let desks = sys::desktops::read();
+    // Read from the registry when Windows said that they changed, and now and then all the same.
+    let desks = with_app(|a| a.topbar.desks_read.filter(|t| super::following(super::Kept::Desktops) && t.elapsed().as_secs() < 30).map(|_| a.topbar.desks)).flatten();
+    let desks = desks.unwrap_or_else(|| {
+        with_app(|a| a.topbar.desks_read = Some(std::time::Instant::now()));
+        sys::desktops::read()
+    });
     let fg = sys::tasks::front();
     let title = if super::film::on() || sys::tasks::is_task(fg) && util::window_pid(fg) != std::process::id() { app_name(fg) } else { String::new() };
     with_app(|a| {
@@ -393,6 +401,18 @@ pub fn refresh() {
             gdi::invalidate(t.hwnd);
         }
     });
+}
+
+/// Windows' list of desktops changed.
+pub fn desks_changed() {
+    with_app(|a| a.topbar.desks_read = None);
+    refresh();
+}
+
+/// Which tray icons Windows shows on its taskbar changed.
+pub fn promoted_changed() {
+    with_app(|a| a.topbar.promoted_read = None);
+    super::taskbar::tray_changed();
 }
 
 /// "Visual Studio Code" rather than "main.rs - hull - Visual Studio Code": the last part of a dashed title, else the title.
@@ -414,7 +434,7 @@ fn app_name(h: HWND) -> String {
 /// into, the ones never placed last.
 fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>) {
     let all = cfg.tray == "all";
-    if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > 15) {
+    if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > if super::following(super::Kept::Tray) { 600 } else { 15 }) {
         tb.promoted = tray::promoted_programs();
         tb.promoted_read = Some(std::time::Instant::now());
     }

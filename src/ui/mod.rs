@@ -184,6 +184,8 @@ pub struct App {
     /// Windows Show Desktop minimized, to restore them on the second press.
     pub shown_desktop: Vec<HWND>,
     pub index: Vec<sys::apps::Entry>,
+    /// The names of the user's files, one list for each folder they are in.
+    pub files: Vec<std::sync::Arc<sys::find::Files>>,
 }
 
 thread_local! {
@@ -202,7 +204,7 @@ pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Results from worker threads, picked up on the UI thread when `WM_HULL_MAILBOX` arrives.
 pub enum Mail {
-    Index(Vec<sys::apps::Entry>),
+    Index(sys::index::News),
     Quick(quick::Snapshot),
     Toasts(Vec<sys::notify::Toast>),
     Access(sys::notify::Access),
@@ -284,6 +286,7 @@ pub fn run(opts: Options) {
         mru: Vec::new(),
         shown_desktop: Vec::new(),
         index: Vec::new(),
+        files: Vec::new(),
     };
     let top_hwnd = app.topbar.hwnd;
     APP.with(|a| *a.borrow_mut() = Some(app));
@@ -354,12 +357,9 @@ pub fn run(opts: Options) {
     drop::register(tb_hwnd);
 
     // The search index and the notification watcher, off the UI thread.
-    spawn("hull-index", || {
-        let mut all = sys::apps::list_apps();
-        all.extend(sys::apps::list_files(200_000));
-        post_mail(Mail::Index(all));
-    });
+    spawn("hull-index", || sys::index::follow(|n| post_mail(Mail::Index(n))));
     notif::start_watcher();
+    follow_kept();
 
     if let Some(secs) = opts.quit_after {
         unsafe {
@@ -1047,6 +1047,63 @@ pub fn apply_config(c: &config::Config, first: bool) {
     // Where the pop-ups go may have changed: put away what shows, the next one goes to its new place.
     popup::clear();
     redraw_all();
+}
+
+/// What is kept by Windows or in a file, and can change without Hull.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Settings,
+    Desktops,
+    Tray,
+}
+
+static FOLLOWING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether Windows tells Hull of its changes. If not, it is looked at every so often.
+pub fn following(k: Kept) -> bool {
+    FOLLOWING.load(std::sync::atomic::Ordering::Relaxed) & 1 << k as u32 != 0
+}
+
+/// Sleeps until one of those changes, on a thread of its own, and has it read again.
+fn follow_kept() {
+    use sys::watch::{Of, Watch};
+    // A film has desktops of its own.
+    if film::on() {
+        return;
+    }
+    spawn("hull-watch", || {
+        let mut w = Watch::default();
+        let file = config::path();
+        if let Some(dir) = file.parent() {
+            w.folder(Kept::Settings as usize, dir, Of::Files);
+        }
+        w.key(Kept::Desktops as usize, sys::desktops::WHERE);
+        w.key(Kept::Tray as usize, sys::tray::PROMOTED);
+        loop {
+            let on = [Kept::Settings, Kept::Desktops, Kept::Tray].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
+            if FOLLOWING.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+                crate::log!("changes Windows tells of: {on:03b} (settings file, desktops, tray)");
+            }
+            if on == 0 {
+                return;
+            }
+            let Some(first) = w.wait(None) else { continue };
+            // Until it is quiet: an editor empties the file and then writes it, and several values change together.
+            let mut ids = vec![first.id];
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while let Some(c) = w.wait(Some(std::time::Duration::from_millis(if ids.contains(&0) { 250 } else { 30 }))) {
+                ids.push(c.id);
+                if std::time::Instant::now() > until {
+                    break;
+                }
+            }
+            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed)] {
+                if ids.contains(&(k as usize)) {
+                    ui_call(f);
+                }
+            }
+        }
+    });
 }
 
 /// The settings file changed on disk (edited by hand or by an agent): apply it.
