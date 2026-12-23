@@ -18,7 +18,7 @@ use super::anim::{self, Curve, Tween};
 use super::draw::{self, Block, Canvas, Color, R, Surface, Text, hex, icon, theme};
 use super::{App, config, gdi, with_app};
 use crate::sys::clip;
-use crate::sys::clip_store::{self as store, Body, Entry};
+use crate::sys::clip_store::{self as store, Body, Entry, Rich};
 use crate::sys::image::{self, Image};
 use crate::util;
 use look::Kind;
@@ -253,8 +253,8 @@ pub fn start(on_disk: bool) {
     let saved = |id: u64| {
         with_app(|a| {
             // It is in its file now: not in memory as well.
-            if let Some(Body::Picture { png, .. }) = a.clip.items.iter_mut().find(|e| e.id == id).map(|e| &mut e.body) {
-                *png = None;
+            if let Some(e) = a.clip.items.iter_mut().find(|e| e.id == id) {
+                e.body.filed();
             }
         });
     };
@@ -398,7 +398,15 @@ fn put(e: &Entry, plain: bool, then: impl FnOnce() + Send + 'static) {
     };
     match &e.body {
         Body::Text { text, .. } if plain => done(clip::write(hwnd, text)),
-        Body::Text { text, html, rtf } => done(clip::write_rich(hwnd, text, html.as_deref(), rtf.as_deref())),
+        Body::Text { text, rich: Rich::None } => done(clip::write(hwnd, text)),
+        Body::Text { text, rich: Rich::Here(f) } => done(clip::write_rich(hwnd, text, f.html.as_deref(), f.rtf.as_deref())),
+        Body::Text { text, rich: Rich::Filed } => {
+            let (e, text, h) = (e.clone(), text.clone(), hwnd.0 as isize);
+            super::spawn("hull-clip-rich", move || {
+                let f = store::rich_of(&e).unwrap_or_default();
+                super::ui_call(move || done(clip::write_rich(HWND(h as *mut _), &text, f.html.as_deref(), f.rtf.as_deref())));
+            });
+        }
         Body::Picture { .. } => {
             let (e, h) = (e.clone(), hwnd.0 as isize);
             super::spawn("hull-clip-picture", move || {
@@ -1152,7 +1160,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 
 /// Screenshot mode: sample entries (never the real clipboard's).
 pub fn shot_items() {
-    let text = |t: &str, rich: bool| Body::Text { text: t.into(), html: rich.then(|| Arc::from(&b"<b></b>"[..])), rtf: None };
+    let text = |t: &str, rich: bool| Body::Text { text: t.into(), rich: Rich::new(rich.then(|| b"<b></b>".to_vec()), None) };
     let long: String = (1..=60).map(|i| format!("{i}. A longer sample, to show how a text wraps in the right pane and scrolls there when it does not fit.\n")).collect();
     let bodies = [
         text("#7c8cff", false),
@@ -1199,7 +1207,7 @@ pub fn try_out() {
     };
     if counts_now() == 0 {
         for t in ["one", "two", "three", "two"] {
-            add(Body::Text { text: t.into(), html: (t == "three").then(|| Arc::from(&b"<b>three</b>"[..])), rtf: None });
+            add(Body::Text { text: t.into(), rich: Rich::new((t == "three").then(|| b"<b>three</b>".to_vec()), None) });
         }
         if let Some(b) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "\\assets\\hull-256.png")).ok().and_then(store::picture) {
             add(b);

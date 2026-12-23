@@ -3,7 +3,8 @@
 //! What was copied is there again after Hull was updated or restarted: every entry is a file in
 //! `%LOCALAPPDATA%\Hull\clipboard`, encrypted for this Windows account (DPAPI), as what is copied can be anything. A
 //! picture's own bytes are a second file beside it, read only when the picture is looked at or pasted: in memory there is a
-//! small one for the list. Nothing here is ever logged.
+//! small one for the list. So is a text's formatting when there is much of it (a few cells of a spreadsheet are 50 KB),
+//! encrypted and deleted the same. Nothing here is ever logged.
 //!
 //! One thread reads the clipboard and writes the files, in the order it is asked to, so neither makes the UI wait.
 
@@ -22,13 +23,44 @@ const THUMB: u32 = 96;
 const MAX_PIXELS: u64 = 100_000_000;
 const MAX_BYTES: u64 = 512 << 20;
 
+/// A text's formatting.
+#[derive(Clone, Debug)]
+pub enum Rich {
+    None,
+    Here(Arc<Formats>),
+    /// In a file of its own (`rich_of`).
+    Filed,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Formats {
+    pub html: Option<Vec<u8>>,
+    pub rtf: Option<Vec<u8>>,
+}
+
+/// Formatting of more than this many bytes gets a file of its own.
+const MUCH: usize = 16 << 10;
+
+impl Rich {
+    pub fn new(html: Option<Vec<u8>>, rtf: Option<Vec<u8>>) -> Rich {
+        if html.is_none() && rtf.is_none() { Rich::None } else { Rich::Here(Arc::new(Formats { html, rtf })) }
+    }
+
+    /// What is here, when it is so much that it goes in a file.
+    fn much(&self) -> Option<&Formats> {
+        match self {
+            Rich::Here(f) if [&f.html, &f.rtf].iter().map(|v| v.as_ref().map_or(0, Vec::len)).sum::<usize>() > MUCH => Some(f),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Body {
     Text {
         text: Arc<str>,
         /// Its formatting, as the program that copied it gave it.
-        html: Option<Arc<[u8]>>,
-        rtf: Option<Arc<[u8]>>,
+        rich: Rich,
     },
     Picture {
         w: u32,
@@ -56,9 +88,18 @@ impl Body {
         if let Body::Text { text, .. } = self { Some(text) } else { None }
     }
 
+    /// What is in a file of its own now is no longer kept in memory.
+    pub fn filed(&mut self) {
+        match self {
+            Body::Picture { png, .. } => *png = None,
+            Body::Text { rich, .. } if rich.much().is_some() => *rich = Rich::Filed,
+            Body::Text { .. } => {}
+        }
+    }
+
     /// It has formatting to paste with it.
     pub fn is_rich(&self) -> bool {
-        matches!(self, Body::Text { html, rtf, .. } if html.is_some() || rtf.is_some())
+        matches!(self, Body::Text { rich: Rich::Here(_) | Rich::Filed, .. })
     }
 }
 
@@ -174,21 +215,37 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
 const MAGIC: &[u8; 4] = b"HCL1";
 const NONE: u32 = u32::MAX;
 
-/// An entry as its file has it (a picture without its PNG). Pure.
+fn part(o: &mut Vec<u8>, v: Option<&[u8]>) {
+    o.extend(v.map_or(NONE, |v| v.len() as u32).to_le_bytes());
+    o.extend(v.unwrap_or_default());
+}
+
+/// Formatting as its own file has it. Pure.
+fn formats_to_bytes(f: &Formats) -> Vec<u8> {
+    let mut o = MAGIC.to_vec();
+    part(&mut o, f.html.as_deref());
+    part(&mut o, f.rtf.as_deref());
+    o
+}
+
+fn formats_from_bytes(b: &[u8]) -> Option<Formats> {
+    let mut i = In(b);
+    (i.take(4)? == MAGIC).then_some(())?;
+    Some(Formats { html: i.part()?.map(<[u8]>::to_vec), rtf: i.part()?.map(<[u8]>::to_vec) })
+}
+
+/// An entry as its file has it (without what is in a file of its own). Pure.
 fn to_bytes(e: &Entry) -> Vec<u8> {
     let mut o = MAGIC.to_vec();
     o.extend(e.at.to_le_bytes());
     o.push(e.pinned as u8);
-    let part = |o: &mut Vec<u8>, v: Option<&[u8]>| {
-        o.extend(v.map_or(NONE, |v| v.len() as u32).to_le_bytes());
-        o.extend(v.unwrap_or_default());
-    };
     match &e.body {
-        Body::Text { text, html, rtf } => {
+        Body::Text { text, rich } => {
             o.push(0);
             part(&mut o, Some(text.as_bytes()));
-            part(&mut o, html.as_deref());
-            part(&mut o, rtf.as_deref());
+            let f = if let Rich::Here(f) = rich { Some(f).filter(|_| rich.much().is_none()) } else { None };
+            part(&mut o, f.and_then(|f| f.html.as_deref()));
+            part(&mut o, f.and_then(|f| f.rtf.as_deref()));
         }
         Body::Picture { w, h, bytes, hash, thumb, .. } => {
             o.push(1);
@@ -203,29 +260,31 @@ fn to_bytes(e: &Entry) -> Vec<u8> {
     o
 }
 
-/// Reads what `to_bytes` wrote; None when it is anything else. Pure.
-fn from_bytes(id: u64, b: &[u8]) -> Option<Entry> {
-    struct In<'a>(&'a [u8]);
-    impl<'a> In<'a> {
-        fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-            let (a, rest) = self.0.split_at_checked(n)?;
-            self.0 = rest;
-            Some(a)
-        }
-        fn u32(&mut self) -> Option<u32> {
-            Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-        }
-        fn u64(&mut self) -> Option<u64> {
-            Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-        }
-        /// None: cut short. Some(None): there was none.
-        fn part(&mut self) -> Option<Option<&'a [u8]>> {
-            match self.u32()? {
-                NONE => Some(None),
-                n => Some(Some(self.take(n as usize)?)),
-            }
+/// Bytes that are read from the front.
+struct In<'a>(&'a [u8]);
+impl<'a> In<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (a, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(a)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    /// None: cut short. Some(None): there was none.
+    fn part(&mut self) -> Option<Option<&'a [u8]>> {
+        match self.u32()? {
+            NONE => Some(None),
+            n => Some(Some(self.take(n as usize)?)),
         }
     }
+}
+
+/// Reads what `to_bytes` wrote; None when it is anything else. Pure.
+fn from_bytes(id: u64, b: &[u8]) -> Option<Entry> {
     let mut i = In(b);
     if i.take(4)? != MAGIC {
         return None;
@@ -233,7 +292,7 @@ fn from_bytes(id: u64, b: &[u8]) -> Option<Entry> {
     let at = i.u64()?;
     let pinned = i.take(1)?[0] != 0;
     let body = match i.take(1)?[0] {
-        0 => Body::Text { text: std::str::from_utf8(i.part()??).ok()?.into(), html: i.part()?.map(Arc::from), rtf: i.part()?.map(Arc::from) },
+        0 => Body::Text { text: std::str::from_utf8(i.part()??).ok()?.into(), rich: Rich::new(i.part()?.map(<[u8]>::to_vec), i.part()?.map(<[u8]>::to_vec)) },
         1 => {
             let (w, h, tw, th) = (i.u32()?, i.u32()?, i.u32()?, i.u32()?);
             let (bytes, hash) = (i.u64()?, i.u64()?);
@@ -251,17 +310,25 @@ fn from_bytes(id: u64, b: &[u8]) -> Option<Entry> {
 
 fn save(dir: &Path, e: &Entry) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // The picture first: an entry that is there has everything.
-    if let Body::Picture { png: Some(png), .. } = &e.body {
-        write_file(&file(dir, e.id, "pic"), png)?;
+    // The picture or the formatting first: an entry that is there has everything.
+    let much = if let Body::Text { rich, .. } = &e.body { rich.much() } else { None };
+    match &e.body {
+        Body::Picture { png: Some(png), .. } => write_file(&file(dir, e.id, "pic"), png)?,
+        _ => much.map_or(Ok(()), |f| write_file(&file(dir, e.id, "rich"), &formats_to_bytes(f)))?,
     }
-    write_file(&file(dir, e.id, "clip"), &to_bytes(e))
+    write_file(&file(dir, e.id, "clip"), &to_bytes(e))?;
+    // Copied again with little formatting or none: what was there is not its formatting any more.
+    if much.is_none() && matches!(e.body, Body::Text { rich: Rich::None | Rich::Here(_), .. }) {
+        let _ = std::fs::remove_file(file(dir, e.id, "rich"));
+    }
+    Ok(())
 }
 
 fn delete(dir: &Path, id: u64) {
     // The entry first, for the same reason.
     let _ = std::fs::remove_file(file(dir, id, "clip"));
     let _ = std::fs::remove_file(file(dir, id, "pic"));
+    let _ = std::fs::remove_file(file(dir, id, "rich"));
 }
 
 /// Every entry that can be read, newest first. What was left half done goes. A file that cannot be read stays where it is:
@@ -273,10 +340,19 @@ fn load(dir: &Path) -> Vec<Entry> {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| u64::from_str_radix(s, 16).ok()) else { continue };
         match path.extension().and_then(|e| e.to_str()) {
             Some("new") => drop(std::fs::remove_file(&path)),
-            Some("pic") if !file(dir, id, "clip").exists() => drop(std::fs::remove_file(&path)),
+            Some("pic" | "rich") if !file(dir, id, "clip").exists() => drop(std::fs::remove_file(&path)),
             Some("clip") => match read_file(&path).and_then(|b| from_bytes(id, &b)) {
                 Some(e) if matches!(e.body, Body::Picture { .. }) && !file(dir, id, "pic").exists() => delete(dir, id),
-                Some(e) => out.push(e),
+                Some(mut e) => {
+                    if let Body::Text { rich: rich @ Rich::None, .. } = &mut e.body && file(dir, id, "rich").exists() {
+                        *rich = Rich::Filed;
+                    }
+                    // From before formatting had files.
+                    if matches!(&e.body, Body::Text { rich, .. } if rich.much().is_some()) && save(dir, &e).is_ok() {
+                        e.body.filed();
+                    }
+                    out.push(e);
+                }
                 None => crate::log!("clipboard: a saved entry could not be read"),
             },
             _ => {}
@@ -292,6 +368,19 @@ pub fn png_of(e: &Entry) -> Option<Arc<[u8]>> {
         Body::Picture { png: Some(p), .. } => Some(p.clone()),
         Body::Picture { .. } => read_file(&file(&folder(), e.id, "pic")).map(Arc::from),
         Body::Text { .. } => None,
+    }
+}
+
+/// A text entry's formatting (None: it has none, or its file cannot be read).
+pub fn rich_of(e: &Entry) -> Option<Arc<Formats>> {
+    rich_in(&folder(), e)
+}
+
+fn rich_in(dir: &Path, e: &Entry) -> Option<Arc<Formats>> {
+    match &e.body {
+        Body::Text { rich: Rich::Here(f), .. } => Some(f.clone()),
+        Body::Text { rich: Rich::Filed, .. } => formats_from_bytes(&read_file(&file(dir, e.id, "rich"))?).map(Arc::new),
+        _ => None,
     }
 }
 
@@ -387,7 +476,7 @@ fn read_new() -> Option<Body> {
         return None;
     }
     match clip::read()? {
-        Copied::Text { text, html, rtf } => Some(Body::Text { text: text.into(), html: html.map(Arc::from), rtf: rtf.map(Arc::from) }),
+        Copied::Text { text, html, rtf } => Some(Body::Text { text: text.into(), rich: Rich::new(html, rtf) }),
         Copied::Picture(b) => picture(b),
     }
 }
@@ -410,7 +499,7 @@ pub mod tests {
     use super::*;
 
     pub fn text(id: u64, at: u64, s: &str) -> Entry {
-        Entry { id, at, pinned: false, body: Body::Text { text: s.into(), html: None, rtf: None } }
+        Entry { id, at, pinned: false, body: Body::Text { text: s.into(), rich: Rich::None } }
     }
 
     fn shot(id: u64, at: u64, bytes: u64) -> Entry {
@@ -428,7 +517,7 @@ pub mod tests {
         assert!(remember(&mut l, text(2, 20, "b")));
         l[1].pinned = true;
         let mut again = text(3, 30, "a");
-        again.body = Body::Text { text: "a".into(), html: Some(Arc::from(&b"<b>a</b>"[..])), rtf: None };
+        again.body = Body::Text { text: "a".into(), rich: Rich::new(Some(b"<b>a</b>".to_vec()), None) };
         assert!(!remember(&mut l, again));
         assert_eq!(ids(&l), [1, 2], "the one that was there moves up");
         assert!(l[0].pinned && l[0].at == 30 && l[0].body.is_rich());
@@ -457,12 +546,12 @@ pub mod tests {
     fn files_there_and_back() {
         let mut e = text(7, 1234, "naïve ✓");
         e.pinned = true;
-        e.body = Body::Text { text: "naïve ✓".into(), html: Some(Arc::from(&b"<i>x</i>"[..])), rtf: None };
+        e.body = Body::Text { text: "naïve ✓".into(), rich: Rich::new(Some(b"<i>x</i>".to_vec()), None) };
         let b = to_bytes(&e);
         let r = from_bytes(7, &b).unwrap();
         assert_eq!((r.id, r.at, r.pinned), (7, 1234, true));
         assert!(r.body.same(&e.body));
-        assert!(matches!(&r.body, Body::Text { html: Some(h), rtf: None, .. } if **h == *b"<i>x</i>"));
+        assert!(matches!(&r.body, Body::Text { rich: Rich::Here(f), .. } if **f == Formats { html: Some(b"<i>x</i>".to_vec()), rtf: None }));
         let p = to_bytes(&shot(8, 5, 99));
         assert!(from_bytes(8, &p).unwrap().body.same(&shot(8, 5, 99).body));
         // Cut anywhere, or something else: not an entry, and no harm.
@@ -496,6 +585,53 @@ pub mod tests {
         assert!(!file(&dir, 2, "pic").exists());
         assert_eq!(ids(&load(&dir)), [3, 1]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn much_formatting_has_a_file_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("hull-clip-rich-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let much = || Rich::new(Some(b"<b>secret</b>".repeat(4000)), Some(b"{\\rtf1 x}".to_vec()));
+        let mut e = text(1, 100, "cells");
+        e.body = Body::Text { text: "cells".into(), rich: much() };
+        save(&dir, &e).unwrap();
+        assert!(std::fs::metadata(file(&dir, 1, "clip")).unwrap().len() < 1000);
+        let raw = std::fs::read(file(&dir, 1, "rich")).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"secret"), "not readable on the disk");
+        e.body.filed();
+        assert!(e.body.is_rich() && matches!(e.body, Body::Text { rich: Rich::Filed, .. }));
+        // Written again (pinned) without it in memory, and loaded: it is all still there.
+        e.pinned = true;
+        save(&dir, &e).unwrap();
+        let l = load(&dir);
+        assert!(l[0].pinned && matches!(l[0].body, Body::Text { rich: Rich::Filed, .. }));
+        let f = rich_in(&dir, &l[0]).unwrap();
+        assert_eq!((f.html.as_ref().unwrap().len(), f.rtf.as_deref()), (52_000, Some(&b"{\\rtf1 x}"[..])));
+        // An entry of an older Hull has it all in one file; it is taken apart.
+        let old = |rich: &Formats| {
+            let mut o = [&MAGIC[..], &200u64.to_le_bytes(), &[0, 0]].concat();
+            for v in [Some(&b"old"[..]), rich.html.as_deref(), rich.rtf.as_deref()] {
+                part(&mut o, v);
+            }
+            o
+        };
+        write_file(&file(&dir, 2, "clip"), &old(&f)).unwrap();
+        let l = load(&dir);
+        assert!(l[0].id == 2 && matches!(l[0].body, Body::Text { rich: Rich::Filed, .. }) && *rich_in(&dir, &l[0]).unwrap() == *f);
+        assert!(std::fs::metadata(file(&dir, 2, "clip")).unwrap().len() < 1000);
+        // Copied again plain: the formatting goes. Deleted, or left without its entry: so does its file.
+        save(&dir, &text(2, 300, "old")).unwrap();
+        assert!(!file(&dir, 2, "rich").exists() && !load(&dir)[0].body.is_rich());
+        delete(&dir, 1);
+        std::fs::write(file(&dir, 9, "rich"), b"x").unwrap();
+        assert_eq!(ids(&load(&dir)), [2]);
+        assert!(!file(&dir, 1, "rich").exists() && !file(&dir, 9, "rich").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A little stays with its entry.
+        let mut e = text(3, 1, "x");
+        e.body = Body::Text { text: "x".into(), rich: Rich::new(Some(b"<b>x</b>".to_vec()), None) };
+        e.body.filed();
+        assert!(matches!(e.body, Body::Text { rich: Rich::Here(_), .. }));
     }
 
     #[test]
