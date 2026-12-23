@@ -18,6 +18,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+use super::picture::Picture;
 use crate::util;
 
 pub const NOTIFY_SIGNATURE: u32 = 0x3475_3423;
@@ -104,7 +105,7 @@ pub struct TrayIcon {
     pub uid: u32,
     pub guid: Option<[u8; 16]>,
     pub callback: u32,
-    pub icon: Option<HICON>,
+    pub icon: Option<Picture>,
     pub tip: String,
     pub version: u32,
     pub hidden: bool,
@@ -157,7 +158,7 @@ pub struct TrayModel {
 impl TrayModel {
     /// Applies one message. Returns whether the model changed. The icon handle is copied here: the owner may destroy its
     /// own at any time.
-    pub fn apply(&mut self, m: &NotifyMsg, copy_icon: impl Fn(u32) -> Option<HICON>) -> bool {
+    pub fn apply(&mut self, m: &NotifyMsg, copy_icon: impl Fn(u32) -> Option<Picture>) -> bool {
         let pos = self.icons.iter().position(|i| i.matches(m));
         match m.message {
             NIM_ADD | NIM_MODIFY => {
@@ -182,9 +183,6 @@ impl TrayModel {
                     it.callback = m.callback;
                 }
                 if m.flags & NIF_ICON != 0 {
-                    if let Some(old) = it.icon.take() {
-                        unsafe { let _ = DestroyIcon(old); }
-                    }
                     it.icon = copy_icon(m.hicon);
                 }
                 if m.flags & NIF_TIP != 0 {
@@ -203,10 +201,7 @@ impl TrayModel {
             }
             NIM_DELETE => {
                 if let Some(i) = pos {
-                    let it = self.icons.remove(i);
-                    if let Some(h) = it.icon {
-                        unsafe { let _ = DestroyIcon(h); }
-                    }
+                    self.icons.remove(i);
                 }
             }
             NIM_SETVERSION => {
@@ -222,7 +217,7 @@ impl TrayModel {
 
     /// Fills in an icon its program did not send (or sent in part), from what Windows keeps about it. Returns whether that
     /// changed anything.
-    pub fn adopt(&mut self, owner: u32, uid: u32, callback: u32, tip: &str, picture: impl FnOnce() -> Option<HICON>) -> bool {
+    pub fn adopt(&mut self, owner: u32, uid: u32, callback: u32, tip: &str, picture: impl FnOnce() -> Option<Picture>) -> bool {
         let pos = self.icons.iter().position(|i| i.owner == owner && i.uid == uid);
         let mut changed = pos.is_none();
         let at = pos.unwrap_or_else(|| {
@@ -469,7 +464,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         if h == 0 {
                             return None;
                         }
-                        unsafe { CopyIcon(HICON(widen(h) as *mut _)).ok() }
+                        unsafe { CopyIcon(HICON(widen(h) as *mut _)).ok().map(Picture::icon) }
                     })
                 });
                 if changed {

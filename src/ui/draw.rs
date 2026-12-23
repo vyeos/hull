@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::sys::picture::{Handle, Picture, Trace};
+
 // ---------------------------------------------------------------------------------------------------------------- colour
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -767,6 +769,65 @@ fn icon_geometry(id: &'static str) -> Vec<(ID2D1PathGeometry, bool)> {
 /// 100 MB more as panels opened, against nothing here, and each picture took about twice as long to be ready.
 const ON_THE_CPU: D2D1_RENDER_TARGET_TYPE = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
 
+/// What a drawing copy is of. By the pictures' own numbers, never their handles, which Windows gives out again.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Of {
+    Picture(u64),
+    Image(u64),
+}
+
+/// How many drawings a copy may be left out of before it goes.
+const UNUSED: u32 = 200;
+
+struct Copied<T> {
+    of: Option<Trace>,
+    /// The drawing it was last part of.
+    used: u32,
+    copy: T,
+}
+
+/// The drawing copies of the pictures a window shows. One goes when nobody has its picture any more (its window closed, the
+/// tray icon changed), or when it has not been shown for a while.
+struct Copies<T> {
+    now: u32,
+    all: HashMap<Of, Copied<T>>,
+}
+
+type Bitmaps = Copies<ID2D1Bitmap>;
+
+impl<T> Default for Copies<T> {
+    fn default() -> Self {
+        Copies { now: 0, all: HashMap::new() }
+    }
+}
+
+impl<T: Clone> Copies<T> {
+    fn get(&mut self, of: Of, trace: impl FnOnce() -> Option<Trace>, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        if let Some(c) = self.all.get_mut(&of) {
+            c.used = self.now;
+            return Some(c.copy.clone());
+        }
+        let copy = make()?;
+        self.all.insert(of, Copied { of: trace(), used: self.now, copy: copy.clone() });
+        Some(copy)
+    }
+
+    /// A drawing is done: what is not needed any more goes.
+    fn drawn(&mut self) {
+        let now = self.now;
+        self.all.retain(|_, c| c.of.as_ref().is_none_or(Trace::alive) && now.wrapping_sub(c.used) < UNUSED);
+        self.now = now.wrapping_add(1);
+    }
+
+    fn forget(&mut self, of: Of) {
+        self.all.remove(&of);
+    }
+
+    fn clear(&mut self) {
+        self.all.clear();
+    }
+}
+
 /// A layered window's off-screen picture and the Direct2D target bound to it.
 pub struct Surface {
     pub hwnd: HWND,
@@ -780,7 +841,7 @@ pub struct Surface {
     bits: *mut u8,
     rt: Option<ID2D1DCRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
-    bitmaps: HashMap<isize, ID2D1Bitmap>,
+    bitmaps: Bitmaps,
     layer: Option<ID2D1Layer>,
 }
 
@@ -797,7 +858,7 @@ impl Surface {
             bits: std::ptr::null_mut(),
             rt: None,
             brush: None,
-            bitmaps: HashMap::new(),
+            bitmaps: Bitmaps::default(),
             layer: None,
         }
     }
@@ -868,7 +929,7 @@ impl Surface {
 
     /// Lets go of the drawing copy of one picture (a big one that shows no more).
     pub fn forget_image(&mut self, img: &crate::sys::image::Image) {
-        self.bitmaps.remove(&-(img.id as isize));
+        self.bitmaps.forget(Of::Image(img.id));
     }
 
     fn drop_target(&mut self) {
@@ -921,6 +982,7 @@ impl Surface {
             if rt.EndDraw(None, None).is_err() {
                 self.drop_target();
             }
+            self.bitmaps.drawn();
         }
     }
 
@@ -1095,7 +1157,7 @@ fn draw_icon(px: i32, scale: f32, hot: Option<(u32, u32)>, f: impl FnOnce(&mut C
             rt.BindDC(dc, &RECT { left: 0, top: 0, right: px, bottom: px }).ok()?;
             let brush = rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok()?;
             let layer = rt.CreateLayer(None).ok();
-            let mut bitmaps = HashMap::new();
+            let mut bitmaps = Bitmaps::default();
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
             let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale };
@@ -1191,7 +1253,7 @@ pub fn hue_for(name: &str) -> Color {
 pub struct Canvas<'a> {
     rt: &'a ID2D1DCRenderTarget,
     brush: &'a ID2D1SolidColorBrush,
-    bitmaps: &'a mut HashMap<isize, ID2D1Bitmap>,
+    bitmaps: &'a mut Bitmaps,
     layer: Option<ID2D1Layer>,
     /// Pixels per DIP.
     px: f32,
@@ -1403,49 +1465,30 @@ impl Canvas<'_> {
         }
     }
 
-    /// A Windows icon, `size` DIPs square at `(x, y)`.
-    pub fn hicon(&mut self, h: HICON, x: f32, y: f32, size: f32, opacity: f32) {
-        let key = h.0 as isize;
-        if !self.bitmaps.contains_key(&key) {
-            let Some(b) = (unsafe { bitmap_from_icon(self.rt, h) }) else { return };
-            self.bitmaps.insert(key, b);
-        }
-        let b = &self.bitmaps[&key];
-        unsafe { self.rt.DrawBitmap(b, Some(&rf(x, y, size, size)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
-    }
-
-    /// A 32-bit bitmap with alpha (a shell icon picture), `size` DIPs square at `(x, y)`.
-    pub fn hbitmap(&mut self, h: HBITMAP, x: f32, y: f32, size: f32, opacity: f32) {
-        let key = h.0 as isize;
-        if !self.bitmaps.contains_key(&key) {
-            let Some(b) = (unsafe { bitmap_from_hbitmap(self.rt, h) }) else { return };
-            self.bitmaps.insert(key, b);
-        }
-        let b = &self.bitmaps[&key];
-        unsafe { self.rt.DrawBitmap(b, Some(&rf(x, y, size, size)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
-    }
-
-    /// A window or file picture (icon or 32-bit bitmap).
-    pub fn picture(&mut self, p: crate::sys::tasks::Picture, x: f32, y: f32, size: f32, opacity: f32) {
-        match p {
-            crate::sys::tasks::Picture::Icon(h) => self.hicon(h, x, y, size, opacity),
-            crate::sys::tasks::Picture::Bitmap(h) => self.hbitmap(h, x, y, size, opacity),
-        }
+    /// The picture of a window, a file or a tray icon, `size` DIPs square at `(x, y)`.
+    pub fn picture(&mut self, p: &Picture, x: f32, y: f32, size: f32, opacity: f32) {
+        let rt = self.rt;
+        let made = || unsafe {
+            match p.handle() {
+                Handle::Icon(h) => bitmap_from_icon(rt, h),
+                Handle::Bitmap(h) => bitmap_from_hbitmap(rt, h),
+            }
+        };
+        let Some(b) = self.bitmaps.get(Of::Picture(p.id()), || Some(p.trace()), made) else { return };
+        unsafe { self.rt.DrawBitmap(&b, Some(&rf(x, y, size, size)), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
     }
 
     /// The bitmap of a decoded picture, kept after the first time.
     fn bitmap_of(&mut self, img: &crate::sys::image::Image) -> Option<ID2D1Bitmap> {
-        let key = -(img.id as isize);
-        if !self.bitmaps.contains_key(&key) {
+        let rt = self.rt;
+        self.bitmaps.get(Of::Image(img.id), || None, || {
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            let made = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.px.as_ptr() as *const _), img.w * 4, &props) };
-            self.bitmaps.insert(key, made.ok()?);
-        }
-        self.bitmaps.get(&key).cloned()
+            unsafe { rt.CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.px.as_ptr() as *const _), img.w * 4, &props) }.ok()
+        })
     }
 
     /// A decoded picture in `r`, with rounded corners of `radius` (0: square).
@@ -1797,5 +1840,30 @@ mod tests {
         let c = hex(0x7c8cff, 1.0);
         assert!((c.0 - 124.0 / 255.0).abs() < 1e-6);
         assert_eq!(theme::CLEAR.lerp(theme::BLACK, 1.0), theme::BLACK);
+    }
+
+    #[test]
+    fn copies_go_with_their_pictures_and_when_unused() {
+        use windows::Win32::UI::WindowsAndMessaging::HICON;
+        let lent = || Picture::lent(HICON::default());
+        let mut c = Copies::<u32>::default();
+        let (kept, gone) = (lent(), lent());
+        for (p, v) in [(&kept, 1), (&gone, 2)] {
+            assert_eq!(c.get(Of::Picture(p.id()), || Some(p.trace()), || Some(v)), Some(v));
+        }
+        assert_eq!(c.get(Of::Image(kept.id()), || None, || Some(3)), Some(3), "a picture and an image with one number");
+        drop(gone);
+        c.drawn();
+        assert_eq!(c.all.len(), 2, "its window closed: the copy went with the picture");
+        // An icon that changes with every drawing leaves one copy, not one for each.
+        for i in 0..1000 {
+            let p = lent();
+            c.get(Of::Picture(p.id()), || Some(p.trace()), || Some(i));
+            c.get(Of::Picture(kept.id()), || None, || unreachable!());
+            c.drawn();
+        }
+        // The image was not shown for long.
+        c.drawn();
+        assert_eq!(c.all.len(), 1);
     }
 }

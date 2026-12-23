@@ -17,6 +17,7 @@ pub mod media;
 pub mod mixer;
 pub mod mode;
 pub mod notify;
+pub mod picture;
 pub mod power;
 pub mod shell_hide;
 pub mod snap;

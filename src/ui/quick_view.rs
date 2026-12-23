@@ -647,8 +647,8 @@ fn app_row(c: &mut draw::Canvas, v: &View, i: usize, r: R, hits: &mut Vec<(R, Ac
     let ib = R::new(r.x, r.cy() - 12.0, 24.0, 24.0);
     c.with_transform(press_scale(v, mute), ib.cx(), ib.cy(), 0.0, 0.0, |c| {
         use super::icons::Icon;
-        match v.pics.get(i).copied().unwrap_or(Icon::None) {
-            Icon::Ready(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
+        match v.pics.get(i).cloned().unwrap_or(Icon::None) {
+            Icon::Ready(p) => c.picture(&p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
             Icon::Coming => c.rrect(ib.x, ib.y, ib.w, ib.h, 7.0, theme::fill()),
             Icon::None if a.path.is_empty() => c.icon(icon::WINDOWS, ib.cx(), ib.cy(), 15.0, theme::text_2(), 1.7),
             Icon::None => c.letter_tile(&a.name, ib, 7.0),

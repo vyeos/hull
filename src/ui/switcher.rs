@@ -78,6 +78,8 @@ pub fn next(back: bool, app: bool) {
         if items.is_empty() {
             return;
         }
+        // One that opened a moment ago is not on the dock yet, and has no picture.
+        super::taskbar::want_pictures(&items);
         let n = items.len();
         let sel = if back { n - 1 } else { 1.min(n - 1) };
         let hwnd = with_app(|a| {
@@ -140,13 +142,6 @@ fn render(a: &mut App) {
         .enumerate()
         .map(|(i, t)| if i >= first_row * cols && i < (first_row + rows) * cols && (last || !t.minimized) { sw.thumbs.source_size(dest, t.hwnd) } else { None })
         .collect();
-    for t in &items {
-        let k = t.hwnd.0 as isize;
-        if !pics.contains_key(&k) {
-            // Not on the dock yet (opened a moment ago): fetched here once.
-            let _ = tasks::big_picture(t.hwnd, t.exe.as_deref());
-        }
-    }
     sw.surf.draw(w + M * 2.0, h + M * 2.0, |c| {
         c.panel(M, M, w, h, 18.0);
         for (i, t) in items.iter().enumerate().skip(first_row * cols).take(rows * cols) {
@@ -157,13 +152,15 @@ fn render(a: &mut App) {
                 c.rrect(r.x, r.y, r.w, r.h, 14.0, theme::fill_sel());
                 c.rrect_line(r.x, r.y, r.w, r.h, 14.0, theme::accent().alpha(0.9), 1.5);
             }
-            let pic = pics.get(&(t.hwnd.0 as isize)).copied().flatten().or_else(|| tasks::small_icon(t.hwnd, t.exe.as_deref()).map(tasks::Picture::Icon));
+            let known = pics.get(&(t.hwnd.0 as isize));
             // Header: the program's icon and the window's title.
             let ir = R::new(r.x + 12.0, r.y + 9.0, 18.0, 18.0);
-            let draw_icon = |c: &mut draw::Canvas, ir: R, op: f32| match pic {
+            let draw_icon = |c: &mut draw::Canvas, ir: R, op: f32| match known {
                 _ if crate::util::class_name(t.hwnd) == "HullSettings" => c.keel(ir, theme::icon()),
-                Some(p) => c.picture(p, ir.x, ir.y, ir.w, op),
-                None => c.letter_tile(&t.title, ir, ir.w * 0.25),
+                Some(Some(p)) => c.picture(p, ir.x, ir.y, ir.w, op),
+                // On its way: nothing yet, rather than a letter that turns into a picture.
+                None => {}
+                Some(None) => c.letter_tile(&t.title, ir, ir.w * 0.25),
             };
             draw_icon(c, ir, 1.0);
             let exe = t.exe.as_deref().map(util::file_name).unwrap_or("");

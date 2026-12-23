@@ -211,7 +211,7 @@ fn render(a: &mut App) {
             let icon_sz = 26.0;
             let iy = M + (HEAD - icon_sz) / 2.0;
             match logo {
-                Some(Mark::Picture(p)) => c.picture(p, hx, iy, icon_sz, 1.0),
+                Some(Mark::Picture(p)) => c.picture(&p, hx, iy, icon_sz, 1.0),
                 Some(Mark::Icon(i)) => {
                     c.rrect(hx, iy, icon_sz, icon_sz, 8.0, theme::fill_sel());
                     c.icon(i, hx + icon_sz / 2.0, iy + icon_sz / 2.0, 15.0, theme::text(), 1.8);

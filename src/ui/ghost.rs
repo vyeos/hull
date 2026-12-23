@@ -6,6 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::draw::{self, Surface, Text, theme};
 use super::{App, gdi, with_app};
+use crate::sys::picture::Picture;
 
 const TILE: f32 = 40.0;
 const M: f32 = 18.0;
@@ -13,7 +14,7 @@ const M: f32 = 18.0;
 #[derive(Clone)]
 pub enum Look {
     /// A program's tray icon.
-    Icon(HICON),
+    Icon(Picture),
     /// One of Hull's icons, with a label beside it.
     Glyph(&'static str, String),
 }
@@ -99,7 +100,7 @@ fn render(a: &mut App) {
                 c.rrect_line(M, M, w - M * 2.0, TILE, 12.0, theme::accent(), 1.5);
             }
             match &look {
-                Look::Icon(hi) => c.hicon(*hi, M + TILE / 2.0 - 10.0, M + TILE / 2.0 - 10.0, 20.0, 1.0),
+                Look::Icon(hi) => c.picture(hi, M + TILE / 2.0 - 10.0, M + TILE / 2.0 - 10.0, 20.0, 1.0),
                 Look::Glyph(ic, label) => {
                     c.icon(ic, M + TILE / 2.0, M + TILE / 2.0, 17.0, if ok { theme::accent() } else { theme::text_2() }, 1.8);
                     c.text(label, M + TILE - 2.0, M, w - M * 2.0 - TILE, TILE, &label_t());

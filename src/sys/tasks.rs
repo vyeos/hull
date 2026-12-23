@@ -10,6 +10,7 @@ use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetF
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
+pub use super::picture::Picture;
 use crate::util;
 
 #[derive(Clone, Debug)]
@@ -110,31 +111,23 @@ pub fn in_front(hwnd: HWND) -> bool {
 }
 
 /// The window's small icon: what it says, then its class, then its program's. None when they have none of their own.
-pub fn small_icon(hwnd: HWND, exe: Option<&str>) -> Option<HICON> {
+pub fn small_icon(hwnd: HWND, exe: Option<&str>) -> Option<Picture> {
     unsafe {
         let mut res: usize = 0;
         for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
             let ok = SendMessageTimeoutW(hwnd, WM_GETICON, WPARAM(kind as usize), LPARAM(0), SMTO_ABORTIFHUNG, 50, Some(&mut res));
             if ok.0 != 0 && res != 0 && !is_stock(HICON(res as *mut _)) {
-                return Some(HICON(res as *mut _));
+                return Some(Picture::lent(HICON(res as *mut _)));
             }
         }
         for idx in [GCLP_HICONSM, GCLP_HICON] {
             let h = GetClassLongPtrW(hwnd, idx);
             if h != 0 && !is_stock(HICON(h as *mut _)) {
-                return Some(HICON(h as *mut _));
+                return Some(Picture::lent(HICON(h as *mut _)));
             }
         }
-        exe.filter(|e| has_icon(e)).and_then(file_icon)
+        exe.filter(|e| has_icon(e)).and_then(file_icon).map(Picture::icon)
     }
-}
-
-/// A window's large picture (the dock, Alt+Tab).
-#[derive(Clone, Copy, Debug)]
-pub enum Picture {
-    Icon(HICON),
-    /// 32-bit with alpha, from the shell's image factory.
-    Bitmap(windows::Win32::Graphics::Gdi::HBITMAP),
 }
 
 /// Whether a program comes in a Store package (it cannot be started by its path), or is the host of such apps' windows.
@@ -186,14 +179,14 @@ pub fn big_picture(hwnd: HWND, exe: Option<&str>) -> Option<Picture> {
         for h in [said, GetClassLongPtrW(hwnd, GCLP_HICON)] {
             let h = HICON(h as *mut _);
             if !h.is_invalid() && !is_stock(h) {
-                return Some(Picture::Icon(h));
+                return Some(Picture::lent(h));
             }
         }
     }
     if !packaged && let Some(p) = logo() {
         return Some(p);
     }
-    small_icon(hwnd, exe).map(Picture::Icon)
+    small_icon(hwnd, exe)
 }
 
 /// The app ID of the Store package a program runs from (Claude and other desktop apps come in one, and their
@@ -243,7 +236,7 @@ pub fn file_picture(path: &str, size: i32) -> Option<Picture> {
         SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&windows::core::HSTRING::from(path), None)
             .and_then(|f| f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK))
             .ok()
-            .map(Picture::Bitmap)
+            .map(Picture::bitmap)
     }
 }
 

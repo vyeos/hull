@@ -11,6 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::SendNotifyMessageW;
 
 use super::{gdi, with_app};
+use crate::sys::picture::Picture;
 use crate::sys::tray::{self, MODEL};
 use crate::sys::tray_find::{self, Found};
 
@@ -77,7 +78,7 @@ fn take_in(found: Vec<Found>) {
     let mut n = 0;
     for f in found {
         let Some((owner, uid)) = f.icon else { continue };
-        let picture = || crate::sys::image::decode(&f.picture, px).and_then(|i| crate::sys::image::to_icon(&i));
+        let picture = || crate::sys::image::decode(&f.picture, px).and_then(|i| crate::sys::image::to_icon(&i)).map(Picture::icon);
         n += MODEL.with(|m| m.borrow_mut().adopt(owner, uid, f.callback, &f.tip, picture)) as usize;
     }
     if n > 0 {

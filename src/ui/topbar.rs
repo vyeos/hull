@@ -22,7 +22,7 @@ use super::draw::{self, R, Surface, Text, icon, theme};
 use super::config::Edge;
 use super::screens::Anchor;
 use super::{App, config, gdi, with_app};
-use crate::sys::{self, status::Battery, tray};
+use crate::sys::{self, picture::Picture, status::Battery, tray};
 use crate::util;
 
 /// Height in DIPs (on the top or bottom edge).
@@ -466,8 +466,8 @@ pub fn tray_programs() -> Vec<String> {
     v
 }
 
-fn tray_icon(i: usize) -> Option<HICON> {
-    tray::MODEL.with(|m| m.borrow().icons.get(i).and_then(|t| t.icon))
+fn tray_icon(i: usize) -> Option<Picture> {
+    tray::MODEL.with(|m| m.borrow().icons.get(i).and_then(|t| t.icon.clone()))
 }
 
 /// What the bar's items need, copied out of the app before drawing (the dock draws them too).
@@ -744,7 +744,7 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 let r = cx.slot(tx, TRAY, cc);
                 let (hv, pr) = is(Hit::Tray(idx));
                 button(c, cx, r, hv, pr, false, |c| match tray_icon(idx) {
-                    Some(h) => c.hicon(h, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    Some(p) => c.picture(&p, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 });
                 hits.push((r, Hit::Tray(idx)));
@@ -1664,7 +1664,7 @@ fn render_flyout(a: &mut App) {
                     c.rrect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, 8.0, theme::fill_hover().alpha(1.4));
                 }
                 match tray_icon(idx) {
-                    Some(hi) => c.hicon(hi, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    Some(p) => c.picture(&p, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 }
                 hits.push((r, idx));

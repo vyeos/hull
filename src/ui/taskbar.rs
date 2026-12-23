@@ -220,7 +220,7 @@ pub struct Taskbar {
     /// One per screen with a dock; the main one first.
     pub views: Vec<DockView>,
     /// Small icons (Alt+Tab fallback) and large pictures (the tiles), per window.
-    pub icons: HashMap<isize, Option<HICON>>,
+    pub icons: HashMap<isize, Option<Picture>>,
     pub pics: HashMap<isize, Option<Picture>>,
     pub shellhook_msg: u32,
     pub taskbar_created_msg: u32,
@@ -461,12 +461,21 @@ thread_local! {
     static LAST_FG: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pictures of these windows Hull does not have yet are fetched (Alt+Tab lists some before the dock does).
+pub fn want_pictures(list: &[Task]) {
+    let ask: Vec<_> = with_app(|a| {
+        let tb = &mut a.taskbar;
+        list.iter().map(|t| (t.hwnd.0 as isize, t.exe.clone())).filter(|(k, _)| !tb.pics.contains_key(k) && tb.asking.insert(*k)).collect()
+    })
+    .unwrap_or_default();
+    if !ask.is_empty() {
+        fetch_pictures(ask);
+    }
+}
+
 /// The pictures of windows (the small icon, the large one), fetched on a thread of its own: a window that has just opened is
-/// busy, and answers late. The dock must not wait for it.
+/// busy, and answers late. Nothing must wait for it.
 fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
-    // Icons and bitmaps belong to the process, not to the thread that made them.
-    struct Got(isize, Option<HICON>, Option<Picture>);
-    unsafe impl Send for Got {}
     let _ = std::thread::Builder::new().name("hull-pictures".into()).spawn(move || {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         unsafe {
@@ -474,17 +483,21 @@ fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
         }
         for (k, exe) in of {
             let h = HWND(k as *mut _);
-            let got = Got(k, sys::tasks::small_icon(h, exe.as_deref()), sys::tasks::big_picture(h, exe.as_deref()));
+            let got = (k, sys::tasks::small_icon(h, exe.as_deref()), sys::tasks::big_picture(h, exe.as_deref()));
             super::ui_call(move || {
-                let got = got;
-                let Got(k, icon, pic) = got;
+                let (k, icon, pic) = got;
                 with_app(|a| {
                     a.taskbar.asking.remove(&k);
-                    if a.taskbar.tasks.iter().any(|t| t.hwnd.0 as isize == k) {
+                    let switching = gdi::visible(a.switcher.hwnd) && a.switcher.items.iter().any(|t| t.hwnd.0 as isize == k);
+                    if switching || a.taskbar.tasks.iter().any(|t| t.hwnd.0 as isize == k) {
+                        let some = pic.is_some();
                         a.taskbar.icons.insert(k, icon);
                         let was = a.taskbar.pics.insert(k, pic);
-                        if pic.is_some() || was.is_none() {
+                        if some || was.is_none() {
                             gdi::invalidate(a.taskbar.hwnd);
+                            if switching {
+                                gdi::invalidate(a.switcher.hwnd);
+                            }
                         }
                     }
                 });
@@ -1017,14 +1030,14 @@ fn render_view(a: &mut App, vi: usize) {
                 }
                 let isz = (tile * 0.72).round();
                 let op = if minimized { 0.55 } else { 1.0 };
-                let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).copied());
+                let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).cloned());
                 // On its way: nothing yet, rather than a letter that turns into a picture.
                 let coming = matches!(own, Some(None));
-                let pic = own.flatten().flatten().or_else(|| tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).copied().flatten()));
+                let pic = own.flatten().flatten().or_else(|| tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).cloned().flatten()));
                 match pic {
                     // Hull Settings: its logo, in the chosen colour.
                     _ if tl.task.as_ref().is_some_and(|t| util::class_name(t.hwnd) == "HullSettings") => c.keel(R::new(r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, isz), theme::icon()),
-                    Some(p) => c.picture(p, r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, op),
+                    Some(p) => c.picture(&p, r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, op),
                     None if coming => {}
                     None => {
                         let name = match (&tl.task, tl.pin.and_then(|p| cfg.dock_pinned.get(p))) {
@@ -1371,8 +1384,8 @@ fn tile_menu(dock: HWND, hit: Hit) {
             _ => String::new(),
         };
         let logo = match &tile.task {
-            Some(t) => tb.pics.get(&(t.hwnd.0 as isize)).copied().flatten(),
-            None => key.as_ref().and_then(|k| tb.pin_pics.get(k).copied().flatten()),
+            Some(t) => tb.pics.get(&(t.hwnd.0 as isize)).cloned().flatten(),
+            None => key.as_ref().and_then(|k| tb.pin_pics.get(k).cloned().flatten()),
         };
         Some((key, tile.pin.is_some(), tile.task.clone(), tile.windows.clone(), name, logo))
     })

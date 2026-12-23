@@ -652,7 +652,7 @@ fn picture_of(item: &Item) -> Icon {
 /// A row's picture in `b`: plain while it is on its way, the first letter of its name when there is none.
 fn picture(c: &mut draw::Canvas, b: R, p: Icon, name: &str) {
     match p {
-        Icon::Ready(p) => c.picture(p, b.x + 1.0, b.y + 1.0, 24.0, 1.0),
+        Icon::Ready(p) => c.picture(&p, b.x + 1.0, b.y + 1.0, 24.0, 1.0),
         Icon::Coming => c.rrect(b.x, b.y, b.w, b.h, 7.0, theme::fill()),
         Icon::None => c.letter_tile(name, b, 7.0),
     }
