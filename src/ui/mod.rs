@@ -77,6 +77,8 @@ pub const WM_HULL_MAILBOX: u32 = WM_APP + 3;
 pub const WM_HULL_APPBAR: u32 = WM_APP + 4;
 pub const WM_HULL_VOLUME: u32 = WM_APP + 5;
 pub const WM_HULL_BRIGHTNESS: u32 = WM_APP + 6;
+/// Windows uses another output for sound.
+pub const WM_HULL_OUTPUT: u32 = WM_APP + 9;
 /// A layered window should draw again (see `gdi::invalidate`).
 pub const WM_HULL_REDRAW: u32 = WM_APP + 7;
 /// The screen is ready for the next frame (see `anim`).
@@ -339,12 +341,14 @@ pub fn run(opts: Options) {
     }
     let _drag_hook = (opts.edge_snap || shell || opts.hide_taskbar).then(|| install_drag_hook(opts.edge_snap || shell));
     // Volume and brightness changes always reach the taskbar (its status text), and the OSD when asked for.
+    if let Err(e) = sys::audio::follow_output(tb_hwnd, WM_HULL_OUTPUT) {
+        crate::log!("changes of the output: {e}");
+    }
     follow_volume();
     let tbh = tb_hwnd.0 as isize;
-    let followed = sys::brightness::follow(move |b| unsafe {
+    sys::brightness::follow(move |b| unsafe {
         let _ = PostMessageW(Some(HWND(tbh as *mut _)), WM_HULL_BRIGHTNESS, WPARAM(b as usize), LPARAM(0));
     });
-    crate::log!("brightness events: {}", if followed { "on" } else { "not available" });
 
     idle::follow_screen(tb_hwnd);
     idle::follow_lock(tb_hwnd);
@@ -397,20 +401,33 @@ pub fn run(opts: Options) {
 }
 
 thread_local! {
-    /// The volume events of the output used now, and which that is.
-    static VOLUME: RefCell<(String, Option<sys::audio::Subscription>)> = const { RefCell::new((String::new(), None)) };
+    /// Which output is used now, and its volume events.
+    static VOLUME: RefCell<(Option<String>, Option<sys::audio::Subscription>)> = const { RefCell::new((None, None)) };
 }
 
 /// Follows the volume of the output that is used now (again, when another one was chosen or plugged in).
 pub fn follow_volume() {
-    let Some(id) = sys::mixer::default_output() else { return };
-    let new = VOLUME.with(|v| v.borrow().0 != id);
-    if !new {
+    let id = sys::mixer::default_output();
+    // The same one is asked again where following it failed: its device was not ready.
+    if VOLUME.with(|v| v.borrow().1.is_some() && v.borrow().0 == id) {
         return;
     }
+    follow_volume_of(id);
+}
+
+/// Windows uses another output, or the one it used came back: its volume events start anew.
+pub fn output_changed() {
+    let id = sys::mixer::default_output();
+    crate::log!("the output changed: {}", if id.is_some() { "following it" } else { "there is none" });
+    follow_volume_of(id);
+}
+
+fn follow_volume_of(id: Option<String>) {
     let h = HWND(TASKBAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut _);
-    let sub = sys::audio::follow(h, WM_HULL_VOLUME).map_err(|e| crate::log!("volume events: {e}")).ok();
-    let vol = sys::audio::get();
+    // The one before lets go first.
+    drop(VOLUME.with(|v| v.take()));
+    let sub = id.as_ref().and_then(|_| sys::audio::follow(h, WM_HULL_VOLUME).map_err(|e| crate::log!("volume events: {e}")).ok());
+    let vol = id.as_ref().and_then(|_| sys::audio::get());
     VOLUME.with(|v| *v.borrow_mut() = (id, sub));
     with_app(|a| {
         a.taskbar.volume = vol;
@@ -432,6 +449,8 @@ pub fn shutdown() {
     sys::power::keep_awake(false);
     sys::clip_store::flush();
     sys::keys::uninstall();
+    drop(VOLUME.with(|v| v.take()));
+    sys::audio::unfollow_output();
     sys::tray::stop();
     // Every screen's dock and bar gives its strip back.
     let bars: Vec<HWND> = with_app(|a| a.taskbar.views.iter().map(|v| v.hwnd).chain(a.topbar.views.iter().map(|v| v.hwnd)).collect()).unwrap_or_default();

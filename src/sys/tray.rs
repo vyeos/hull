@@ -240,6 +240,12 @@ impl TrayModel {
         changed
     }
 
+    /// What can be seen of the icons, in order: whose it is and which picture. The rest (a tip, where clicks go) changes
+    /// nothing on the screen.
+    pub fn seen(&self) -> Vec<(u32, u32, Option<u64>, bool)> {
+        self.icons.iter().map(|i| (i.owner, i.uid, i.icon.as_ref().map(Picture::id), i.hidden)).collect()
+    }
+
     /// Icons whose owner window is gone (the program crashed without removing them).
     pub fn drop_dead(&mut self) -> bool {
         let before = self.icons.len();
@@ -604,6 +610,12 @@ mod tests {
         model.apply(&modify, |_| None);
         assert_eq!(model.icons.len(), 1);
         assert_eq!(model.icons[0].tip, "B");
+        // A tip is not seen on the bar; one that hides is.
+        let seen = model.seen();
+        model.apply(&parse_notify(&block(NIM_MODIFY, 5, 1, NIF_TIP, "C")).unwrap(), |_| None);
+        assert_eq!(model.seen(), seen);
+        model.icons[0].hidden = true;
+        assert_ne!(model.seen(), seen);
         assert_eq!(model.icons[0].callback, 0x8001);
         let del = parse_notify(&block(NIM_DELETE, 5, 1, 0, "")).unwrap();
         model.apply(&del, |_| None);

@@ -237,6 +237,8 @@ pub struct Taskbar {
     pub app_ids: HashMap<isize, Option<String>>,
     /// Pinned apps' logos, by pin.
     pub pin_pics: HashMap<String, Option<Picture>>,
+    /// Pins whose logo is on its way.
+    asking_pins: std::collections::HashSet<String>,
     /// Unread notifications per tile (by `tile_key`), shown as a badge.
     pub badges: HashMap<isize, usize>,
     /// The tile whose menu is open (its dock, the tile): drawn lit while it is.
@@ -284,6 +286,7 @@ impl Taskbar {
             ask_again: false,
             app_ids: HashMap::new(),
             pin_pics: HashMap::new(),
+            asking_pins: Default::default(),
             badges: HashMap::new(),
             menu_for: None,
         }
@@ -344,8 +347,6 @@ pub fn start(hwnd: HWND) {
     }
     refresh_tasks();
     super::quick::refresh_async();
-    let v = crate::sys::audio::get();
-    with_app(|a| a.taskbar.volume = v);
 }
 
 pub fn place(hwnd: HWND, shell: bool, first: bool) {
@@ -506,6 +507,11 @@ fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
     });
 }
 
+/// Whether the dock looks the same with these windows as with those. Pure.
+fn same_tiles(old: &[Task], new: &[Task]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).all(|(o, n)| o.hwnd == n.hwnd && o.minimized == n.minimized)
+}
+
 pub fn refresh_tasks() {
     let mut list = sys::tasks::list();
     let mut ask: Vec<(isize, Option<String>)> = Vec::new();
@@ -515,8 +521,8 @@ pub fn refresh_tasks() {
         list.sort_by_key(|t| old.iter().position(|h| *h == t.hwnd).unwrap_or(usize::MAX));
         let pictures = |a: &App| a.taskbar.pics.values().flatten().count();
         let had = pictures(a);
-        // At the start, and in pictures of Hull, the dock shows once it has them.
-        let wait = old.is_empty() || super::film::on() || super::shots::active();
+        // Only pictures of Hull wait for them. (At sign-in the disk is busy, and windows are slow to answer.)
+        let wait = super::film::on() || super::shots::active();
         let again = std::mem::take(&mut a.taskbar.ask_again);
         for t in &list {
             let k = t.hwnd.0 as isize;
@@ -540,9 +546,9 @@ pub fn refresh_tasks() {
         }
         a.mru.retain(|h| alive.contains(&(h.0 as isize)));
         FIRST_TASK.store(list.first().map(|t| t.hwnd.0 as isize).unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
-        // Drawn again only when something the dock shows changed (this runs every second as a fallback).
-        let same = a.taskbar.tasks.len() == list.len()
-            && a.taskbar.tasks.iter().zip(&list).all(|(o, n)| o.hwnd == n.hwnd && o.title == n.title && o.minimized == n.minimized);
+        // Drawn again only when something the dock shows changed (this runs every few seconds as a fallback). Titles are not on
+        // it, and some programs change theirs all the time; menus and previews read them from the list.
+        let same = same_tiles(&a.taskbar.tasks, &list);
         let fg = sys::tasks::front().0 as isize;
         let fg_changed = LAST_FG.with(|l| l.replace(fg) != fg);
         a.taskbar.tasks = list;
@@ -560,16 +566,39 @@ pub fn refresh_tasks() {
     super::check_empty();
 }
 
+/// A pin's logo has come (None: it has none).
+fn pin_picture(pin: String, pic: Option<Picture>) {
+    let wanted = super::config::get().dock_pinned.contains(&pin);
+    with_app(|a| {
+        a.taskbar.asking_pins.remove(&pin);
+        if wanted {
+            a.taskbar.pin_pics.insert(pin, pic);
+            for v in &a.taskbar.views {
+                gdi::invalidate(v.hwnd);
+            }
+        }
+    });
+}
+
 /// The pins changed (Settings, the tile menu, the settings file): their logos, and the dock drawn again.
 pub fn pins_changed() {
     let pins = super::config::get().dock_pinned;
-    let missing: Vec<String> = with_app(|a| pins.iter().filter(|p| !a.taskbar.pin_pics.contains_key(*p)).cloned().collect()).unwrap_or_default();
-    let got: Vec<(String, Option<Picture>)> = missing.into_iter().map(|p| {
-        let pic = super::pins::picture(&p);
-        (p, pic)
-    }).collect();
+    let missing: Vec<String> = with_app(|a| pins.iter().filter(|p| !a.taskbar.pin_pics.contains_key(*p)).filter(|p| a.taskbar.asking_pins.insert((*p).clone())).cloned().collect()).unwrap_or_default();
+    if super::film::on() || super::shots::active() {
+        missing.into_iter().for_each(|p| pin_picture(p.clone(), super::pins::picture(&p)));
+    } else if !missing.is_empty() {
+        let _ = std::thread::Builder::new().name("hull-pictures".into()).spawn(move || {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            for p in missing {
+                let pic = super::pins::picture(&p);
+                super::ui_call(move || pin_picture(p, pic));
+            }
+        });
+    }
     with_app(|a| {
-        a.taskbar.pin_pics.extend(got);
         a.taskbar.pin_pics.retain(|k, _| pins.contains(k));
         for v in &mut a.taskbar.views {
             v.lift.retain(|k, _| *k >= 0);
@@ -1032,8 +1061,9 @@ fn render_view(a: &mut App, vi: usize) {
                 let op = if minimized { 0.55 } else { 1.0 };
                 let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).cloned());
                 // On its way: nothing yet, rather than a letter that turns into a picture.
-                let coming = matches!(own, Some(None));
-                let pic = own.flatten().flatten().or_else(|| tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).cloned().flatten()));
+                let pinned = tl.pin.and_then(|p| cfg.dock_pinned.get(p)).map(|k| pin_pics.get(k).cloned());
+                let coming = matches!(own, Some(None)) || own.is_none() && matches!(pinned, Some(None));
+                let pic = own.flatten().flatten().or_else(|| pinned.flatten().flatten());
                 match pic {
                     // Hull Settings: its logo, in the chosen colour.
                     _ if tl.task.as_ref().is_some_and(|t| util::class_name(t.hwnd) == "HullSettings") => c.keel(R::new(r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, isz), theme::icon()),
@@ -1616,7 +1646,13 @@ fn battery_changed() {
 /// The tray's icons changed: whatever shows them (the bar, the dock, the arrow's panel) draws again.
 pub fn tray_changed() {
     let on_dock = super::config::get().zone_of("tray").is_some_and(|z| z > 2);
+    let seen = tray::MODEL.with(|m| m.borrow().seen());
     with_app(|a| {
+        // Many programs send their tip every second.
+        if a.topbar.tray_seen == seen {
+            return;
+        }
+        a.topbar.tray_seen = seen;
         gdi::invalidate(a.topbar.hwnd);
         if on_dock {
             gdi::invalidate(a.taskbar.hwnd);
@@ -1655,14 +1691,17 @@ fn on_mail() {
                 with_app(|a| super::launcher::fetch_pictures(a));
                 super::warm::settle();
             }
-            Mail::Quick(snap) => {
+            Mail::Quick(mut snap) => {
                 with_app(|a| {
-                    a.taskbar.brightness = snap.brightness.or(a.taskbar.brightness);
+                    snap.brightness = snap.brightness.or(a.taskbar.brightness);
+                    let new = a.quick.snapshot.as_ref() != Some(&snap) || a.taskbar.status.as_ref() != Some(&snap);
+                    a.taskbar.brightness = snap.brightness;
                     a.quick.snapshot = Some(snap.clone());
                     a.taskbar.status = Some(snap);
-                    gdi::invalidate(a.topbar.hwnd);
-                    gdi::invalidate(a.taskbar.hwnd);
-                    gdi::invalidate(a.quick.hwnd);
+                    // Read twice a minute; hardly ever different.
+                    if new {
+                        super::quick::redraw(a);
+                    }
                 });
                 super::quick::check_airplane();
             }
@@ -2000,13 +2039,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let show = with_app(|a| {
                 let changed = a.taskbar.volume != Some(v);
                 a.taskbar.volume = Some(v);
-                gdi::invalidate(a.topbar.hwnd);
-                gdi::invalidate(a.quick.hwnd);
+                if changed {
+                    super::quick::redraw(a);
+                }
                 changed && (a.opts.osd || a.mode == sys::mode::Mode::Shell)
             });
             if show == Some(true) {
                 super::island::level(super::island::Level::Volume, if v.muted { None } else { Some(v.level) });
             }
+            LRESULT(0)
+        }
+        super::WM_HULL_OUTPUT => {
+            super::output_changed();
             LRESULT(0)
         }
         super::WM_HULL_BRIGHTNESS => {
@@ -2153,6 +2197,15 @@ mod gesture_tests {
         assert_eq!(latest(&[w(1), w(2), w(3)], &[w(9), w(3), w(1)]), Some(w(3)));
         assert_eq!(latest(&[w(1), w(2)], &[]), Some(w(1)));
         assert_eq!(latest(&[], &[w(1)]), None);
+    }
+
+    #[test]
+    fn a_new_title_does_not_redraw_the_dock() {
+        let t = |n: usize, title: &str, minimized| Task { hwnd: HWND(n as *mut _), title: title.into(), pid: 1, exe: None, minimized };
+        let was = [t(1, "Song one", false), t(2, "Mail", false)];
+        assert!(same_tiles(&was, &[t(1, "Song two", false), t(2, "Mail (1)", false)]));
+        assert!(!same_tiles(&was, &[t(1, "Song one", true), t(2, "Mail", false)]));
+        assert!(!same_tiles(&was, &was[..1]) && !same_tiles(&was, &[t(2, "Mail", false), t(1, "Song one", false)]));
     }
 
     #[test]

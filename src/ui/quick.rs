@@ -24,7 +24,7 @@ use super::{App, Mail, config, gdi, post_mail, spawn, ui_call, with_app};
 use crate::sys::{self, bt, extra, media::Now, mixer, status::RadioOn, wifi};
 use crate::util;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub brightness: Option<u8>,
     pub wifi: Option<RadioOn>,
@@ -300,9 +300,11 @@ impl Quick {
 
 /// Reads everything again on a worker and mails the result.
 pub fn refresh_async() {
-    spawn("hull-status", || {
+    // Windows tells of the brightness by itself once it is known; asking takes WMI tens of milliseconds.
+    let known = sys::brightness::followed() && with_app(|a| a.taskbar.brightness.is_some()).unwrap_or(false);
+    spawn("hull-status", move || {
         let snap = Snapshot {
-            brightness: sys::brightness::get(),
+            brightness: if known { None } else { sys::brightness::get() },
             wifi: Some(sys::status::wifi()),
             bluetooth: Some(sys::status::bluetooth()),
             network: sys::status::network(),
@@ -327,7 +329,7 @@ fn set_mic(mic: Option<bool>) {
 }
 
 /// The panel and everything that may show a control.
-fn redraw(a: &App) {
+pub fn redraw(a: &App) {
     gdi::invalidate(a.quick.hwnd);
     gdi::invalidate(a.topbar.hwnd);
     gdi::invalidate(a.taskbar.hwnd);

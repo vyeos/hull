@@ -166,6 +166,8 @@ pub struct Topbar {
     exes: HashMap<u32, String>,
     promoted: Vec<String>,
     promoted_read: Option<std::time::Instant>,
+    /// The tray's icons as they were when the bar was last told to draw them.
+    pub tray_seen: Vec<(u32, u32, Option<u64>, bool)>,
     /// When the desktops were.
     desks_read: Option<std::time::Instant>,
     flyout: Flyout,
@@ -219,6 +221,7 @@ impl Topbar {
             exes: HashMap::new(),
             promoted: Vec::new(),
             promoted_read: None,
+            tray_seen: Vec::new(),
             desks_read: None,
             flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_at: None },
             drag: None,
@@ -411,7 +414,10 @@ pub fn desks_changed() {
 
 /// Which tray icons Windows shows on its taskbar changed.
 pub fn promoted_changed() {
-    with_app(|a| a.topbar.promoted_read = None);
+    with_app(|a| {
+        a.topbar.promoted_read = None;
+        a.topbar.tray_seen.clear();
+    });
     super::taskbar::tray_changed();
 }
 

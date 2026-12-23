@@ -4,6 +4,8 @@
 //!
 //! WMI calls take tens of milliseconds: never on the UI thread. COM must be initialised on the calling thread (MTA).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
@@ -79,15 +81,15 @@ pub fn set(percent: u8) -> Result<(), String> {
 
 /// Calls `changed(percent)` on every brightness change of the built-in screen (keys, Settings, Hull), from a thread of its
 /// own that waits on WMI's `WmiMonitorBrightnessEvent` (a blocking wait for the next event, not a poll). Ends when the
-/// process does. Returns false when this screen has no such events.
-pub fn follow(changed: impl Fn(u8) + Send + 'static) -> bool {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+/// process does, or at once when this screen has no such events. Does not wait: at sign-in WMI can take seconds to answer.
+pub fn follow(changed: impl Fn(u8) + Send + 'static) {
+    let said = |on: bool| crate::log!("brightness events: {}", if on { "on" } else { "not available" });
+    let _ = std::thread::Builder::new()
         .name("hull-brightness".into())
         .spawn(move || {
             crate::util::with_mta(|| {
                 let Ok(svc) = services() else {
-                    let _ = tx.send(false);
+                    said(false);
                     return;
                 };
                 let en = unsafe {
@@ -99,10 +101,11 @@ pub fn follow(changed: impl Fn(u8) + Send + 'static) -> bool {
                     )
                 };
                 let Ok(en) = en else {
-                    let _ = tx.send(false);
+                    said(false);
                     return;
                 };
-                let _ = tx.send(true);
+                said(true);
+                FOLLOWED.store(true, Ordering::Relaxed);
                 loop {
                     let mut objs: [Option<IWbemClassObject>; 1] = [None];
                     let mut n = 0u32;
@@ -118,8 +121,14 @@ pub fn follow(changed: impl Fn(u8) + Send + 'static) -> bool {
                         }
                     }
                 }
+                FOLLOWED.store(false, Ordering::Relaxed);
             })
-        })
-        .ok();
-    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false)
+        });
 }
+
+/// Whether Windows tells of every change of the brightness: then nobody needs to ask for it.
+pub fn followed() -> bool {
+    FOLLOWED.load(Ordering::Relaxed)
+}
+
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
