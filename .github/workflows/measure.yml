@@ -1,0 +1,20 @@
+name: Measure
+on:
+  push:
+    branches: [claude/measure]
+jobs:
+  look:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      - run: |
+          foreach ($part in 'extras', 'themes', 'layout', 'settings') {
+            $p = Start-Process target\debug\hull.exe -ArgumentList '--shots', "$pwd\shots", $part -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(170000)) { $p.Kill(); "did not finish: $part" }
+          }
+          pip install --quiet pillow
+          python .github/scripts/sheet.py
