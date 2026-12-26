@@ -1584,6 +1584,11 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
     }
 }
 
+fn follows_media() -> bool {
+    let c = super::config::get();
+    c.zone_of("media").is_some() || c.island_shows("media")
+}
+
 fn on_tick() {
     super::idle::tick();
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1597,7 +1602,7 @@ fn on_tick() {
     }
     super::beside_work_area();
     // The top bar's "now playing" item follows what plays (the control centre asks by itself while open).
-    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 0 && super::config::get().zone_of("media").is_some() && !with_app(|a| a.quick.pres.open).unwrap_or(false) {
+    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 0 && follows_media() && !with_app(|a| a.quick.pres.open).unwrap_or(false) {
         super::quick::refresh_media();
     }
     // Pictures that were not ready when a window appeared are asked for again.
@@ -1609,6 +1614,7 @@ fn on_tick() {
     }
     sys::appbar::keep_hidden();
     super::topbar::refresh();
+    super::extras::tick();
     super::island::tick();
     super::fullscreen_check();
     super::quick::tick();
@@ -1781,6 +1787,20 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             super::tips::close();
             let hit = hit_at(hwnd, x, y);
             let p = along(x, y);
+            if let Some(Hit::Item(super::topbar::Hit::Slide(id))) = hit {
+                let at = with_app(|a| {
+                    let v = a.taskbar.view(hwnd)?;
+                    Some((v.hits.iter().find(|h| Some(h.1) == hit)?.0, v.surf.dip(x, y).0))
+                })
+                .flatten();
+                if let Some((r, dx)) = at {
+                    super::topbar::slide_press(id, r, dx);
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
             with_app(|a| {
                 if let Some(v) = a.taskbar.view(hwnd) {
                     v.pressed = hit;
@@ -1817,7 +1837,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             super::shelf::release();
             let pressed = with_app(|a| a.taskbar.view(hwnd).and_then(|v| v.pressed.take())).flatten();
             gdi::invalidate(hwnd);
-            if msg == WM_LBUTTONUP && (super::topbar::drag_end() || super::itemdrag::release()) {
+            if msg == WM_LBUTTONUP && (super::topbar::slide_end() || super::topbar::drag_end() || super::itemdrag::release()) {
                 return LRESULT(0);
             }
             // A drag ends where it was let go: the tile takes that place, and it was no click.
@@ -1859,6 +1879,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             });
             gdi::invalidate(hwnd);
         }
+        WM_MOUSEMOVE if with_app(|a| a.taskbar.view(hwnd).map(|v| v.surf.dip(x, y).0)).flatten().is_some_and(super::topbar::slide_move) => {}
         WM_MOUSEMOVE if super::topbar::tray_pressed() => {
             super::topbar::drag_move();
         }

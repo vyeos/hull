@@ -623,6 +623,58 @@ fn battery_steps() -> Vec<Step> {
     v
 }
 
+/// The items that tell something: in each size on the bar and the dock, on the island, as tiles and as pages.
+fn extra_steps() -> Vec<Step> {
+    use super::quick::{self, Detail};
+    let sized = |s: char, ids: &[&str]| ids.iter().map(|i| format!("{i}:{s}")).collect::<Vec<_>>();
+    const A: [&str; 5] = ["cpu", "memory", "disk", "network", "limits"];
+    const B: [&str; 5] = ["weather", "timer", "event", "todo", "in-use"];
+    let mut v = vec![step_(&[], || {
+        look(|_| {})();
+        super::extras::shot();
+        with_app(|a| {
+            a.quick.media = Some(crate::sys::media::Now { title: "Evening song".into(), artist: "Studio".into(), playing: true, at: Some((74.0, 212.0)) });
+            a.taskbar.volume = Some(crate::sys::audio::Volume { level: 0.62, muted: false });
+            a.taskbar.brightness = Some(70);
+        });
+        super::extras::shot_code();
+    })];
+    for s in ['s', 'm', 'l'] {
+        for style in ["bar", "islands"] {
+            v.push(step_(&[(Win::Top, &format!("extras-{style}-{s}")), (Win::Island, &format!("extras-{style}-{s}-island"))], look(move |c| {
+                c.bar_style = style.into();
+                (c.left, c.center, c.right) = (list(&A), list(&["island"]), list(&B));
+                c.item_sizes = [sized(s, &A), sized(s, &B)].concat();
+            })));
+        }
+    }
+    v.push(step_(&[(Win::Top, "extras-controls-l")], look(move |c| {
+        c.bar_style = "bar".into();
+        (c.left, c.center, c.right) = (list(&["media", "wifi", "bluetooth"]), vec![], list(&["volume", "brightness", "battery", "clock"]));
+        c.item_sizes = sized('l', &["media", "wifi", "bluetooth", "volume", "brightness", "battery", "clock"]);
+    })));
+    v.push(step_(&[(Win::Dock, "extras-dock")], look(|c| {
+        (c.dock_left, c.dock_right) = (list(&["weather", "cpu", "memory"]), list(&["timer", "limits", "todo", "clock"]));
+        c.item_sizes = vec!["weather:l".into(), "limits:l".into()];
+    })));
+    v.push(step_(&[(Win::Dock, "extras-dock-left")], look(|c| {
+        c.dock_edge = config::Edge::Left;
+        (c.dock_left, c.dock_right) = (list(&["weather", "cpu", "memory"]), list(&["timer", "limits", "todo", "clock"]));
+    })));
+    v.push(step_(&[], || {
+        look(|c| c.controls = list(&["weather:xl", "timer:xl", "cpu:l", "memory:l", "|", "todo:xl", "event:xl", "brightness:l", "|", "limits:xl", "media:xl", "network:l", "disk:l", "|", "cpu:s", "memory:s", "disk:s", "network:s", "weather:m", "timer:m", "todo:m", "event:m", "limits:l", "weather:l", "event:l"]))();
+        quick::toggle();
+    }));
+    for p in 0..4 {
+        v.push(step_(&[(Win::Quick, &format!("extras-control-{}", p + 1))], move || quick::shot(None, "", p)));
+    }
+    for (d, n) in [(Detail::Screens, "screens"), (Detail::Load, "load"), (Detail::Weather, "weather"), (Detail::Timer, "timer"), (Detail::Todo, "todo"), (Detail::Limits, "limits")] {
+        v.push(step_(&[(Win::Quick, &format!("extras-page-{n}"))], move || quick::shot(Some(d), "", 0)));
+    }
+    v.push(step_(&[], || quick::close(false)));
+    v
+}
+
 /// The control centre: pages, sizes, and the page behind each control (with made-up networks and devices).
 fn control_steps() -> Vec<Step> {
     use super::quick::{self, Detail};
@@ -985,6 +1037,7 @@ pub fn step() {
             *s.borrow_mut() = match part.as_str() {
                 "layout" => layout_steps(),
                 "control" => control_steps(),
+                "extras" => extra_steps(),
                 "battery" => battery_steps(),
                 "round" => hint_steps(),
                 "search" => search_steps(),

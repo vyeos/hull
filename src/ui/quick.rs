@@ -9,7 +9,7 @@
 //!
 //! A Wi-Fi password typed here goes to Windows and is forgotten at once: never logged, never written by Hull.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Devices::Radios::RadioKind;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -608,8 +608,9 @@ fn refresh_sound() {
 
 /// What is playing changed: keep it, and fetch its thumbnail when the title is new.
 pub fn on_media(m: Option<Now>) {
+    let mut refit = false;
     let ask = with_app(|a| {
-        let (top, dock, isle) = (a.topbar.hwnd, a.taskbar.hwnd, a.island.hwnd);
+        let (top, dock) = (a.topbar.hwnd, a.taskbar.hwnd);
         let q = &mut a.quick;
         let title = m.as_ref().map(|m| m.title.clone()).unwrap_or_default();
         let ask = !title.is_empty() && q.art_asked != title;
@@ -629,11 +630,14 @@ pub fn on_media(m: Option<Now>) {
         if !same {
             gdi::invalidate(top);
             gdi::invalidate(dock);
-            gdi::invalidate(isle);
+            refit = true;
         }
         ask.then_some(title)
     })
     .flatten();
+    if refit {
+        super::island::refit();
+    }
     if let Some(title) = ask {
         spawn("hull-media-art", move || post_mail(Mail::MediaArt(title, sys::media::thumbnail(160))));
     }
@@ -670,6 +674,9 @@ fn seg(m: Option<sys::power::Mode>) -> f32 {
 }
 
 pub fn refresh_media() {
+    if super::shots::active() {
+        return;
+    }
     spawn("hull-media", || post_mail(Mail::Media(sys::media::now())));
 }
 
@@ -1919,14 +1926,23 @@ fn drag_to(which: Act, x: f32) {
         Some(((x - r.x) / r.w).clamp(0.0, 1.0))
     })
     .flatten();
-    let Some(v) = v else { return };
+    if let Some(v) = v {
+        set_level(which, v);
+    }
+}
+
+/// A slider goes to `v` (0 to 1): the control centre's, and those on the bar and the dock.
+pub fn set_level(which: Act, v: f32) {
     match which {
         Act::Volume => {
             let _ = sys::audio::set_level(v);
             if v > 0.0 {
                 let _ = sys::audio::set_muted(false);
             }
-            with_app(|a| a.taskbar.volume = Some(sys::audio::Volume { level: v, muted: false }));
+            with_app(|a| {
+                a.taskbar.volume = Some(sys::audio::Volume { level: v, muted: false });
+                redraw(a);
+            });
         }
         Act::AppVol(i) => {
             let path = with_app(|a| {
@@ -1947,6 +1963,7 @@ fn drag_to(which: Act, x: f32) {
                 if let Some(s) = a.quick.snapshot.as_mut() {
                     s.brightness = Some(b);
                 }
+                redraw(a);
             });
             with_app(|a| {
                 let main = MAIN_SCREEN.lock().ok().and_then(|m| m.clone());
@@ -2433,6 +2450,8 @@ pub fn shot(d: Option<Detail>, sel: &str, page: usize) {
             apps: vec![app("Browser", 0.8), app("Music", 0.55), app("Video call", 1.0)],
             outputs: vec![mixer::Output { id: "1".into(), name: "Speakers".into(), current: true }, mixer::Output { id: "2".into(), name: "Headphones".into(), current: false }],
         };
+        let screen = |name: &str, way, percent, main| monitors::Screen { id: name.into(), name: name.into(), percent, way, main };
+        q.lights = vec![screen("Built-in screen", monitors::Way::BuiltIn, 70, true), screen("Studio Display", monitors::Way::Ddc, 45, false), screen("Television", monitors::Way::Hdr, 80, false)];
         q.snapshot.get_or_insert_with(Snapshot::default).network = Some(sys::status::Network { name: "Studio".into(), internet: true, wifi: true });
         q.detail = d;
         q.detail_t.set(1.0);

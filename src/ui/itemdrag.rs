@@ -50,7 +50,7 @@ fn cursor() -> (i32, i32) {
 fn as_item(src: &Source) -> Option<String> {
     match src {
         Source::Item(n) => Some(n.clone()),
-        Source::Control(c) if c == "awake" || c == "media" || super::topbar::BAR_CONTROLS.contains(&c.as_str()) => Some(c.clone()),
+        Source::Control(c) if c == "awake" || c == "media" || super::topbar::BAR_CONTROLS.contains(&c.as_str()) || super::extras::is_mine(c) => Some(c.clone()),
         Source::Control(_) => None,
     }
 }

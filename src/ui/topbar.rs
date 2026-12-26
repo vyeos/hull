@@ -67,6 +67,8 @@ pub enum Hit {
     Skip(bool),
     /// The slider of a large volume or brightness item.
     Slide(&'static str),
+    /// Something the island shows beside the clock (see `config::ISLAND_SHOWS`).
+    Live(&'static str),
     /// One of the items that tell something (see `extras`).
     Extra(&'static str),
 }
@@ -96,6 +98,7 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
         Hit::App => "app",
         Hit::Ctl(id) | Hit::Slide(id) | Hit::Extra(id) => id,
         Hit::Skip(_) => "media",
+        Hit::Live(_) => "island",
         Hit::Tray(_) => return None,
     })
 }
@@ -538,6 +541,8 @@ pub struct Ctx {
     launcher_open: bool,
     clock: String,
     island_w: f32,
+    /// What the island shows beside the date and time.
+    island: Vec<super::island::Part>,
     tray_drop: Option<usize>,
     airplane: bool,
     mic_off: bool,
@@ -955,14 +960,9 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
         // The Bar style: the date and time on the bar itself (the island's sheet drops from here).
         "island" => {
             let (hv, pr) = is(Hit::Clock);
-            button(c, cx, slot, hv, pr, cx.calendar_open, |c| {
-                let (d, t) = super::island::clock();
-                let (dt, tt) = (super::island::date_t(), super::island::time_t());
-                let (dw, tw) = (draw::measure(&d, &dt), draw::measure(&t, &tt));
-                let x = slot.cx() - (dw + tw + 10.0) / 2.0;
-                c.text(&d, x, slot.y, dw + 2.0, slot.h, &dt);
-                c.text(&t, x + dw + 10.0, slot.y, tw + 2.0, slot.h, &tt);
-            });
+            let mut at = Vec::new();
+            button(c, cx, slot, hv, pr, cx.calendar_open, |c| at = super::island::draw_row(c, slot, &cx.island));
+            hits.extend(at.into_iter().filter(|(_, id)| *id != "clock").map(|(r, id)| (r, Hit::Live(id))));
             hits.push((slot, Hit::Clock));
         }
         "clock" => {
@@ -1172,7 +1172,8 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         let t = super::film::local_time();
         if cfg.clock_24h { format!("{:02}:{:02}", t.wHour, t.wMinute) } else { format!("{}:{:02} {}", (t.wHour + 11) % 12 + 1, t.wMinute, if t.wHour < 12 { "AM" } else { "PM" }) }
     };
-    let island_w = super::island::idle_size_now();
+    let island = super::island::parts(a);
+    let island_w = super::island::row_width(&island);
     let (on_bar, in_flyout) = split_tray(&mut a.topbar, &cfg);
     let more = !in_flyout.is_empty();
     a.topbar.flyout.icons = in_flyout;
@@ -1199,6 +1200,7 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         launcher_open: a.launcher.open,
         clock,
         island_w,
+        island,
         tray_drop: tb.tray_drop,
         airplane: a.quick.airplane,
         mic_off: a.quick.mic_muted == Some(true),
@@ -1553,6 +1555,7 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::Ctl("volume") | Hit::Slide("volume") => (volume_said(a.taskbar.volume), "control"),
         Hit::Skip(next) => (if next { "Next track" } else { "Previous track" }.into(), if next { "next" } else { "previous" }),
         Hit::Slide(id) => (label(id), "control"),
+        Hit::Live(id) => (super::island::part_said(a, id), ""),
         Hit::Extra(id) => {
             let t = a.extras.tell(id, config::get().clock_24h);
             (if t.sub.is_empty() || id == "in-use" { if t.sub.is_empty() { label(id) } else { t.sub } } else { format!("{}\n{}", label(id), t.sub) }, "")
@@ -1627,6 +1630,7 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         Hit::Search if !right => super::launcher::toggle(),
         Hit::Ctl("volume" | "brightness") if !right => super::quick::toggle_animated(),
         Hit::Slide(_) => {}
+        Hit::Live(id) => super::island::part_click(id),
         Hit::Extra("event") => super::calendar::toggle(),
         Hit::Extra(id) => super::quick::toggle_detail(id),
         Hit::Skip(next) => super::spawn("hull-media-skip", move || {
@@ -2158,18 +2162,51 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 
 // ------------------------------------------------------------------------------------------------------------ the bar
 
+thread_local! {
+    /// The slider of a bar or the dock that is held: which, and its line (DIPs in that window).
+    static HELD: std::cell::Cell<Option<(&'static str, R)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A press on a slider takes it, and it goes there at once.
+pub fn slide_press(id: &'static str, r: R, x: f32) {
+    HELD.with(|h| h.set(Some((id, r))));
+    slide_move(x);
+}
+
+/// The pointer moved: the slider that is held follows. Returns whether there is one.
+pub fn slide_move(x: f32) -> bool {
+    let Some((id, r)) = HELD.with(|h| h.get()) else { return false };
+    // The line is a little shorter than what can be pressed.
+    let v = ((x - r.x - 6.0) / (r.w - 12.0).max(1.0)).clamp(0.0, 1.0);
+    super::quick::set_level(if id == "volume" { super::quick::Act::Volume } else { super::quick::Act::Bright }, v);
+    true
+}
+
+pub fn slide_end() -> bool {
+    HELD.with(|h| h.take()).is_some()
+}
+
 /// The pointer on any screen's bar.
 fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
     let (x, y) = util::lparam_point(lparam);
     match msg {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             super::tips::close();
-            let h = hit_at(hwnd, x, y).map(|(h, _)| h);
-            with_app(|a| {
-                if let Some(v) = a.topbar.view(hwnd) {
-                    v.pressed = h;
+            let at = hit_at(hwnd, x, y);
+            let h = at.map(|(h, _)| h);
+            let dx = with_app(|a| {
+                let v = a.topbar.view(hwnd)?;
+                v.pressed = h;
+                Some(v.surf.dip(x, y).0)
+            })
+            .flatten();
+            if let (Some((Hit::Slide(id), r)), Some(dx), WM_LBUTTONDOWN) = (at, dx, msg) {
+                slide_press(id, r, dx);
+                unsafe {
+                    SetCapture(hwnd);
                 }
-            });
+                return LRESULT(0);
+            }
             tray_press(h.filter(|_| msg == WM_LBUTTONDOWN));
             // Any other item can be dragged along the bar, to the dock, into the control centre, or off the bar.
             if let Some(item) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(item_of) {
@@ -2184,7 +2221,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             unsafe {
                 let _ = ReleaseCapture();
             }
-            if msg == WM_LBUTTONUP && (drag_end() || super::itemdrag::release()) {
+            if msg == WM_LBUTTONUP && (slide_end() || drag_end() || super::itemdrag::release()) {
                 with_app(|a| {
                     if let Some(v) = a.topbar.view(hwnd) {
                         v.pressed = None;
@@ -2207,6 +2244,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 return mouse(hwnd, WM_LBUTTONDOWN, lparam);
             }
         }
+        WM_MOUSEMOVE if with_app(|a| a.topbar.view(hwnd).map(|v| v.surf.dip(x, y).0)).flatten().is_some_and(slide_move) => {}
         WM_MOUSEMOVE if tray_pressed() => {
             drag_move();
         }

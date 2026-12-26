@@ -20,7 +20,7 @@ pub const TIMER_ISLAND: usize = 10;
 /// What the island shows now (0 idle, 1 level, 2 notification, 3 hint), for the self-tests.
 pub static MODE: AtomicU8 = AtomicU8::new(0);
 
-const WIN_W: f32 = 460.0;
+const WIN_W: f32 = 520.0;
 const WIN_H: f32 = 100.0;
 pub const TOP: f32 = 4.0;
 
@@ -61,6 +61,9 @@ pub struct Island {
     queue: Vec<Item>,
     pill: R,
     minute: String,
+    /// What is beside the clock now, and where each was drawn last.
+    row: Vec<Part>,
+    hits: Vec<(R, &'static str)>,
     /// Where the top bar's layout puts the island: its centre's offset from the screen's centre (DIPs), and whether the
     /// idle clock shows at all (it still appears for volume and notifications).
     pub dx: f32,
@@ -82,6 +85,8 @@ impl Island {
             queue: Vec::new(),
             pill: R::default(),
             minute: String::new(),
+            row: Vec::new(),
+            hits: Vec::new(),
             dx: 0.0,
             idle_shown: true,
         }
@@ -116,16 +121,143 @@ pub fn time_t() -> Text {
     Text::new(12.5, theme::text()).w(600).num()
 }
 
-pub fn idle_size_now() -> f32 {
-    let (d, t) = clock();
-    draw::measure(&d, &date_t()) + draw::measure(&t, &time_t()) + 10.0 + 32.0
+/// One thing in the idle island: the clock, or what is live beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// "clock", or an id of `config::ISLAND_SHOWS`.
+    pub id: &'static str,
+    icon: &'static str,
+    text: String,
+    colour: Tone,
 }
 
-fn idle_size(_: &App) -> (f32, f32) {
-    let (d, t) = clock();
-    let w = draw::measure(&d, &date_t()) + draw::measure(&t, &time_t()) + 10.0 + 32.0;
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tone {
+    Plain,
+    Accent,
+    Warn,
+    Good,
+}
+
+/// The longest a title gets in there (DIPs).
+const PART_W: f32 = 130.0;
+const PART_GAP: f32 = 12.0;
+
+/// What the idle island shows, from left to right: at most one thing before the clock and one after it, the most pressing
+/// first, then what uses the microphone or the camera.
+pub fn parts(a: &App) -> Vec<Part> {
+    let c = super::config::get();
+    let x = &a.extras;
+    let part = |id, icon, text: String, colour| Part { id, icon, text, colour };
+    let mut v = Vec::new();
+    if let Some(k) = x.code.as_ref().filter(|_| c.island_shows("codes")) {
+        v.push(part("codes", icon::KEY, k.code.clone(), Tone::Accent));
+    }
+    if let Some(t) = x.timer.as_ref().filter(|_| c.island_shows("timer")) {
+        v.push(part("timer", if t.running() { icon::TIMER } else { icon::PAUSE }, crate::sys::when::countdown(t.left()), if t.running() { Tone::Accent } else { Tone::Plain }));
+    }
+    if c.island_shows("event") {
+        let now = super::extras::now();
+        if let Some(e) = x.next(now).filter(|e| e.start - now <= 30) {
+            let said = if e.start <= now { "now".to_string() } else { format!("{} min", e.start - now) };
+            v.push(part("event", icon::CALENDAR, format!("{said}  {}", e.title), if e.start - now <= 5 { Tone::Warn } else { Tone::Plain }));
+        }
+    }
+    if let Some(m) = a.quick.media.as_ref().filter(|m| c.island_shows("media") && m.playing) {
+        v.push(part("media", icon::MUSIC, m.title.clone(), Tone::Plain));
+    }
+    v.truncate(2);
+    let clock = part("clock", "", String::new(), Tone::Plain);
+    let at = v.len().min(1);
+    v.insert(at, clock);
+    if c.island_shows("in-use") {
+        if !x.in_use.camera.is_empty() {
+            v.push(part("in-use", icon::CAMERA, String::new(), Tone::Good));
+        }
+        if !x.in_use.mic.is_empty() {
+            v.push(part("in-use", icon::MIC, String::new(), Tone::Warn));
+        }
+    }
+    v
+}
+
+fn part_t(p: &Part) -> Text {
+    Text::new(12.5, tone(p.colour)).w(600).num()
+}
+
+fn tone(t: Tone) -> draw::Color {
+    match t {
+        Tone::Plain => theme::text_2(),
+        Tone::Accent => theme::accent(),
+        Tone::Warn => theme::low(),
+        Tone::Good => theme::good(),
+    }
+}
+
+fn part_width(p: &Part) -> f32 {
+    match p.id {
+        "clock" => {
+            let (d, t) = clock();
+            draw::measure(&d, &date_t()) + draw::measure(&t, &time_t()) + 10.0
+        }
+        _ if p.text.is_empty() => 14.0,
+        _ => 14.0 + 6.0 + draw::measure(&p.text, &part_t(p)).min(PART_W),
+    }
+}
+
+/// How wide the idle island is with these.
+pub fn row_width(v: &[Part]) -> f32 {
+    v.iter().map(part_width).sum::<f32>() + PART_GAP * v.len().saturating_sub(1) as f32 + 32.0
+}
+
+/// Draws them in the middle of `r`; returns where each is.
+pub fn draw_row(c: &mut draw::Canvas, r: R, v: &[Part]) -> Vec<(R, &'static str)> {
+    let mut x = r.cx() - (row_width(v) - 32.0) / 2.0;
+    let mut hits = Vec::new();
+    for p in v {
+        let w = part_width(p);
+        if p.id == "clock" {
+            let (d, t) = clock();
+            let dw = draw::measure(&d, &date_t());
+            c.text(&d, x, r.y, dw + 2.0, r.h, &date_t());
+            c.text(&t, x + dw + 10.0, r.y, w - dw - 8.0, r.h, &time_t());
+        } else {
+            c.icon(p.icon, x + 7.0, r.cy(), 14.0, tone(p.colour), 1.9);
+            c.text(&p.text, x + 20.0, r.y, w - 18.0, r.h, &part_t(p));
+        }
+        hits.push((R::new(x - PART_GAP / 2.0, r.y, w + PART_GAP, r.h), p.id));
+        x += w + PART_GAP;
+    }
+    hits
+}
+
+/// What the tip of one says.
+pub fn part_said(a: &App, id: &str) -> String {
+    let x = &a.extras;
+    match id {
+        "codes" => x.code.as_ref().map(|c| format!("Copy the code from {}", c.from)).unwrap_or_default(),
+        "timer" => x.timer.as_ref().map(|t| if t.name.is_empty() { format!("Timer of {}", crate::sys::when::length_said(t.total)) } else { t.name.clone() }).unwrap_or_default(),
+        "event" => x.tell("event", super::config::get().clock_24h).sub,
+        "media" => a.quick.media.as_ref().map(|m| if m.artist.is_empty() { m.title.clone() } else { format!("{}\n{}", m.title, m.artist) }).unwrap_or_default(),
+        "in-use" => x.tell("in-use", true).sub,
+        _ => String::new(),
+    }
+}
+
+/// A click on one.
+pub fn part_click(id: &'static str) {
+    match id {
+        "codes" => super::extras::code_take(),
+        "timer" => super::quick::toggle_detail("timer"),
+        "media" => super::quick::toggle_animated(),
+        "in-use" => super::opening::uri(if with_app(|a| a.extras.in_use.mic.is_empty()).unwrap_or(false) { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }),
+        _ => super::calendar::toggle(),
+    }
+}
+
+fn idle_size(a: &App) -> (f32, f32) {
     // The Bar style: idle, the sheet is folded away under the bar (the bar shows the date and time itself).
-    (w, if super::config::get().bar_is_bar() { 0.0 } else { 26.0 })
+    (row_width(&parts(a)).min(WIN_W), if super::config::get().bar_is_bar() { 0.0 } else { 26.0 })
 }
 
 fn size_for(a: &App, s: &Show) -> (f32, f32) {
@@ -235,8 +367,13 @@ pub fn tick() {
     with_app(|a| {
         let (d, t) = clock();
         let m = format!("{d}{t}");
-        if m != a.island.minute {
+        // A timer or an event beside the clock: they change by themselves.
+        let row = parts(a);
+        if m != a.island.minute || row != a.island.row {
             a.island.minute = m;
+            if super::config::get().bar_is_bar() || (row_width(&row) - row_width(&a.island.row)).abs() > 0.5 {
+                gdi::invalidate(a.topbar.hwnd);
+            }
             if matches!(a.island.show, Show::Idle) {
                 let (w, h) = idle_size(a);
                 a.island.w.to(w, 300, Curve::Drawer);
@@ -256,6 +393,8 @@ pub fn refit() {
             a.island.h.to(h, 200, Curve::Drawer);
         }
         gdi::invalidate(a.island.hwnd);
+        // The bar keeps its place free.
+        gdi::invalidate(a.topbar.hwnd);
     });
 }
 
@@ -267,7 +406,9 @@ pub fn hidden(on: bool) {
 
 fn render(a: &mut App) {
     let hwnd = a.island.hwnd;
+    let row = parts(a);
     let is = &mut a.island;
+    is.row = row;
     let (w, h, k) = (is.w.value(), is.h.value(), is.content.value());
     let lv = is.level.value();
     let show = is.show.clone();
@@ -281,6 +422,8 @@ fn render(a: &mut App) {
     let moving = !is.w.done() || !is.h.done() || !is.content.done() || !is.level.done() || a.bar_reveal.moving();
     let a_bar_reveal = a.bar_reveal.value();
     let is = &mut a.island;
+    let row = std::mem::take(&mut is.row);
+    let mut hits = Vec::new();
     is.surf.draw(WIN_W, WIN_H, |c| {
         if bar && h < 1.0 {
             return;
@@ -302,8 +445,12 @@ fn render(a: &mut App) {
             c.ground(pill.x, pill.y, pill.w, pill.h, r);
             c.rrect_line(pill.x, pill.y, pill.w, pill.h, r, theme::border(), 1.0);
         }
-        c.with_clip(pill.x, pill.y, pill.w, pill.h, r, k, |c| draw_content(c, pill, &show, lv));
+        c.with_clip(pill.x, pill.y, pill.w, pill.h, r, k, |c| match &show {
+            Show::Idle => hits = draw_row(c, pill, &row),
+            s => draw_content(c, pill, s, lv),
+        });
     });
+    (is.row, is.hits) = (row, hits);
     let (sx, sy) = origin(&is.surf);
     let sx = sx + (is.dx * is.surf.scale) as i32;
     // Under the bar (over its border line), where the bar is now.
@@ -319,16 +466,10 @@ fn render(a: &mut App) {
     }
 }
 
-/// What a pill shows, drawn inside `pill` (the island, and the pop-up for volume, hints and notifications).
+/// What a pill shows when it is not idle, drawn inside `pill` (the island, and the pop-up for volume, hints and notifications).
 pub fn draw_content(c: &mut draw::Canvas, pill: R, show: &Show, lv: f32) {
     match show {
-            Show::Idle => {
-                let (d, t) = clock();
-                let (dw, tw) = (draw::measure(&d, &date_t()), draw::measure(&t, &time_t()));
-                let x = pill.cx() - (dw + tw + 10.0) / 2.0;
-                c.text(&d, x, pill.y, dw + 2.0, pill.h, &date_t());
-                c.text(&t, x + dw + 10.0, pill.y, tw + 2.0, pill.h, &time_t());
-            }
+            Show::Idle => {}
             Show::Level(kind, value) => {
                 let cy = pill.cy();
                 let ix = pill.x + 22.0;
@@ -392,6 +533,7 @@ thread_local! {
 }
 
 fn on_click(x: i32, y: i32, right: bool) {
+    let mut live = None;
     let what = with_app(|a| {
         let (dx, dy) = a.island.surf.dip(x, y);
         if !a.island.pill.contains(dx, dy) {
@@ -402,7 +544,11 @@ fn on_click(x: i32, y: i32, right: bool) {
                 NOTE.with(|n| *n.borrow_mut() = Some(it.clone()));
                 2
             }
-            Show::Idle if !right => 1,
+            Show::Idle if !right => {
+                live = a.island.hits.iter().find(|h| h.0.contains(dx, dy)).map(|h| h.1).filter(|id| *id != "clock");
+                1
+            }
+            Show::Idle => 3,
             _ => 0,
         }
     })
@@ -420,7 +566,16 @@ fn on_click(x: i32, y: i32, right: bool) {
             if let Some((h, r)) = at {
                 super::screens::anchor_at(h, r, false);
             }
-            super::calendar::toggle();
+            match live {
+                Some(id) => part_click(id),
+                None => super::calendar::toggle(),
+            }
+        }
+        3 => {
+            let at = with_app(|a| (a.topbar.hwnd, gdi::window_rect(a.island.hwnd)));
+            if let Some((h, r)) = at {
+                super::item_menu::for_item("island", super::screens::anchor_of(h, r, false));
+            }
         }
         2 => {
             // Its app comes forward and it goes; one with no app to open stays as it is.

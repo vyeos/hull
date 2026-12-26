@@ -750,6 +750,11 @@ pub fn on_agent(t: limits::Told) -> bool {
     true
 }
 
+/// Screenshot mode: a code waits.
+pub fn shot_code() {
+    with_app(|a| a.extras.code = Some(Code { code: "482 913".into(), from: "Studio".into(), until: Instant::now() + Duration::from_secs(600) }));
+}
+
 /// Screenshot mode: made-up readings, so that no picture shows real ones.
 pub fn shot() {
     let now = now();
