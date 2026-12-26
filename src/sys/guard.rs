@@ -77,7 +77,7 @@ pub fn run(args: &[String]) {
     }
 }
 
-fn give_back() {
+pub(super) fn give_back() {
     super::appbar::show_explorer_taskbar();
     super::shell_hide::restore_settings();
     super::shell_hide::release_osd();

@@ -27,6 +27,7 @@ pub mod notify;
 pub mod picture;
 pub mod plans;
 pub mod power;
+pub mod rollback;
 pub mod shell_hide;
 pub mod snap;
 pub mod startup;
