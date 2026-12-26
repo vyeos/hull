@@ -51,6 +51,8 @@ mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80..130
 clock_24h = true
 reduce_motion = false
+glass = 0                # 0..100: how much of the blurred wallpaper shows through panels and bars
+wallpaper_colours = false # true: background, text and accent come from the wallpaper
 
 [dock]
 auto_hide = false
@@ -68,6 +70,7 @@ right = []
 far_left = []            # items at the far ends of its edge
 far_right = []
 start_image = ""         # a PNG, JPEG, ICO or BMP
+attention = true         # light up the tile of an app that flashes for you
 shelf = "auto"           # holds dragged files: auto (its tile shows while needed) | always | off
 shelf_keep = false       # true: what is dragged out of it stays on it too
 pinned = []              # programs' paths, or Store apps' IDs ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
@@ -77,7 +80,8 @@ auto_hide = false
 hide_delay = 500
 instant = false
 edge = "top"             # top | bottom | left | right
-# Items: desktops, app, island, clock, search, media, tray, awake, control (the control centre), bell, and most of the control centre's controls
+# Items: desktops, app, island, clock, search, media, tray, awake, control (the control centre), bell, cpu, memory, disk,
+# network, weather, timer, event, todo, in-use, limits, and most of the control centre's controls
 left = ["desktops", "app"]
 center = ["island"]
 right = ["tray", "awake", "control", "bell"]
@@ -85,6 +89,25 @@ tray = "windows"         # windows (Windows' choice, the rest behind an arrow) |
 tray_show = []           # programs always on the bar, e.g. ["discord.exe"]
 tray_hide = []           # programs always behind the arrow
 tray_order = []          # the order tray icons were dragged into
+
+[items]
+sizes = ["cpu:l", "bell:s"]  # items in another size than they come in (s, m, l)
+
+[island]
+shows = ["timer", "event", "in-use", "codes", "shots", "agents"]  # and "media"
+
+[search]
+everywhere = true        # files on every disk Windows keeps an index of
+web = "google"           # google | duckduckgo | bing | brave | off
+
+[weather]
+place = ""               # empty: nobody is asked
+at = ""                  # where that is, filled in by Hull
+fahrenheit = false
+
+[calendar]
+calendars = []           # .ics files or https addresses, only read
+remind = 10              # minutes before an appointment; 0: never
 
 [popups]
 dnd = false              # do not disturb: notifications go quietly to the panel
@@ -126,13 +149,14 @@ banners = true
 osd = true
 ```
 
-The Settings window has six pages:
+The Settings window has seven pages:
 
 | Page | What is on it |
 |---|---|
 | Layout | A picture of the screen: click an item to choose where it goes, drag it along, across to the other bar, or to the middle to take it away. Below it, what can be added, then the settings of the dock or the top bar |
-| Look | Themes, colours, fonts, text size, corners, motion |
+| Look | Themes, colours (also from the wallpaper), glass, fonts, text size, corners, motion |
 | Control centre | Which controls it has, and where its button is |
+| Island and extras | What the island shows, the weather's place, calendars and reminders, what search finds |
 | Notifications | Do not disturb, where notifications and volume appear |
 | Shortcuts | The trackpad's taps and swipes, and every command's keys |
 | System | What Hull replaces, starting at sign-in, the clipboard, the colour picker, updates, the settings file |
@@ -145,7 +169,7 @@ The Settings window has six pages:
 - What needs a new start says so once, in a **bar along the bottom** with "Restart now".
 - **Keys**: Tab and the arrows go through everything, Space or Enter presses, left and right change a choice or a slider,
   Delete puts a setting back (or takes an item off), Ctrl+left and right move an item in the picture, Ctrl+Tab or
-  Ctrl+1 to 6 change the page, Esc leaves the search, then the window.
+  Ctrl+1 to 7 change the page, Esc leaves the search, then the window.
 
 **Updates** (Settings > System) are off at first, and Hull then goes online only when you press Check. With "Update
 automatically" on, Hull asks GitHub once a day for a newer release. Once nobody has touched the PC for five minutes and
@@ -153,25 +177,35 @@ nothing is full-screen, it downloads the installer, compares it with the release
 the bar are gone for a few seconds, then the new Hull starts. Only a Hull that its installer put there can do this, not the
 portable zip or your own build.
 
-`hull settings <page>` and `hull reset <page>` take the ids `layout`, `look`, `control`, `notifications`, `shortcuts` and
+Before the installer runs, Hull puts a copy of itself aside (`%LOCALAPPDATA%\Hull\previous`), which waits for the new one. If
+that does not come up within 45 seconds, or dies or hangs in its first 20, the copy puts the old Hull back and starts it.
+Settings then says so, and that version is not put in again by itself.
+
+`hull settings <page>` and `hull reset <page>` take the ids `layout`, `look`, `control`, `extras`, `notifications`, `shortcuts` and
 `system`; the earlier names (`appearance`, `dock`, `topbar`, `items`, `general`) still work.
 
 ## Themes
 
-Settings > Look, `#` in the search, or `hull theme <name>`. A theme sets the background, foreground, accent, fonts
-and corners together; change any of them afterwards and the mix is your own.
+Settings > Look, `#` in the search, or `hull theme <name>`. A theme sets the background, foreground, accent, fonts,
+corners and glass together; change any of them afterwards and the mix is your own.
 
 | Theme | Look |
 |---|---|
-| Studio | Near-black and indigo: Hull as it comes |
-| Harbour | Deep sea blue with a teal light |
-| Ember | Warm and dark, set in a book face |
-| Nocturne | Violet night, very round |
+| Studio | Graphite and indigo: Hull as it comes |
+| Wallpaper | The colours of your wallpaper, behind frosted glass |
+| Harbour | Deep water before dawn, with a cold light on it |
+| Nocturne | A violet night, round and a little see-through |
+| Ember | Charcoal with the last of the fire in it |
 | Phosphor | A green terminal, square |
 | Monolith | Black and white, nothing else |
-| Broadsheet | Newsprint and ink, square corners |
-| Orchard | Pale sage and leaf green |
-| Sorbet | Light, pink and soft all over |
+| Porcelain | Clean and light, with a clear blue |
+| Broadsheet | Newsprint and ink, set in a book face |
+| Sorbet | Pale rose and berry, soft all over |
+
+**Glass** is your wallpaper, blurred, behind every panel and bar: not what is on the windows under them, which would have to be
+taken from the screen at every moment. **Colours from my wallpaper** takes a background, a text colour and an accent from the
+picture, as light or dark as your apps are, and keeps text easy to read whatever the picture. Both follow the wallpaper when it
+changes. Solid-colour desktops have no picture, so there is no glass on them.
 
 A **backdrop** (Ink, Slate, Midnight, Void, Paper, Snow) changes only the background and foreground. Hull's logo takes
 the theme's corners too.
@@ -186,6 +220,59 @@ the theme's corners too.
   place to drop it.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock
   or bar that holds its button, also when a shortcut opened it, and the button closes it again.
+
+- **Sizes**: right-click an item, or click it in the picture in Settings. Small is a picture (with a ring for how full
+  something is), medium has the number, large has more: a graph, a name, a slider for the volume and the brightness, the
+  buttons of what plays. At the sides of the screen everything is small.
+
+## Items that tell something
+
+Nothing is read or asked for an item that is nowhere. Each opens its page of the control centre.
+
+| Item | What it tells |
+|---|---|
+| Processor, Memory, Disk space, Network | Read every two seconds while one of them shows. The page has a graph of two minutes and every disk |
+| Weather | From [Open-Meteo](https://open-meteo.com/), every half hour, once you name a town (Settings, or `weather Lisbon` in the search). It is told the place and nothing else |
+| Timer | `timer 25 tea` in the search, `hull timer 25 tea`, or its page. It goes on while the PC sleeps and while Hull starts again |
+| To-do list | `+ send the invoice` in the search. Kept in `%LOCALAPPDATA%\Hull\plans.json` |
+| Next event | Hull's own (`+ dentist tomorrow 15:00`) and those of calendars you add. The clock's calendar shows them by day |
+| Microphone and camera | Which programs use one of them now, as Windows itself notes it |
+| AI limits | How much of a plan is used (see below) |
+
+**Calendars** are only read, from an `.ics` file or an https address (Google Calendar: Settings, your calendar, "Secret address
+in iCal format"; Outlook and iCloud have the same). Repeating events and time zones are understood.
+
+## The island
+
+Beside the date and time it shows what matters now: a code to copy, a running timer, an appointment within half an hour, what
+uses the microphone or the camera, and what plays if you like. Two at most, the most pressing first; each can be clicked, and
+each can be switched off (Settings > Island and extras).
+
+- **Sign-in codes** are found in notifications on this PC, kept in memory for a minute, and written nowhere.
+- **Screenshots** taken with Win+Shift+S or Print Screen wait on a card under the bar for seven seconds. Drag it into any
+  window that takes a file, click it to draw (pen, marker, arrow, box; Ctrl+Z, Enter copies), or save it.
+
+## AI plan limits and coding agents
+
+What is on this PC already is read; Hull asks nobody and reads no key.
+
+- **Codex** writes its limits into its sessions, and Hull finds them there.
+- **Claude Code** gives them to its status line. In `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": { "type": "command", "command": "hull limits claude" },
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "hull agent" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "hull agent" }] }]
+  }
+}
+```
+
+  The two hooks have the island say when it is done or waits for you. For Codex, in `~/.codex/config.toml`:
+  `notify = ["hull", "agent"]`.
+- **Anything else** can write a file into `%LOCALAPPDATA%\Hull\limits`, such as
+  `{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200}]}`.
 
 ## Names and keys
 
@@ -219,6 +306,14 @@ the theme's corners too.
 Apps, and the files of your own folders. New ones, and ones that were renamed or deleted, are noticed as they come and go,
 with no restart: Windows says that something changed, and a few seconds later Hull looks again.
 
+Files anywhere else come from Windows' own index, a moment after you stop typing, below the rest. Which places it has is set in
+Windows' settings, under Searching Windows. The last row takes the words to the web in your browser; nothing is sent before
+you choose it. An address such as `github.com/vyeos` opens as one.
+
+**A right click** (or Shift+F10) on an app or a file: open, run as administrator, pin to the dock, show in folder, copy its
+path, uninstall. Uninstall asks once more and then starts the app's own uninstaller; when Hull is not sure which that is (and
+for Store apps) it opens Windows' list of apps.
+
 ## Search prefixes
 
 | Type | To search |
@@ -230,6 +325,7 @@ with no restart: Windows says that something changed, and a few seconds later Hu
 | `,` | Windows' settings and Hull's |
 | `;` | The clipboard history: Enter pastes, Shift+Enter pastes plain text, Ctrl+C only copies |
 | `#` | Themes |
+| `+` | Something to do, or an appointment: `+ dentist tomorrow 15:00` |
 | `?` | This list |
 
 ## Shortcuts and the trackpad
@@ -262,6 +358,12 @@ hull help wifi                        # one of them, with examples
 hull theme harbour
 hull set dock.edge left               # any line of hull.toml; `hull get` lists them
 hull items add clock dock.far_right
+hull items size cpu l
+hull timer 25 tea
+hull todo add Send the invoice
+hull event add dentist tomorrow 15:00
+hull weather Lisbon
+hull brightness 60 dell              # an external screen, by its name
 hull keys set calendar Win+C
 hull run overview                     # any of Hull's commands; `hull run` lists them
 hull notify "Build finished" "0 errors" --app Cargo
@@ -405,7 +507,9 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   A browser's profiles share its tile; a site installed as an app has its own.
 - **Window previews** (`[dock] previews`): rest on a tile for a quarter of a second and the window's live picture rises
   above it; the next tile's shows at once. With the pointer on a picture, it is lit and its window shows at full size
-  where it is, until the pointer leaves. Click it to go to the window, × or a middle click closes it.
+  where it is, until the pointer leaves. Click it to go to the window, × or a middle click closes it. Drag a picture off the
+  card and its window moves to where you let go, on another screen too; Esc gives up.
+- **An app that wants your attention** (`[dock] attention`) has its tile lit in amber until you go to it.
 - **The battery** (the bar's and the dock's button, the control centre) is green while plugged in, with a bolt while it
   charges; on battery it is white above 20%, yellow from 20% to 10% and red below.
 - **What you start opens in front**, with the keyboard, also when it takes a while (up to 20 seconds). If you go to
@@ -488,7 +592,8 @@ to the bar (`notifications = "top"`), or as a card in a corner (`"top-right"`, `
   (when Snipping Tool saved it to the Screenshots folder; else Snipping Tool alone). The notification centre opens under the bell (top right), scrolls with the wheel, by dragging,
   by its scroll bar, and with PgUp/PgDn/Home/End.
 - **The clock** (or the island, when it shows nothing) opens a month calendar under it. ‹ › or the wheel change the
-  month, the month's name goes back to today, and Esc closes it. The week starts on the day Windows' region settings
+  month, the month's name goes back to today, and Esc closes it. Days with something on have a dot; click one to see it
+  below, and the + to add something. The week starts on the day Windows' region settings
   say.
 - **Tray icons** take a click, a double click and a right click as on Windows' taskbar. While a menu or panel an icon
   opened is showing, the dock or the bar (and the arrow's panel) stays out. Explorer's own old battery, sound and network
@@ -515,6 +620,12 @@ itself, so Windows' pill still showed over Hull's. While Hull shows its own pop-
 pill then never shows, and the volume and brightness still change. It is put back when Hull stops, and by the guard after
 a crash. The method comes from the Windhawk mod "hide-volume-brightness-osd". RustyFiles does not hide this pop-up.
 
+## Brightness of other screens
+
+A laptop's own screen is dimmed through Windows, external ones over their cable (DDC/CI), and one in HDR by the white level of
+its desktop. With several, the button beside the slider lists them. A monitor takes a moment to answer, so they are asked only
+when the control centre opens or when the item is on the bar. Some have DDC/CI switched off in their own menu.
+
 ## More than one screen
 
 Written, not yet tried on a second screen (this machine has one).
@@ -535,7 +646,7 @@ strip at its edge instead of polling the mouse. Every panel is drawn once, unsee
 and the memory they need, about 60 MB in all, is kept from being paged out while Hull is idle (`ui/idle.rs`), so the first
 click after a long while is answered as fast as any other. `hull selftest speed` measures it. Measured idle (15 Dec 2026, nobody at the PC): 5 to 7 million cycles a second, about 0.3% of one core.
 
-A guard process (`hull --guard`, started by Hull) waits for Hull to end. If it did not end cleanly, the guard brings back
+A guard process (`hull --guard`, started by Hull, but not as its child: "End process tree" does not reach it) waits for Hull to end. If it did not end cleanly, the guard brings back
 Explorer's taskbar, the work area and the snap settings; after a crash at least a minute in, it starts Hull again once.
 
 ## What take-over hides, and what replaces it
@@ -551,7 +662,7 @@ Explorer keeps running hidden (Store apps need it on Windows Home). Beside it, t
 | Task View (Win+Tab) | Hull's Task View: live previews, the virtual desktops, close buttons |
 | Quick-link menu (Win+X) | Hull's menu, also on a right click of the dock's start button. Windows' letters work (shown at the right): Win+X, U, R restarts. Hull settings (H) and Quit Hull (Q), which brings Windows' taskbar back, are at its end |
 | Search (Win+S) | The search palette |
-| Alt+Tab | Hull's switcher, now with live previews (DWM thumbnails) |
+| Alt+Tab | Hull's switcher, with live previews (DWM thumbnails). While it is open: letters narrow it, 1 to 9 go to a card, Delete closes the chosen window. What is typed goes nowhere else, not even to the log |
 
 Still Windows': Win+Shift chords (Win+Shift+S snips), Widgets (Win+W), virtual desktop switching itself, File Explorer windows.
 
