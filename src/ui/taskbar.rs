@@ -738,7 +738,7 @@ fn render_view(a: &mut App, vi: usize) {
         _ => None,
     };
     let (dh, dp) = (item(a.taskbar.views[vi].hover), item(a.taskbar.views[vi].pressed));
-    let ictx = super::topbar::item_ctx(a, dh, dp, true);
+    let mut ictx = super::topbar::item_ctx(a, dh, dp, true);
     let target = super::itemdrag::target();
     let shelf = super::shelf::tile(a);
     let tb = &mut a.taskbar;
@@ -775,6 +775,14 @@ fn render_view(a: &mut App, vi: usize) {
         if vert { m.cx() } else { m.cy() }
     };
     let fg = sys::tasks::front();
+    // Items give way before the apps get too small.
+    for step in 0..3 {
+        ictx.squeeze = step;
+        let w: f32 = [&cfg.dock_left, &cfg.dock_right, &cfg.dock_far_left, &cfg.dock_far_right].into_iter().map(|z| super::topbar::row_width(z, &ictx)).filter(|w| *w > 0.0).map(|w| w + 20.0).sum();
+        if w + tile_max + shown.len() as f32 * (tile_max * 0.75 + GAP) + 40.0 <= len {
+            break;
+        }
+    }
     let lw = super::topbar::row_width(&cfg.dock_left, &ictx);
     let rw = super::topbar::row_width(&cfg.dock_right, &ictx);
     let flw = super::topbar::row_width(&cfg.dock_far_left, &ictx);

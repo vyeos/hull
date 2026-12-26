@@ -540,6 +540,8 @@ pub struct Ctx {
     media: Option<sys::media::Now>,
     launcher_open: bool,
     clock: String,
+    /// How far items give way because there is no room for them (0 to 2).
+    pub squeeze: u8,
     island_w: f32,
     /// What the island shows beside the date and time.
     island: Vec<super::island::Part>,
@@ -567,7 +569,20 @@ impl Ctx {
     /// An item's size. A side edge has no room for words: what an item says there stands under its picture.
     fn size(&self, item: &str) -> Size {
         let s = self.cfg.item_size(item);
-        if self.vertical() && s == Size::Large { Size::Medium } else { s }
+        // Where not everything has room, all give way a little: first what is large, then what is medium.
+        let most = match self.squeeze {
+            0 if !self.vertical() => return s,
+            0 | 1 => Size::Medium,
+            _ => Size::Small,
+        };
+        let has = config::sizes_of(item);
+        match (s, most) {
+            (Size::Large, Size::Medium) | (Size::Medium, Size::Small) if has.contains(&most) => most,
+            (Size::Large, Size::Small) => [Size::Small, Size::Medium].into_iter().find(|s| has.contains(s)).unwrap_or(s),
+            // A side edge has no room for the large ones, whatever else they come in.
+            (Size::Large, _) if self.vertical() => Size::Medium,
+            _ => s,
+        }
     }
 
     fn tell(&self, id: &str) -> Option<&Tell> {
@@ -1199,6 +1214,7 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         media: a.quick.media.clone(),
         launcher_open: a.launcher.open,
         clock,
+        squeeze: 0,
         island_w,
         island,
         tray_drop: tb.tray_drop,
@@ -1241,6 +1257,12 @@ pub fn draw_row(c: &mut draw::Canvas, items: &[String], x: f32, cc: f32, cx: &Ct
     out
 }
 
+/// Whether the three parts of a bar (their lengths) leave each other alone, the middle one in the middle. Pure.
+fn fits(left: f32, middle: f32, right: f32, width: f32) -> bool {
+    let end = |w: f32| if w > 0.0 { w + 6.0 + RUN_GAP } else { 0.0 };
+    if middle > 0.0 { end(left).max(end(right)) <= (width - middle) / 2.0 } else { end(left) + end(right) <= width }
+}
+
 fn render_view(a: &mut App, vi: usize) {
     let cfg = config::get();
     let reveal = a.bar_reveal.value();
@@ -1254,7 +1276,7 @@ fn render_view(a: &mut App, vi: usize) {
         }
     }
     let (hv, pr) = (a.topbar.views[vi].hover, a.topbar.views[vi].pressed);
-    let ctx = item_ctx(a, hv, pr, false);
+    let mut ctx = item_ctx(a, hv, pr, false);
     let target = super::itemdrag::target();
     let tb = &a.topbar;
     let moving = !tb.desk_x.done() || !tb.arrow.done() || reveal_moving;
@@ -1266,6 +1288,17 @@ fn render_view(a: &mut App, vi: usize) {
     // Its length along the edge.
     let width = if vert { rest.bottom - rest.top } else { rest.right - rest.left } as f32 / scale;
     let zones = [cfg.left.clone(), cfg.center.clone(), cfg.right.clone()];
+    for step in 0..3 {
+        ctx.squeeze = step;
+        let long = |items: &Vec<String>| {
+            let sized: Vec<(&str, f32)> = items.iter().map(|i| (i.as_str(), width_of(i, &ctx))).filter(|(_, w)| *w > 0.0).collect();
+            let runs = runs(&sized, cfg.bar_is_bar());
+            runs.iter().map(|r| r.width).sum::<f32>() + RUN_GAP * runs.len().saturating_sub(1) as f32
+        };
+        if fits(long(&zones[0]), long(&zones[1]), long(&zones[2]), width) {
+            break;
+        }
+    }
     let mut hits = Vec::new();
     let mut slots: Vec<(usize, usize, R)> = Vec::new();
     let mut island_x = None;
@@ -2348,6 +2381,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_a_bar_keep_off_each_other() {
+        assert!(fits(300.0, 200.0, 300.0, 1000.0));
+        assert!(!fits(420.0, 200.0, 0.0, 1000.0), "into the middle");
+        assert!(!fits(0.0, 200.0, 420.0, 1000.0));
+        assert!(fits(500.0, 0.0, 400.0, 1000.0) && !fits(600.0, 0.0, 420.0, 1000.0), "nothing in the middle");
+    }
 
     #[test]
     fn what_a_charge_means() {

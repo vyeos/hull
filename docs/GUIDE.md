@@ -223,7 +223,8 @@ the theme's corners too.
 
 - **Sizes**: right-click an item, or click it in the picture in Settings. Small is a picture (with a ring for how full
   something is), medium has the number, large has more: a graph, a name, a slider for the volume and the brightness, the
-  buttons of what plays. At the sides of the screen everything is small.
+  buttons of what plays. At the sides of the screen nothing is large, and where a bar is too short for
+  everything on it, large items become medium and then small until they fit.
 
 ## Items that tell something
 
