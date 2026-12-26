@@ -115,19 +115,21 @@ thread_local! {
 
 /// Whether what is on the clipboard was put there by whoever takes screenshots. Asked for its program only, not for what it is.
 fn from_a_screenshot() -> bool {
+    // Pressed since the clipboard last changed. Asked every time, so that a press of long ago is not taken for this one.
+    let print_screen = unsafe { GetAsyncKeyState(0x2C) } != 0;
     match clip::owner() {
         Some(h) => {
             let exe = util::process_path(util::window_pid(h)).unwrap_or_default().to_lowercase();
             ["snippingtool.exe", "screenclippinghost.exe", "screensketch.exe"].contains(&util::file_name(&exe))
         }
         // Print Screen itself: nobody's, and the key was just pressed.
-        None => unsafe { GetAsyncKeyState(0x2C) != 0 },
+        None => print_screen,
     }
 }
 
 /// The clipboard changed.
 pub fn on_update() {
-    if !config::get().island_shows("shots") || !from_a_screenshot() {
+    if !from_a_screenshot() || !config::get().island_shows("shots") {
         return;
     }
     LAST.with(|l| *l.borrow_mut() = Some(Instant::now()));
