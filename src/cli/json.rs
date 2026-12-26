@@ -21,6 +21,21 @@ impl J {
         v.map(f).unwrap_or(J::Null)
     }
 
+    /// The value under a name (None: not an object, or it has none; null counts as none).
+    pub fn get(&self, key: &str) -> Option<&J> {
+        let J::O(v) = self else { return None };
+        v.iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| **v != J::Null)
+    }
+    pub fn num(&self) -> Option<f64> {
+        if let J::N(n) = self { Some(*n) } else { None }
+    }
+    pub fn str(&self) -> Option<&str> {
+        if let J::S(s) = self { Some(s) } else { None }
+    }
+    pub fn list(&self) -> &[J] {
+        if let J::A(v) = self { v } else { &[] }
+    }
+
     /// Reads JSON (what `J` writes; enough of the rest). None when it is not JSON.
     pub fn parse(s: &str) -> Option<J> {
         let c: Vec<char> = s.chars().collect();
@@ -53,9 +68,17 @@ fn text(c: &[char], i: &mut usize) -> Option<String> {
                     't' => out.push('\t'),
                     'r' => out.push('\r'),
                     'u' => {
-                        let h: String = c.get(*i + 1..*i + 5)?.iter().collect();
-                        out.push(char::from_u32(u32::from_str_radix(&h, 16).ok()?).unwrap_or('\u{fffd}'));
+                        let four = |at: usize| u32::from_str_radix(&c.get(at..at + 4)?.iter().collect::<String>(), 16).ok();
+                        let mut n = four(*i + 1)?;
                         *i += 4;
+                        // One past the first 65,536 comes as two.
+                        if (0xD800..0xDC00).contains(&n) && c.get(*i + 1) == Some(&'\\') && c.get(*i + 2) == Some(&'u') {
+                            if let Some(low) = four(*i + 3).filter(|l| (0xDC00..0xE000).contains(l)) {
+                                n = 0x10000 + ((n - 0xD800) << 10) + (low - 0xDC00);
+                                *i += 6;
+                            }
+                        }
+                        out.push(char::from_u32(n).unwrap_or('\u{fffd}'));
                     }
                     x => out.push(*x),
                 }

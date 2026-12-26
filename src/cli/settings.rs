@@ -310,6 +310,16 @@ pub fn items(cx: &Cx, a: &[&str]) -> Res {
             let at = a.get(3).and_then(|s| s.parse::<usize>().ok()).map(|n| n.saturating_sub(1)).unwrap_or(usize::MAX);
             save(|c| c.place_item(it, Some((z, at))));
         }
+        Some("size") => {
+            let it = item(1)?;
+            let has = config::sizes_of(it);
+            let s = a.get(2).map(|s| s.to_lowercase()).unwrap_or_default();
+            let of = |x: &config::Size| SIZES.iter().find(|y| y.0 == *x).map(|y| y.1).unwrap_or("");
+            let Some(size) = has.iter().find(|x| of(x) == s) else {
+                return Err(if has.len() < 2 { format!("{} has one size", config::item_name(it)).into() } else { Fail::Usage(format!("{} comes in {}", config::item_name(it), has.iter().map(of).collect::<Vec<_>>().join(", "))) });
+            };
+            save(|c| c.set_item_size(it, *size));
+        }
         Some("remove") => {
             let it = item(1)?;
             save(|c| c.place_item(it, None));
@@ -320,7 +330,7 @@ pub fn items(cx: &Cx, a: &[&str]) -> Res {
     let of = |id: &str| c.zone_of(id).map(|z| PLACES[z]);
     let mut text: Vec<String> = PLACES.iter().enumerate().map(|(z, p)| format!("{p:<14} {}", if c.zone(z).is_empty() { "-".into() } else { c.zone(z).iter().map(|i| config::item_name(i)).collect::<Vec<_>>().join(", ") })).collect();
     text.push(format!("{:<14} {}", "not shown", BAR_ITEMS.iter().map(|b| b.0).filter(|i| of(i).is_none()).map(config::item_name).collect::<Vec<_>>().join(", ")));
-    cx.say(J::A(BAR_ITEMS.iter().map(|(id, label)| J::obj([("id", J::s(config::item_name(id))), ("label", J::s(*label)), ("place", J::opt(of(id), J::s))])).collect()), text.join("\n"));
+    cx.say(J::A(BAR_ITEMS.iter().map(|(id, label)| J::obj([("id", J::s(config::item_name(id))), ("label", J::s(*label)), ("place", J::opt(of(id), J::s)), ("size", J::s(SIZES.iter().find(|y| y.0 == c.item_size(id)).map(|y| y.1).unwrap_or("")))])).collect()), text.join("\n"));
     Ok(())
 }
 

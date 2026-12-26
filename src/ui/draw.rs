@@ -149,7 +149,9 @@ pub mod theme {
 
 /// Applies the look from the settings: colours, fonts and text size (fonts are picked again on the next draw).
 pub fn set_look(c: &crate::ui::config::Config) {
-    theme::set(c.background, c.foreground);
+    let (bg, fg, _) = crate::ui::config::colours(c);
+    theme::set(bg, fg);
+    GLASS.store(c.glass.min(100), std::sync::atomic::Ordering::Relaxed);
     CORNERS.store((crate::ui::looks::corner_scale(&c.corners) * 100.0) as u32, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut f) = FONTS.lock() {
         *f = (c.font.clone(), c.mono_font.clone());
@@ -160,6 +162,27 @@ pub fn set_look(c: &crate::ui::config::Config) {
 
 static FONTS: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
 static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+/// How much of the wallpaper is seen through the ground of panels and bars, 0 to 100 (`[look] glass`), and its blurred copy.
+static GLASS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GLASS_PICTURE: std::sync::Mutex<Option<std::sync::Arc<crate::sys::image::Image>>> = std::sync::Mutex::new(None);
+
+pub fn set_glass_picture(p: Option<std::sync::Arc<crate::sys::image::Image>>) {
+    if let Ok(mut g) = GLASS_PICTURE.lock() {
+        *g = p;
+    }
+}
+
+/// The picture behind the glass, and how solid the colour over it is: never so little that text on it is hard to read. None: no
+/// glass now.
+fn glass() -> Option<(std::sync::Arc<crate::sys::image::Image>, f32)> {
+    let g = GLASS.load(std::sync::atomic::Ordering::Relaxed);
+    if g == 0 {
+        return None;
+    }
+    let p = GLASS_PICTURE.lock().ok()?.clone()?;
+    Some((p, 1.0 - g as f32 / 100.0 * 0.42))
+}
+
 /// How round corners are, in percent of how they are drawn (see `looks`).
 static CORNERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
@@ -504,6 +527,14 @@ pub mod icon {
     pub const CONTRAST: &str = "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 4v16 F:M12 4a8 8 0 0 1 0 16z";
     pub const LOCK: &str = "M7.5 10.5h9a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18v-5a2.5 2.5 0 0 1 2.5-2.5z M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5";
     pub const POWER: &str = "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0";
+    pub const MARKER: &str = "M14.5 4.5l5 5L11 18H6v-5z M6 18l-2 2.5 M4 21h16";
+    pub const ARROW: &str = "M5 19L19 5 M10 5h9v9";
+    pub const SQUARE: &str = "M5.5 5.5h13v13h-13z";
+    pub const SAVE: &str = "M12 4v11 M7.5 11l4.5 4.500 4.500-4.500 M5 19.500h14";
+    pub const SIZE_S: &str = "M9.5 8.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z";
+    pub const SIZE_M: &str = "M6 8h12a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 6 8z";
+    pub const SIZE_L: &str = "M4 5.5h16A1.5 1.5 0 0 1 21.5 7v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 17V7A1.5 1.5 0 0 1 4 5.5z";
+    pub const MUSIC: &str = "M9 18V5.5l10-2V16 M4 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M14 16a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0";
     pub const SLIDERS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
     pub const SEARCH: &str = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0 M20 20l-4.2-4.2";
     pub const PLAY: &str = "F:M8 5.2c0-.9 1-1.5 1.8-1l10 6.8c.7.5.7 1.5 0 2l-10 6.8c-.8.5-1.8-.1-1.8-1z";
@@ -570,6 +601,26 @@ pub mod icon {
     /// The colour picker.
     pub const DROPPER: &str = "M12.9 7.7l3.4-3.4a2.4 2.4 0 0 1 3.4 3.4l-3.4 3.4 M11.3 6.1l6.6 6.6 M13.2 8L5.8 15.4a2.6 2.6 0 0 0-.8 1.9V19h1.700a2.6 2.6 0 0 0 1.9-.8L16 10.800 M5 19l-1.400 1.400";
     pub const SHELF: &str = "M4 13.5h4l1.5 2.500h5L16 13.500h4V17a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17z M12 3.500v7.500 M8.800 8l3.200 3.200L15.200 8";
+    pub const CPU: &str = "M8 6.500h8a1.500 1.500 0 0 1 1.500 1.500v8a1.500 1.500 0 0 1-1.500 1.500H8A1.500 1.500 0 0 1 6.500 16V8A1.500 1.500 0 0 1 8 6.500z M10 10h4v4h-4z M9.500 3.500v3M14.500 3.500v3M9.500 17.500v3M14.500 17.500v3M3.500 9.500h3M3.500 14.500h3M17.500 9.500h3M17.500 14.500h3";
+    pub const MEMORY: &str = "M4 7.500h16v7.500H4z M7.500 10v2.500M10.500 10v2.500M13.500 10v2.500M16.500 10v2.500 M6 15v2.500M10 15v2.500M14 15v2.500M18 15v2.500";
+    pub const DISK: &str = "M6.800 5.500h10.400L20 13v4a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 17v-4z M4 13h16 M16.500 15.800v.01 M7.500 15.800h4";
+    pub const TRAFFIC: &str = "M8.500 5v14M8.500 19l-3.500-3.500M8.500 19l3.500-3.500 M15.500 19V5M15.500 5L12 8.500M15.500 5L19 8.500";
+    pub const TIMER: &str = "M5 13.500a7 7 0 1 0 14 0a7 7 0 1 0-14 0 M12 10v3.500l2 1.500 M9.800 3.500h4.400M12 3.500v3";
+    pub const TODO: &str = "M4 6.500l1.500 1.500L8 5 M4 16.500l1.500 1.500L8 15 M11.500 7H20M11.500 17H20";
+    pub const CALENDAR: &str = "M6 5.500h12A1.500 1.500 0 0 1 19.500 7v11.500A1.500 1.500 0 0 1 18 20H6a1.500 1.500 0 0 1-1.500-1.500V7A1.500 1.500 0 0 1 6 5.500z M4.500 10h15 M8.500 3.500v3.500M15.500 3.500v3.500";
+    pub const CAMERA: &str = "M4.500 7h9A1.500 1.500 0 0 1 15 8.500v7a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 3 15.500v-7A1.500 1.500 0 0 1 4.500 7z M15 11l5.500-3v8L15 13";
+    pub const GAUGE: &str = "M4.700 17.500a8.500 8.500 0 1 1 14.600 0 M12 13.500l3.500-4.500 F:M10.700 13.700a1.300 1.300 0 1 0 2.600 0a1.300 1.300 0 1 0-2.600 0z";
+    pub const KEY: &str = "M4 15.500a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M10.800 12.700L19.500 4 M16 7.500l2.500 2.500 M13.500 10l1.800 1.800";
+    pub const AGENT: &str = "M7 8.500h10A2.500 2.500 0 0 1 19.500 11v6a2.500 2.500 0 0 1-2.500 2.500H7A2.500 2.500 0 0 1 4.500 17v-6A2.500 2.500 0 0 1 7 8.500z M12 8.500V5 M9 13v1.500M15 13v1.500 F:M10.800 4a1.200 1.200 0 1 0 2.400 0a1.200 1.200 0 1 0-2.400 0z";
+    pub const GLOBE: &str = "M3.500 12a8.500 8.500 0 1 0 17 0a8.500 8.500 0 1 0-17 0 M3.500 12h17 M12 3.500c2.500 2.500 3.500 5.300 3.500 8.500s-1 6-3.500 8.500c-2.500-2.500-3.500-5.300-3.500-8.500s1-6 3.500-8.500z";
+    pub const SHIELD: &str = "M12 3.500l7 2.500v5.500c0 4.300-2.800 7.300-7 9-4.200-1.700-7-4.700-7-9V6z";
+    pub const MOON: &str = "M19.500 14A7.800 7.800 0 0 1 10 4.500 7.800 7.800 0 1 0 19.500 14z";
+    pub const CLOUD: &str = "M7.500 18.500h9.700a3.800 3.800 0 0 0 .6-7.550 5.800 5.800 0 0 0-11.300 1.050A3.300 3.300 0 0 0 7.500 18.500z";
+    pub const CLOUD_SUN: &str = "M9.500 19h7.700a3.300 3.300 0 0 0 .5-6.560 5 5 0 0 0-9.700.9A2.850 2.850 0 0 0 9.500 19z M5.700 12.300a4 4 0 0 1 5.700-5.200 M8.700 2.500v1.500M3.300 4.600l1.100 1.100M1.500 10h1.500";
+    pub const FOG: &str = "M7.500 13.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 13.500z M5 17h14M8 20.500h8";
+    pub const RAIN: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M8.500 17.500l-1 3M12.500 17.500l-1 3M16.500 17.500l-1 3";
+    pub const SNOW: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M8 18v.01M12 18v.01M16 18v.01M10 21v.01M14 21v.01";
+    pub const STORM: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M13 13.500l-3 4h3.500l-2.500 4";
     pub const DOCK: &str = "M3.5 15.5h17a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M6 9.5h3.5V13H6z M10.25 9.5h3.5V13h-3.5z M14.5 9.5H18V13h-3.5z";
     pub const BAR: &str = "M3.5 4.5h17a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z M5 11h14v9H5z";
 }
@@ -781,14 +832,17 @@ const UNUSED: u32 = 200;
 
 struct Copied<T> {
     of: Option<Trace>,
-    /// The drawing it was last part of.
+    /// The window that showed it last, and the drawing of that window it was part of.
+    by: isize,
     used: u32,
     copy: T,
 }
 
-/// The drawing copies of the pictures a window shows. One goes when nobody has its picture any more (its window closed, the
-/// tray icon changed), or when it has not been shown for a while.
+/// The drawing copies of the pictures that show, one for all of Hull's windows. One goes when nobody has its picture any more
+/// (its window closed, the tray icon changed), or when the window that had it last has not shown it for a while.
 struct Copies<T> {
+    /// The window being drawn, and how many times it was.
+    by: isize,
     now: u32,
     all: HashMap<Of, Copied<T>>,
 }
@@ -797,25 +851,25 @@ type Bitmaps = Copies<ID2D1Bitmap>;
 
 impl<T> Default for Copies<T> {
     fn default() -> Self {
-        Copies { now: 0, all: HashMap::new() }
+        Copies { by: 0, now: 0, all: HashMap::new() }
     }
 }
 
 impl<T: Clone> Copies<T> {
     fn get(&mut self, of: Of, trace: impl FnOnce() -> Option<Trace>, make: impl FnOnce() -> Option<T>) -> Option<T> {
         if let Some(c) = self.all.get_mut(&of) {
-            c.used = self.now;
+            (c.by, c.used) = (self.by, self.now);
             return Some(c.copy.clone());
         }
         let copy = make()?;
-        self.all.insert(of, Copied { of: trace(), used: self.now, copy: copy.clone() });
+        self.all.insert(of, Copied { of: trace(), by: self.by, used: self.now, copy: copy.clone() });
         Some(copy)
     }
 
     /// A drawing is done: what is not needed any more goes.
     fn drawn(&mut self) {
-        let now = self.now;
-        self.all.retain(|_, c| c.of.as_ref().is_none_or(Trace::alive) && now.wrapping_sub(c.used) < UNUSED);
+        let (by, now) = (self.by, self.now);
+        self.all.retain(|_, c| c.of.as_ref().is_none_or(Trace::alive) && (c.by != by || now.wrapping_sub(c.used) < UNUSED));
         self.now = now.wrapping_add(1);
     }
 
@@ -823,12 +877,57 @@ impl<T: Clone> Copies<T> {
         self.all.remove(&of);
     }
 
-    fn clear(&mut self) {
-        self.all.clear();
+    /// A window has closed: what it alone showed goes.
+    fn closed(&mut self, by: isize) {
+        self.all.retain(|_, c| c.by != by);
     }
 }
 
-/// A layered window's off-screen picture and the Direct2D target bound to it.
+/// What Hull draws with: one for all windows of a thread, bound to the picture of the one being drawn. Each window had one of
+/// its own once, and Direct2D keeps a buffer as large as the window in each.
+struct Brushes {
+    rt: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
+    layer: Option<ID2D1Layer>,
+    bitmaps: Bitmaps,
+    /// The largest picture drawn with it, in pixels.
+    most: i64,
+}
+
+/// Beyond this, a target goes with the window it was used for (Task View): its buffer stays as large as it once was.
+const LARGE: i64 = 1_200_000;
+
+thread_local! {
+    static BRUSHES: RefCell<Option<Brushes>> = const { RefCell::new(None) };
+}
+
+impl Brushes {
+    fn make() -> Option<Brushes> {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: ON_THE_CPU,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        unsafe {
+            let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Some(Brushes { brush: rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok()?, layer: rt.CreateLayer(None).ok(), rt, bitmaps: Bitmaps::default(), most: 0 })
+        }
+    }
+
+    fn with(f: impl FnOnce(&mut Bitmaps)) {
+        BRUSHES.with(|b| {
+            if let Some(b) = b.borrow_mut().as_mut() {
+                f(&mut b.bitmaps);
+            }
+        });
+    }
+}
+
+/// A layered window's off-screen picture, which Hull draws and hands to Windows.
 pub struct Surface {
     pub hwnd: HWND,
     /// Picture size in pixels.
@@ -839,10 +938,12 @@ pub struct Surface {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    rt: Option<ID2D1DCRenderTarget>,
-    brush: Option<ID2D1SolidColorBrush>,
-    bitmaps: Bitmaps,
-    layer: Option<ID2D1Layer>,
+    /// How many times it was drawn, and when last.
+    drawings: u32,
+    drew: std::time::Instant,
+    /// Where it was last shown (screen pixels), and where that was when it was drawn: the glass shows the wallpaper there.
+    at: (i32, i32),
+    drawn_at: (i32, i32),
 }
 
 impl Surface {
@@ -856,22 +957,20 @@ impl Surface {
             bmp: HBITMAP::default(),
             old: HGDIOBJ::default(),
             bits: std::ptr::null_mut(),
-            rt: None,
-            brush: None,
-            bitmaps: Bitmaps::default(),
-            layer: None,
+            drawings: 0,
+            drew: std::time::Instant::now(),
+            at: (0, 0),
+            drawn_at: (0, 0),
         }
     }
 
     fn ensure(&mut self, w: i32, h: i32) -> bool {
         let scale = super::gdi::dpi(self.hwnd) as f32 / 96.0;
-        if scale != self.scale {
-            self.scale = scale;
-            self.drop_target();
-        }
+        self.scale = scale;
         if w == self.w && h == self.h && !self.bmp.is_invalid() {
             return true;
         }
+        LAST.with(|l| l.borrow_mut().remove(&(self.hwnd.0 as isize)));
         unsafe {
             if !self.bmp.is_invalid() {
                 SelectObject(self.dc, self.old);
@@ -904,16 +1003,19 @@ impl Surface {
         true
     }
 
-    /// Lets go of the picture and its drawing target (a big window that has closed); the next draw makes them again.
-    pub fn release(&mut self) {
-        self.drop_target();
-        self.rest();
+    /// Lets go of the picture and the copies only it showed (a window that has closed); the next draw makes them again. After a
+    /// large one the drawing target goes too.
+    pub fn rest(&mut self) {
+        Brushes::with(|b| b.closed(self.hwnd.0 as isize));
+        let large = self.w as i64 * self.h as i64 > LARGE;
+        self.let_go();
+        if large {
+            BRUSHES.with(|b| drop(b.borrow_mut().take_if(|b| b.most > LARGE)));
+        }
     }
 
-    /// Lets go of the picture alone, which is nearly all of the memory (a panel that has closed). The drawing target
-    /// stays: it is what takes time to make, and the panel has to be there at the next click.
-    pub fn rest(&mut self) {
-        self.bitmaps.clear();
+    /// Lets go of the picture alone. What Windows was handed stays on the screen.
+    fn let_go(&mut self) {
         unsafe {
             if !self.bmp.is_invalid() {
                 SelectObject(self.dc, self.old);
@@ -927,37 +1029,17 @@ impl Surface {
         LAST.with(|l| l.borrow_mut().remove(&(self.hwnd.0 as isize)));
     }
 
+    /// For what is always on the screen and seldom changes (the bar, the dock, the island): once it has been still for a
+    /// while its picture goes, which Windows has a copy of. Making one again takes a small part of a drawing.
+    pub fn rest_when_still(&mut self) {
+        if !self.bmp.is_invalid() && self.drew.elapsed().as_secs() >= 5 {
+            self.let_go();
+        }
+    }
+
     /// Lets go of the drawing copy of one picture (a big one that shows no more).
     pub fn forget_image(&mut self, img: &crate::sys::image::Image) {
-        self.bitmaps.forget(Of::Image(img.id));
-    }
-
-    fn drop_target(&mut self) {
-        self.rt = None;
-        self.brush = None;
-        self.layer = None;
-        self.bitmaps.clear();
-    }
-
-    fn target(&mut self) -> Option<ID2D1DCRenderTarget> {
-        if self.rt.is_none() {
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: ON_THE_CPU,
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0 * self.scale,
-                dpiY: 96.0 * self.scale,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            };
-            unsafe {
-                let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                self.brush = rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok();
-                self.layer = rt.CreateLayer(None).ok();
-                self.rt = Some(rt);
-            }
-        }
-        self.rt.clone()
+        Brushes::with(|b| b.forget(Of::Image(img.id)));
     }
 
     /// Paints a `w` x `h` DIP picture.
@@ -966,23 +1048,30 @@ impl Surface {
         if !self.ensure(pw, ph) {
             return;
         }
-        let Some(rt) = self.target() else { return };
-        let Some(brush) = self.brush.clone() else { return };
-        unsafe {
+        // Taken while it is in use: a drawing within a drawing makes one of its own.
+        let Some(mut b) = BRUSHES.with(|b| b.borrow_mut().take()).or_else(Brushes::make) else { return };
+        let ok = unsafe {
             let rc = RECT { left: 0, top: 0, right: pw, bottom: ph };
-            if rt.BindDC(self.dc, &rc).is_err() {
-                self.drop_target();
-                return;
+            b.rt.BindDC(self.dc, &rc).is_ok() && {
+                let dpi = 96.0 * self.scale;
+                b.rt.SetDpi(dpi, dpi);
+                b.rt.BeginDraw();
+                b.rt.Clear(Some(&theme::CLEAR.d2d()));
+                b.rt.SetTransform(&Matrix3x2::identity());
+                self.drawn_at = self.at;
+                (b.bitmaps.by, b.bitmaps.now) = (self.hwnd.0 as isize, self.drawings);
+                let mut c = Canvas { rt: &b.rt, brush: &b.brush, bitmaps: &mut b.bitmaps, layer: b.layer.clone(), px: self.scale, on: Some((self.at.0, self.at.1, pw, ph)) };
+                f(&mut c);
+                b.rt.EndDraw(None, None).is_ok()
             }
-            rt.BeginDraw();
-            rt.Clear(Some(&theme::CLEAR.d2d()));
-            rt.SetTransform(&Matrix3x2::identity());
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), px: self.scale };
-            f(&mut c);
-            if rt.EndDraw(None, None).is_err() {
-                self.drop_target();
-            }
-            self.bitmaps.drawn();
+        };
+        b.bitmaps.drawn();
+        self.drawings = self.drawings.wrapping_add(1);
+        self.drew = std::time::Instant::now();
+        // One that failed is not used again: the next drawing makes another.
+        if ok {
+            b.most = b.most.max(pw as i64 * ph as i64);
+            BRUSHES.with(|x| *x.borrow_mut() = Some(b));
         }
     }
 
@@ -990,6 +1079,13 @@ impl Surface {
     pub fn present(&mut self, x: i32, y: i32, alpha: f32) {
         if self.bmp.is_invalid() {
             return;
+        }
+        self.at = (x, y);
+        // Shown somewhere else than it was drawn for: once more, with the wallpaper that is there. A slide's few pixels are not
+        // seen in a picture as blurred as that.
+        if (x - self.drawn_at.0).abs().max((y - self.drawn_at.1).abs()) > 64 && glass().is_some() {
+            self.drawn_at = self.at;
+            super::gdi::invalidate(self.hwnd);
         }
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe {
@@ -1160,7 +1256,7 @@ fn draw_icon(px: i32, scale: f32, hot: Option<(u32, u32)>, f: impl FnOnce(&mut C
             let mut bitmaps = Bitmaps::default();
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale };
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale, on: None };
             f(&mut c);
             rt.EndDraw(None, None).ok()
         })();
@@ -1257,6 +1353,8 @@ pub struct Canvas<'a> {
     layer: Option<ID2D1Layer>,
     /// Pixels per DIP.
     px: f32,
+    /// Where on the screen it will show, and its size, in pixels (None: not on the screen, a pointer's picture).
+    on: Option<(i32, i32, i32, i32)>,
 }
 
 fn rf(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -1400,7 +1498,32 @@ impl Canvas<'_> {
 
     /// What a panel is drawn on: the background, in a rounded rectangle.
     pub fn ground(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.rrect(x, y, w, h, r, theme::solid());
+        let solid = match glass() {
+            Some((p, a)) if self.behind(&p, x, y, w, h, r).is_some() => a,
+            _ => 1.0,
+        };
+        self.rrect(x, y, w, h, r, theme::solid().alpha(solid));
+    }
+
+    /// The blurred wallpaper as it lies behind a rounded rectangle, filling its screen as Windows' "Fill" does. None: it was not
+    /// drawn.
+    fn behind(&mut self, p: &crate::sys::image::Image, x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<()> {
+        let (sx, sy, pw, ph) = self.on?;
+        let b = self.bitmap_of(p)?;
+        let m = super::gdi::monitor_at(sx + pw / 2, sy + ph / 2);
+        let (mw, mh) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
+        let k = (mw / p.w as f32).max(mh / p.h as f32);
+        let left = m.left as f32 + (mw - p.w as f32 * k) / 2.0 - sx as f32;
+        let top = m.top as f32 + (mh - p.h as f32 * k) / 2.0 - sy as f32;
+        let s = k / self.px;
+        unsafe {
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+            let place = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: left / self.px, M32: top / self.px } };
+            let brush = self.rt.CreateBitmapBrush(&b, Some(&how), Some(&place)).ok()?;
+            let r = corner(w, h, r);
+            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r }, &brush);
+        }
+        Some(())
     }
 
     fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -1590,6 +1713,79 @@ impl Canvas<'_> {
             let coll = self.rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: x0, Y: y0 }, endPoint: Vector2 { X: x1, Y: y1 } };
             self.rt.CreateLinearGradientBrush(&props, None, &coll).ok()
+        }
+    }
+
+    /// Part of a circle, from the top on and with the clock: `part` of it, 0 to 1.
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
+        let part = part.clamp(0.0, 1.0);
+        if part > 0.995 {
+            return self.circle_line(cx, cy, r, c, width);
+        }
+        if part < 0.005 {
+            return;
+        }
+        let a = part * std::f32::consts::TAU;
+        let draw = || -> windows::core::Result<()> {
+            unsafe {
+                let g = res().d2d.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(Vector2 { X: cx, Y: cy - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: Vector2 { X: cx + r * a.sin(), Y: cy - r * a.cos() },
+                    size: D2D_SIZE_F { width: r, height: r },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                });
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                self.brush.SetColor(&c.d2d());
+                self.rt.DrawGeometry(&g, self.brush, width, &res().round);
+            }
+            Ok(())
+        };
+        let _ = draw();
+    }
+
+    /// Lines from point to point with round ends, each place painted once.
+    pub fn polyline(&mut self, p: &[(f32, f32)], c: Color, width: f32) {
+        let Some(&(x, y)) = p.first() else { return };
+        if p.len() < 2 {
+            return self.circle(x, y, width / 2.0, c);
+        }
+        let draw = || -> windows::core::Result<()> {
+            unsafe {
+                let g = res().d2d.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddLines(&p[1..].iter().map(|p| Vector2 { X: p.0, Y: p.1 }).collect::<Vec<_>>());
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                self.brush.SetColor(&c.d2d());
+                self.rt.DrawGeometry(&g, self.brush, width, &res().round);
+            }
+            Ok(())
+        };
+        let _ = draw();
+    }
+
+    /// How full something is, as a ring.
+    pub fn gauge(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
+        self.circle_line(cx, cy, r, theme::fill_sel().alpha(1.8), width);
+        self.arc(cx, cy, r, part, c, width);
+    }
+
+    /// The last readings of something, 0 to 1 each, as a row of thin bars; the newest at the right.
+    pub fn bars(&mut self, r: R, values: &[f32], c: Color) {
+        const STEP: f32 = 3.0;
+        let n = (r.w / STEP) as usize;
+        let from = values.len().saturating_sub(n);
+        for i in 0..n {
+            // Where there is no reading yet, the ground line alone.
+            let v = (i + values.len()).checked_sub(n).and_then(|k| values.get(k.max(from))).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let h = (v * r.h).max(1.5);
+            self.rrect(r.right() - (n - i) as f32 * STEP, r.bottom() - h, 2.0, h, 1.0, if v > 0.0 { c } else { c.alpha(0.35) });
         }
     }
 

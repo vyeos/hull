@@ -63,6 +63,9 @@ pub enum Out {
     SwitchApp(bool),
     /// An arrow while the switcher is open.
     SwitchArrow(u32),
+    /// A letter, a digit, Space, Backspace or Delete while the switcher is open: it narrows the windows, picks one by its
+    /// number, or closes one.
+    SwitchType(u32),
     /// Alt released, or Enter: pick the selected window.
     SwitchCommit,
     /// Esc: close the switcher without switching.
@@ -80,6 +83,7 @@ impl Out {
             Out::SwitchNext(back) => (3, back as isize),
             Out::SwitchApp(back) => (9, back as isize),
             Out::SwitchArrow(vk) => (4, vk as isize),
+            Out::SwitchType(vk) => (10, vk as isize),
             Out::SwitchCommit => (5, 0),
             Out::SwitchCancel => (6, 0),
             Out::Media(vk) => (7, vk as isize),
@@ -94,6 +98,7 @@ impl Out {
             3 => Out::SwitchNext(v != 0),
             9 => Out::SwitchApp(v != 0),
             4 => Out::SwitchArrow(v as u32),
+            10 => Out::SwitchType(v as u32),
             5 => Out::SwitchCommit,
             6 => Out::SwitchCancel,
             7 => Out::Media(v as u32),
@@ -133,6 +138,12 @@ pub struct Action {
     pub post: Option<Out>,
     /// Send the mask key before this event goes on.
     pub mask: bool,
+}
+
+/// Keys that say something to the open switcher: letters, digits (also the number pad's), the marks beside them, Space,
+/// Backspace and Delete.
+fn types(vk: u32) -> bool {
+    matches!(vk, 0x08 | 0x20 | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x69 | 0xBA..=0xBF | 0xDB..=0xDF | 0xE2)
 }
 
 fn is_win(vk: u32) -> bool {
@@ -297,17 +308,25 @@ pub fn step(mut s: State, vk: u32, down: bool, injected: bool, cfg: Config, reco
                 s.swallowed = Some(vk);
                 a.swallow = true;
                 a.post = Some(Out::SwitchCancel);
+                // Alt is still down: letting go of it opens no menu.
+                s.mask_alt = s.alt_down;
             }
             VK_ENTER_ => {
                 s.switcher = false;
                 s.swallowed = Some(vk);
                 a.swallow = true;
                 a.post = Some(Out::SwitchCommit);
+                s.mask_alt = s.alt_down;
             }
             0x25..=0x28 => {
                 s.swallowed = Some(vk);
                 a.swallow = true;
                 a.post = Some(Out::SwitchArrow(vk));
+            }
+            _ if types(vk) => {
+                s.swallowed = Some(vk);
+                a.swallow = true;
+                a.post = Some(Out::SwitchType(vk));
             }
             _ => {}
         }
@@ -565,6 +584,16 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_the_switcher_reaches_no_program() {
+        let a = run(&[(VK_LALT_, true), (VK_TAB_, true), (VK_TAB_, false), (0x48, true), (0x48, false), (0x2E, true), (0x2E, false), (VK_ENTER_, true), (VK_ENTER_, false), (VK_LALT_, false)], ON);
+        assert_eq!((a[3].post, a[3].swallow, a[4].swallow), (Some(Out::SwitchType(0x48)), true, true));
+        assert_eq!(a[5].post, Some(Out::SwitchType(0x2E)));
+        assert_eq!(a[7].post, Some(Out::SwitchCommit));
+        assert!(a[9].mask && a[9].post.is_none(), "letting go of Alt opens no menu");
+        assert_eq!(run(&[(VK_LALT_, true), (0x48, true)], ON)[1], Action::default(), "nor is anything taken while it is closed");
+    }
+
+    #[test]
     fn alt_tilde_switches_within_the_app() {
         let a = run(&[(VK_LALT_, true), (VK_TILDE_, true), (VK_TILDE_, false), (VK_LSHIFT_, true), (VK_TILDE_, true), (VK_TILDE_, false), (VK_LSHIFT_, false), (VK_LALT_, false)], ON);
         assert_eq!((a[1].post, a[1].swallow), (Some(Out::SwitchApp(false)), true));
@@ -701,7 +730,7 @@ mod tests {
 
     #[test]
     fn encode_roundtrip() {
-        for o in [Out::WinTap, Out::Chord(WIN | 0x45), Out::SwitchNext(true), Out::SwitchArrow(0x25), Out::SwitchCommit, Out::SwitchCancel, Out::Media(0xAF)] {
+        for o in [Out::WinTap, Out::Chord(WIN | 0x45), Out::SwitchNext(true), Out::SwitchArrow(0x25), Out::SwitchCommit, Out::SwitchCancel, Out::SwitchType(0x41), Out::Media(0xAF)] {
             let (k, v) = o.encode();
             assert_eq!(Out::decode(k, v), Some(o));
         }

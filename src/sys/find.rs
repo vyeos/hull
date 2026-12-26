@@ -2,7 +2,8 @@
 //!
 //! There can be 200,000 of them. Kept as so many entries they took 53 MB, and a search made each name small letters again:
 //! some 50 ms on the thread that draws. So all names stand one after another in one text, in small letters already, and a
-//! search goes through that text once; only the few files that are shown become entries.
+//! search goes through that text once; only the few files that are shown become entries. The names as they are
+//! written are not kept a second time: one bit for each letter says whether it is a capital.
 
 use std::sync::Arc;
 
@@ -40,12 +41,30 @@ impl Row {
     }
 }
 
+/// Whether a name can be made again from its small letters and which of them were capitals: letter for letter, and of the same
+/// length. ("İ" becomes two, "ẞ" comes back as another.)
+fn comes_back(name: &str) -> bool {
+    fn one(mut c: impl Iterator<Item = char>) -> Option<char> {
+        c.next().filter(|_| c.next().is_none())
+    }
+    // Greek has a small letter that is another one at the end of a word: only the whole name knows.
+    let whole = name.to_lowercase();
+    let mut small = whole.chars();
+    name.chars().all(|c| {
+        let s = small.next();
+        c != END && s.is_some_and(|s| s == c || s.len_utf8() == c.len_utf8() && one(c.to_lowercase()) == Some(s) && one(s.to_uppercase()) == Some(c))
+    }) && small.next().is_none()
+}
+
 /// The files of one folder and those below it.
 #[derive(Default)]
 pub struct Files {
-    names: Row,
     /// The names in small letters, each with its end.
     small: Row,
+    /// A bit for each byte of them: a capital begins there.
+    capitals: Vec<u8>,
+    /// The few names that cannot be had back that way, by their number.
+    odd: Vec<(u32, Box<str>)>,
     /// The first letters of each name's words, the same way ("vsc" for "Visual Studio Code").
     initials: Row,
     folders: Row,
@@ -62,18 +81,30 @@ impl Files {
 
     pub fn file(&mut self, folder: u32, name: &str) {
         let small = name.to_lowercase().replace(END, " ");
+        let from = self.small.text.len();
+        self.capitals.resize((from + small.len() + 1).div_ceil(8), 0);
+        if comes_back(name) {
+            for ((at, c), s) in name.char_indices().zip(small.chars()) {
+                if c != s {
+                    self.capitals[(from + at) / 8] |= 1 << ((from + at) % 8);
+                }
+            }
+        } else {
+            self.odd.push((self.within.len() as u32, name.into()));
+        }
         self.initials.push(small.split([' ', '-', '_']).filter_map(|w| w.chars().next()), Some(END));
         self.small.push(small.chars(), Some(END));
-        self.names.push(name.chars(), None);
         self.within.push(folder);
     }
 
     /// No more will come.
     pub fn done(mut self) -> Files {
-        for r in [&mut self.names, &mut self.small, &mut self.initials, &mut self.folders] {
+        for r in [&mut self.small, &mut self.initials, &mut self.folders] {
             r.shrink();
         }
         self.within.shrink_to_fit();
+        self.capitals.shrink_to_fit();
+        self.odd.shrink_to_fit();
         self
     }
 
@@ -81,10 +112,29 @@ impl Files {
         self.within.len()
     }
 
+    fn odd(&self, i: usize) -> Option<&str> {
+        self.odd.binary_search_by_key(&(i as u32), |o| o.0).ok().map(|k| &*self.odd[k].1)
+    }
+
+    /// How long a name is, as it is written.
+    fn name_len(&self, i: usize) -> usize {
+        self.odd(i).map_or_else(|| self.small.get(i).len() - END.len_utf8(), str::len)
+    }
+
+    fn name(&self, i: usize) -> String {
+        if let Some(n) = self.odd(i) {
+            return n.to_string();
+        }
+        let from = self.small.start(i);
+        let small = self.small.get(i);
+        let capital = |at: usize| self.capitals[(from + at) / 8] & 1 << ((from + at) % 8) != 0;
+        small[..small.len() - END.len_utf8()].char_indices().map(|(at, c)| if capital(at) { c.to_uppercase().next().unwrap_or(c) } else { c }).collect()
+    }
+
     fn entry(&self, i: usize) -> Entry {
-        let (dir, name) = (self.folders.get(self.within[i] as usize), self.names.get(i));
+        let (dir, name) = (self.folders.get(self.within[i] as usize), self.name(i));
         let sep = if dir.ends_with('\\') { "" } else { "\\" };
-        Entry { name: name.to_string(), target: Target::Path(format!("{dir}{sep}{name}")), is_app: false, link: None }
+        Entry { target: Target::Path(format!("{dir}{sep}{name}")), name, is_app: false, link: None }
     }
 
     /// Every file `q` (small letters, not empty) finds, with what `score` gives it.
@@ -180,7 +230,7 @@ impl Best {
 
 fn add_files(best: &mut Best, files: &[Arc<Files>], q: &str) {
     for (l, f) in files.iter().enumerate() {
-        f.each(q, |i, s| best.add((std::cmp::Reverse(s), f.names.get(i).len() as u32, l as u32 + 1, i as u32)));
+        f.each(q, |i, s| best.add((std::cmp::Reverse(s), f.name_len(i) as u32, l as u32 + 1, i as u32)));
     }
 }
 
@@ -284,6 +334,19 @@ mod tests {
         }
         let first = files_only(&lists, "", 60);
         assert!(first.len() == 60 && first.iter().zip(&old).all(|(a, b)| a.target == b.target));
+    }
+
+    #[test]
+    fn names_come_back_as_they_are_written() {
+        let names = ["README.md", "Übersicht Größe.PDF", "İstanbul.txt", "ΟΔΟΣ.txt", "STRAẞE", "a\nB", "Ⱥx", "日本語 ABC", "", "MiXeD.CaSe", "ǅ"];
+        let mut f = Files::default();
+        let at = f.folder("C:\\x");
+        names.iter().for_each(|n| f.file(at, n));
+        let f = f.done();
+        for (i, n) in names.iter().enumerate() {
+            assert_eq!((f.name(i).as_str(), f.name_len(i)), (*n, n.len()));
+        }
+        assert!(f.odd.len() < 7, "most need nothing of their own");
     }
 
     #[test]

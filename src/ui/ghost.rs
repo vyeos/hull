@@ -72,7 +72,7 @@ pub fn hide() {
     with_app(|a| {
         a.ghost.look = None;
         gdi::hide(a.ghost.hwnd);
-        a.ghost.surf.release();
+        a.ghost.surf.rest();
     });
 }
 

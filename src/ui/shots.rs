@@ -52,6 +52,8 @@ enum Win {
     Menu,
     Tip,
     Welcome,
+    Capture,
+    CaptureEdit,
     /// The top of the screen as it looks: every Hull window there, where it is, over a plain backdrop.
     SceneTop,
     /// The bottom of the screen, the same way.
@@ -446,10 +448,14 @@ fn steps() -> Vec<Step> {
 fn settings_steps() -> Vec<Step> {
     let mut v = vec![step_(&[], || {
         super::island::on_timer();
-        look(|_| {})();
+        look(|c| {
+            c.right.insert(0, "cpu".into());
+            c.calendars = list(&["https://calendar.example/secret/basic.ics"]);
+            c.weather_place = "Lisbon, Portugal".into();
+        })();
         super::settings::open();
     })];
-    for (id, downs) in [("layout", 3), ("topbar", 2), ("look", 3), ("control", 1), ("notifications", 1), ("shortcuts", 2), ("system", 2)] {
+    for (id, downs) in [("layout", 3), ("topbar", 2), ("look", 3), ("control", 1), ("extras", 2), ("notifications", 1), ("shortcuts", 2), ("system", 2)] {
         for k in 0..downs {
             v.push(step_(&[], move || super::settings::shot(id, k as f32 * 560.0)));
             v.push(step_(&[(Win::Settings, &format!("settings-{id}-{}", k + 1))], || {}));
@@ -458,6 +464,7 @@ fn settings_steps() -> Vec<Step> {
     // As it is when used.
     for (name, page, what, at) in [
         ("item", "dock", "item:bell", 0.0),
+        ("item-size", "dock", "item:cpu", 0.0),
         ("drag", "dock", "drag:bell", 0.0),
         ("focus", "dock", "focus:", 300.0),
         ("info", "dock", "info:", 300.0),
@@ -623,6 +630,70 @@ fn battery_steps() -> Vec<Step> {
     v
 }
 
+/// The items that tell something: in each size on the bar and the dock, on the island, as tiles and as pages.
+fn extra_steps() -> Vec<Step> {
+    use super::quick::{self, Detail};
+    let sized = |s: char, ids: &[&str]| ids.iter().map(|i| format!("{i}:{s}")).collect::<Vec<_>>();
+    const A: [&str; 5] = ["cpu", "memory", "disk", "network", "limits"];
+    const B: [&str; 5] = ["weather", "timer", "event", "todo", "in-use"];
+    let mut v = vec![step_(&[], || {
+        look(|_| {})();
+        super::extras::shot();
+        with_app(|a| {
+            a.quick.media = Some(crate::sys::media::Now { title: "Evening song".into(), artist: "Studio".into(), playing: true, at: Some((74.0, 212.0)) });
+            a.taskbar.volume = Some(crate::sys::audio::Volume { level: 0.62, muted: false });
+            a.taskbar.brightness = Some(70);
+        });
+        super::extras::shot_code();
+    })];
+    for s in ['s', 'm', 'l'] {
+        for style in ["bar", "islands"] {
+            v.push(step_(&[(Win::Top, &format!("extras-{style}-{s}")), (Win::Island, &format!("extras-{style}-{s}-island"))], look(move |c| {
+                c.bar_style = style.into();
+                (c.left, c.center, c.right) = (list(&A), list(&["island"]), list(&B));
+                c.item_sizes = [sized(s, &A), sized(s, &B)].concat();
+            })));
+        }
+    }
+    v.push(step_(&[(Win::Top, "extras-controls-l")], look(move |c| {
+        c.bar_style = "bar".into();
+        (c.left, c.center, c.right) = (list(&["media", "wifi", "bluetooth"]), vec![], list(&["volume", "brightness", "battery", "clock"]));
+        c.item_sizes = sized('l', &["media", "wifi", "bluetooth", "volume", "brightness", "battery", "clock"]);
+    })));
+    v.push(step_(&[(Win::Dock, "extras-dock")], look(|c| {
+        (c.dock_left, c.dock_right) = (list(&["weather", "cpu", "memory"]), list(&["timer", "limits", "todo", "clock"]));
+        c.item_sizes = vec!["weather:l".into(), "limits:l".into()];
+    })));
+    v.push(step_(&[(Win::Dock, "extras-dock-left")], look(|c| {
+        c.dock_edge = config::Edge::Left;
+        (c.dock_left, c.dock_right) = (list(&["weather", "cpu", "memory"]), list(&["timer", "limits", "todo", "clock"]));
+    })));
+    v.push(step_(&[], || {
+        look(|c| c.controls = list(&["weather:xl", "timer:xl", "cpu:l", "memory:l", "|", "todo:xl", "event:xl", "brightness:l", "|", "limits:xl", "media:xl", "network:l", "disk:l", "|", "cpu:s", "memory:s", "disk:s", "network:s", "weather:m", "timer:m", "todo:m", "event:m", "limits:l", "weather:l", "event:l"]))();
+        quick::toggle();
+    }));
+    for p in 0..4 {
+        v.push(step_(&[(Win::Quick, &format!("extras-control-{}", p + 1))], move || quick::shot(None, "", p)));
+    }
+    for (d, n) in [(Detail::Screens, "screens"), (Detail::Load, "load"), (Detail::Weather, "weather"), (Detail::Timer, "timer"), (Detail::Todo, "todo"), (Detail::Limits, "limits")] {
+        v.push(step_(&[(Win::Quick, &format!("extras-page-{n}"))], move || quick::shot(Some(d), "", 0)));
+    }
+    v.push(step_(&[], || {
+        quick::close(false);
+        super::calendar::open();
+    }));
+    v.push(step_(&[(Win::Calendar, "extras-calendar")], || {}));
+    v.push(step_(&[], || {
+        super::calendar::close();
+        super::capture::shot(false);
+    }));
+    v.push(step_(&[(Win::Capture, "extras-screenshot-card")], || {}));
+    v.push(step_(&[], || super::capture::shot(true)));
+    v.push(step_(&[(Win::CaptureEdit, "extras-screenshot-edit")], || {}));
+    v.push(step_(&[], super::capture::close_edit));
+    v
+}
+
 /// The control centre: pages, sizes, and the page behind each control (with made-up networks and devices).
 fn control_steps() -> Vec<Step> {
     use super::quick::{self, Detail};
@@ -717,7 +788,7 @@ fn hint_steps() -> Vec<Step> {
 
 /// The search palette's prefixes (not the clipboard or windows: those would show real ones).
 fn search_steps() -> Vec<Step> {
-    let mut v: Vec<Step> = [("help", "?"), ("commands", ">"), ("commands-dark", "> dark"), ("sum", "12.5*(4+1)"), ("calc", "=20% of 80"), ("settings", ",blue"), ("themes", "#")]
+    let mut v: Vec<Step> = [("help", "?"), ("commands", ">"), ("commands-dark", "> dark"), ("sum", "12.5*(4+1)"), ("calc", "=20% of 80"), ("settings", ",blue"), ("themes", "#"), ("add", "+ dentist tomorrow 15:00"), ("timer", "timer 25 tea"), ("web", "how tides work")]
         .into_iter()
         .map(|(n, t)| step_(&[(Win::Launcher, &format!("search-{n}"))], move || super::launcher::open_with(t)))
         .collect();
@@ -985,6 +1056,7 @@ pub fn step() {
             *s.borrow_mut() = match part.as_str() {
                 "layout" => layout_steps(),
                 "control" => control_steps(),
+                "extras" => extra_steps(),
                 "battery" => battery_steps(),
                 "round" => hint_steps(),
                 "search" => search_steps(),
@@ -1042,6 +1114,8 @@ pub fn step() {
                 Win::Peek => with_app(|a| a.peek.hwnd).unwrap_or_default(),
                 Win::Menu => with_app(|a| a.menu.hwnd).unwrap_or_default(),
                 Win::Tip => with_app(|a| a.tips.hwnd).unwrap_or_default(),
+                Win::Capture => super::capture::shot_window(false),
+                Win::CaptureEdit => super::capture::shot_window(true),
                 Win::Welcome => with_app(|a| a.welcome.hwnd).unwrap_or_default(),
                 Win::SceneTop | Win::SceneBottom | Win::Scene => {
                     let wins = with_app(|a| vec![a.taskbar.hwnd, a.peek.hwnd, a.topbar.hwnd, a.island.hwnd, a.osd.hwnd, a.toast.hwnd, a.menu.hwnd, a.notif.panel, a.calendar.hwnd, a.quick.hwnd, a.topbar.flyout_hwnd(), a.ghost.hwnd, a.power.hwnd, a.shelf.hwnd]).unwrap_or_default();
@@ -1092,14 +1166,21 @@ fn save_scene(wins: &[HWND], part: Win, dir: &std::path::Path, name: &str) {
     let w = s.right - s.left;
     let y0 = if matches!(part, Win::SceneBottom) { s.bottom - h } else { s.top };
     let mut px = vec![0u8; (w * h * 4) as usize];
+    // The made-up wallpaper, as Windows would fill the screen with it: the glass of the panels shows the same one.
+    let back = crate::sys::wallpaper::sample();
+    let (bw, bh) = (back.w as f32, back.h as f32);
+    let k = (w as f32 / bw).max((s.bottom - s.top) as f32 / bh);
+    let (left, top) = ((w as f32 - bw * k) / 2.0, ((s.bottom - s.top) as f32 - bh * k) / 2.0);
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
-            // A soft blue-grey backdrop, a little lighter to the right, like a wallpaper.
-            let t = x as f32 / w as f32;
-            px[i] = (70.0 + 30.0 * t) as u8;
-            px[i + 1] = (56.0 + 18.0 * t) as u8;
-            px[i + 2] = (46.0 + 10.0 * t) as u8;
+            let at = |v: f32, most: f32| v.clamp(0.0, most - 1.0);
+            let (u, v) = (at((x as f32 - left) / k - 0.5, bw), at(((y + y0 - s.top) as f32 - top) / k - 0.5, bh));
+            let (fx, fy) = (u.fract(), v.fract());
+            for c in 0..3 {
+                let p = |dx: u32, dy: u32| back.px[(((v as u32 + dy).min(back.h - 1) * back.w + (u as u32 + dx).min(back.w - 1)) * 4) as usize + c] as f32;
+                px[i + c] = ((p(0, 0) * (1.0 - fx) + p(1, 0) * fx) * (1.0 - fy) + (p(0, 1) * (1.0 - fx) + p(1, 1) * fx) * fy) as u8;
+            }
             px[i + 3] = 255;
         }
     }

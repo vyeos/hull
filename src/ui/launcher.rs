@@ -3,10 +3,14 @@
 //! all apps. It opens and closes with no motion: it is summoned by key dozens of times a day.
 //!
 //! A first character narrows it (`?` lists them): `>` commands, `=` a sum, `/` files, `@` open windows, `,` settings pages,
-//! `;` the clipboard, `#` themes. A sum typed without `=` is worked out too.
+//! `;` the clipboard, `#` themes, `+` something to do or an appointment. A sum typed without `=` is worked out too.
 //!
 //! The text box is Hull's own (no EDIT control): typed characters arrive as `WM_CHAR`, Backspace and Ctrl+Backspace delete,
 //! Ctrl+V pastes.
+//!
+//! A right click (or Shift+F10) on an app or a file has the rest of what can be done with it. Files on the other disks are
+//! asked of Windows' own index a moment after the typing stops, and come in below what was there. Nothing typed here leaves
+//! the PC unless the web's own row is chosen.
 //!
 //! What was copied (`;`) is pasted as from Win+V: Enter with its formatting, Shift+Enter the text alone, Ctrl+C only copies.
 
@@ -34,6 +38,7 @@ const ROW: f32 = 40.0;
 const ROWS: usize = 8;
 const FOOT: f32 = 38.0;
 const TIMER_CARET: usize = 1;
+const TIMER_BACK: usize = 2;
 
 /// The first result's name after each search (read by the self-test).
 pub static FIRST_RESULT: Mutex<String> = Mutex::new(String::new());
@@ -49,11 +54,12 @@ enum Mode {
     Settings,
     Clipboard,
     Themes,
+    Add,
     Help,
 }
 
 /// The prefixes: character, mode, name, what it finds, icon.
-const PREFIXES: [(char, Mode, &str, &str, &str); 8] = [
+const PREFIXES: [(char, Mode, &str, &str, &str); 9] = [
     ('>', Mode::Commands, "Commands", "Anything Hull can do, with its shortcut", icon::SLIDERS),
     ('=', Mode::Calc, "Calculate", "12.5 * 4, 20% of 80, sqrt(2). Enter copies it", icon::PLUS),
     ('/', Mode::Files, "Files", "Only files, no apps", icon::FOLDER),
@@ -61,6 +67,7 @@ const PREFIXES: [(char, Mode, &str, &str, &str); 8] = [
     (',', Mode::Settings, "Settings", "A page of Windows' settings, or of Hull's", icon::SETTINGS),
     (';', Mode::Clipboard, "Clipboard", "Paste a text or picture you copied", icon::CLIPBOARD),
     ('#', Mode::Themes, "Themes", "Change how Hull looks", icon::CONTRAST),
+    ('+', Mode::Add, "Add", "Something to do, or: dentist tomorrow 15:00", icon::TODO),
     ('?', Mode::Help, "Help", "This list", icon::SEARCH),
 ];
 
@@ -137,6 +144,14 @@ enum Item {
     Window(HWND, String, Option<String>),
     Theme(usize),
     Prefix(usize),
+    /// The words, or an address, for the web browser.
+    Web(String, String),
+    Todo(String),
+    Event(crate::sys::when::Said, String),
+    /// Seconds, what for, and how the row says it.
+    Timer(u64, String, String),
+    /// A town whose weather to show from now on.
+    Place(String, String),
 }
 
 impl Item {
@@ -144,7 +159,8 @@ impl Item {
         match self {
             Item::Entry(e) => &e.name,
             Item::Cmd(c) => c.label,
-            Item::Calc(s) | Item::Clip(_, s) | Item::Page(s, _) | Item::Window(_, s, _) => s,
+            Item::Calc(s) | Item::Clip(_, s) | Item::Page(s, _) | Item::Window(_, s, _) | Item::Web(s, _) | Item::Todo(s) | Item::Timer(_, _, s) | Item::Place(_, s) => s,
+            Item::Event(e, _) => &e.title,
             Item::Theme(i) => looks::LOOKS[*i].name,
             Item::Prefix(i) => PREFIXES[*i].2,
         }
@@ -266,12 +282,126 @@ pub fn requery() {
     // Of what was copied, the last thing first, wherever the pinned ones put it: `;` and Enter paste it.
     let at = |i: &Item| if let Item::Clip(e, _) = i { e.at } else { 0 };
     let sel = if rest.is_empty() { (0..results.len()).rev().max_by_key(|i| at(&results[*i])).unwrap_or(0) } else { 0 };
+    if matches!(mode, Mode::All | Mode::Files) && rest.chars().count() > 1 && config::get().search_everywhere {
+        ask_everywhere(q.clone(), rest.to_string());
+    }
     with_app(|a| {
         a.launcher.results = results;
         a.launcher.sel = sel;
         a.launcher.scroll.set((sel + 1).saturating_sub(ROWS) as f32 * ROW);
         gdi::invalidate(a.launcher.hwnd);
     });
+}
+
+/// Files on every disk Windows keeps an index of, for what is in the box (`query`): asked once the typing has paused, on a
+/// thread that takes the latest question and ends when there is none.
+fn ask_everywhere(query: String, words: String) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WANT: Mutex<Option<(String, String)>> = Mutex::new(None);
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    if super::shots::active() || super::film::on() {
+        return;
+    }
+    let Ok(mut w) = WANT.lock() else { return };
+    *w = Some((query, words));
+    drop(w);
+    if RUNS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    super::spawn("hull-search", || {
+        let take = || WANT.lock().ok().and_then(|mut w| w.take());
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            let Some((query, words)) = take() else {
+                RUNS.store(false, Ordering::SeqCst);
+                // One that came in between.
+                if WANT.lock().map(|w| w.is_none()).unwrap_or(true) || RUNS.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                continue;
+            };
+            let found = crate::util::with_mta(|| crate::sys::winsearch::search(&words, 20));
+            if !found.is_empty() {
+                super::ui_call(move || add_found(&query, found));
+            }
+        }
+    });
+}
+
+/// They come in below what is there, so nothing moves under the pointer or the Enter key; not into the answer to another
+/// question.
+fn add_found(query: &str, found: Vec<Entry>) {
+    with_app(|a| {
+        let l = &mut a.launcher;
+        if !l.open || l.query != query {
+            return;
+        }
+        let at = l.results.iter().position(|i| matches!(i, Item::Web(..))).unwrap_or(l.results.len());
+        let new: Vec<Item> = found.into_iter().filter(|e| !l.results.iter().any(|i| matches!(i, Item::Entry(x) if x.target == e.target))).map(Item::Entry).collect();
+        if l.sel >= at && at < l.results.len() {
+            l.sel += new.len();
+        }
+        l.results.splice(at..at, new);
+        gdi::invalidate(l.hwnd);
+    });
+}
+
+/// Whether what was typed is the address of a page: "github.com/vyeos", "https://…". Pure.
+fn is_address(q: &str) -> bool {
+    if q.contains(char::is_whitespace) {
+        return false;
+    }
+    if q.starts_with("https://") || q.starts_with("http://") {
+        return q.len() > 9;
+    }
+    let host = q.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((name, end)) = host.rsplit_once('.') else { return false };
+    // Endings that are as likely a file's are not here.
+    const ENDS: [&str; 26] = ["com", "org", "net", "edu", "gov", "io", "dev", "app", "ai", "co", "uk", "de", "fr", "es", "it", "nl", "eu", "in", "jp", "ca", "au", "br", "ch", "me", "tv", "gg"];
+    !name.is_empty() && host.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') && ENDS.contains(&end.to_lowercase().as_str())
+}
+
+/// The row that takes the words to the web, as the settings have it (none: off).
+fn web_row(q: &str) -> Option<Item> {
+    let c = config::get();
+    let e = config::ENGINES.iter().find(|e| e.0 == c.search_web)?;
+    if is_address(q) {
+        let to = if q.contains("://") { q.to_string() } else { format!("https://{q}") };
+        return Some(Item::Web(format!("Open {q}"), to));
+    }
+    Some(Item::Web(q.to_string(), format!("{}{}", e.2, crate::sys::web::escape(q))))
+}
+
+/// What a sentence with a first word of its own asks for: a timer, or a town's weather. Pure.
+fn asked(q: &str) -> Option<Item> {
+    use crate::sys::when;
+    if let Some((secs, what)) = when::timer(q) {
+        let said = when::length_said(secs);
+        let row = if what.is_empty() { format!("Timer: {said}") } else { format!("Timer: {said}, {what}") };
+        return Some(Item::Timer(secs, what, row));
+    }
+    let (first, town) = q.split_once(' ')?;
+    let town = town.trim();
+    (first.eq_ignore_ascii_case("weather") && town.chars().count() > 1).then(|| Item::Place(town.to_string(), format!("Show the weather in {town}")))
+}
+
+/// What is to be done or where to be, as typed behind the `+`.
+fn to_add(q: &str) -> Vec<Item> {
+    use crate::sys::when;
+    let now = super::extras::now();
+    let mut v = Vec::new();
+    if let Some(s) = when::said(q, now) {
+        let day = super::extras::day_said(s.day, now.div_euclid(when::DAY));
+        let at = match s.time {
+            Some(t) => format!("{day} at {}", crate::sys::ics::time_said(t, config::get().clock_24h)),
+            None => day,
+        };
+        v.push(Item::Event(s, at));
+    }
+    if !q.is_empty() {
+        v.push(Item::Todo(q.to_string()));
+    }
+    v
 }
 
 /// How well a name (or the other words for it) answers a query; everything does when there is none.
@@ -312,6 +442,7 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
         Mode::All => {
             let sum = calc::is_sum(q).then(|| calc::eval(q)).flatten().map(|v| Item::Calc(calc::show(v)));
             let mut out: Vec<Item> = sum.into_iter().collect();
+            out.extend(asked(q));
             out.extend(
                 with_app(|a| {
                     let entries = find::search(&a.index, &a.files, q, if q.is_empty() { 400 } else { 24 });
@@ -331,8 +462,14 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
                 })
                 .unwrap_or_default(),
             );
+            if !q.is_empty() {
+                let web = web_row(q);
+                // An address is meant as one.
+                if is_address(q) { out.splice(0..0, web); } else { out.extend(web); }
+            }
             out
         }
+        Mode::Add => to_add(q),
         Mode::Commands => ranked(commands(&ql), !ql.is_empty()),
         Mode::Settings => ranked(pages(&ql), !ql.is_empty()),
         Mode::Calc => calc::eval(q).map(|v| Item::Calc(calc::show(v))).into_iter().collect(),
@@ -371,6 +508,90 @@ fn picture_source(e: &Entry) -> Option<String> {
         apps::Target::Packaged(aumid) => Some(format!("shell:AppsFolder\\{aumid}")),
         apps::Target::Shell(name) => Some(e.link.as_ref().map(|(program, _)| program.clone()).unwrap_or_else(|| format!("shell:AppsFolder\\{name}"))),
     }
+}
+
+/// A right click, the menu key or Shift+F10: the rest of what can be done with an app or a file. `at`: where on the screen.
+fn menu_for(i: usize, at: (i32, i32)) {
+    use super::menu::{self, At, Entry as Row, Mark};
+    let Some(Item::Entry(e)) = with_app(|a| a.launcher.results.get(i).cloned()).flatten() else { return };
+    // Programs can be started with more rights; a Store app has no program of its own to name.
+    let program: Option<(String, String)> = match (&e.link, &e.target) {
+        (_, apps::Target::Packaged(_)) => None,
+        (Some(l), _) => Some(l.clone()),
+        (None, apps::Target::Path(p)) => Some((p.clone(), String::new())),
+        _ => None,
+    };
+    let runs = program.as_ref().is_some_and(|(p, _)| [".exe", ".bat", ".cmd", ".msi", ".com"].iter().any(|x| p.to_lowercase().ends_with(x)));
+    // What the dock keeps: a Store app's ID, or the program.
+    let pin = match (&e.target, &program) {
+        (apps::Target::Packaged(id), _) => Some(id.clone()),
+        (_, Some((p, _))) if p.to_lowercase().ends_with(".exe") => Some(p.clone()),
+        _ => None,
+    };
+    let pinned = pin.as_ref().is_some_and(|p| config::get().dock_pinned.iter().any(|x| x.eq_ignore_ascii_case(p)));
+    let path = program.map(|p| (p.0, p.1));
+    let mut v = vec![Row::item(1, icon::PLUS, "Open")];
+    if runs {
+        v.push(Row::item(2, icon::SHIELD, "Run as administrator"));
+    }
+    if pin.is_some() {
+        v.push(Row::item(3, if pinned { icon::UNPIN } else { icon::PIN }, if pinned { "Unpin from dock" } else { "Pin to dock" }));
+    }
+    if path.is_some() {
+        v.push(Row::item(4, icon::FOLDER, "Show in folder"));
+        v.push(Row::item(5, icon::CLIPBOARD, "Copy its path"));
+    }
+    if e.is_app {
+        v.push(Row::Sep);
+        v.push(Row::item(6, icon::TRASH, "Uninstall"));
+    }
+    let head = (e.name.clone(), if e.is_app { "App".to_string() } else { folder_of(&e) }, Some(Mark::Icon(if e.is_app { icon::WINDOW } else { icon::FOLDER })));
+    menu::open(head, v, At::Point(at.0, at.1), move |pick| {
+        if pick != 3 {
+            close();
+        }
+        match (pick, path) {
+            (1, _) => super::opening::entry(e),
+            (2, Some((p, args))) => super::opening::start(&e.name.clone(), super::opening::Want::of(&apps::Target::Path(p.clone())), move || apps::run_as(&p, &args, true)),
+            (3, _) => {
+                if let Some(k) = pin {
+                    config::update(|c| if pinned { c.dock_pinned.retain(|x| !x.eq_ignore_ascii_case(&k)) } else { c.dock_pinned.push(k) });
+                    super::taskbar::pins_changed();
+                    super::settings::refresh();
+                }
+            }
+            (4, Some((p, _))) => super::pins::show_in_folder(&p),
+            (5, Some((p, _))) => {
+                let h = with_app(|a| a.launcher.hwnd).unwrap_or_default();
+                if crate::sys::clip::write(h, &p) {
+                    super::island::hint(icon::CLIPBOARD, "Path copied");
+                }
+            }
+            (6, _) => uninstall(e, at),
+            _ => {}
+        }
+    }, || unsafe {
+        // The palette has the keyboard again, unless something else was clicked.
+        let h = with_app(|a| a.launcher.hwnd).unwrap_or_default();
+        let _ = SetTimer(Some(h), TIMER_BACK, 60, None);
+    });
+}
+
+/// Asks once more, then starts the app's own uninstaller. One that has none Hull is sure of (all Store apps): Windows' list.
+fn uninstall(e: Entry, at: (i32, i32)) {
+    use super::menu::{self, At, Entry as Row, Mark};
+    super::spawn("hull-uninstall", move || {
+        let found = crate::sys::uninstall::of(&e);
+        super::ui_call(move || {
+            let Some(i) = found else { return super::opening::uri("ms-settings:appsfeatures") };
+            let rows = vec![Row::item(1, icon::TRASH, "Uninstall it"), Row::item(2, icon::CLOSE, "Keep it")];
+            menu::open((format!("Uninstall {}?", i.name), "Its own uninstaller opens".into(), Some(Mark::Icon(icon::TRASH))), rows, At::Point(at.0, at.1), move |pick| {
+                if pick == 1 {
+                    super::opening::start("the uninstaller", Default::default(), move || crate::sys::uninstall::run(&i));
+                }
+            }, || {});
+        });
+    });
 }
 
 /// Ctrl+C: the copied thing that is chosen goes on the clipboard again, and is not pasted.
@@ -412,7 +633,31 @@ fn start_selected(shift: bool) {
         },
         Some(Item::Window(h, ..)) => crate::sys::tasks::activate(h),
         Some(Item::Theme(i)) => super::settings::apply(|c| looks::apply(c, &looks::LOOKS[i])),
+        Some(Item::Web(_, to)) => super::opening::uri(to),
+        Some(Item::Todo(t)) => {
+            super::extras::todo_add(&t);
+            super::island::hint(icon::TODO, "Added to your list");
+        }
+        Some(Item::Event(s, at)) => {
+            super::extras::event_add(&s);
+            super::island::hint(icon::CALENDAR, format!("{}: {at}", s.title));
+        }
+        Some(Item::Timer(secs, what, _)) => super::extras::timer_start(secs, &what),
+        Some(Item::Place(town, _)) => super::extras::set_place(&town),
         Some(Item::Prefix(_)) | None => {}
+    }
+}
+
+/// The menu of the row that is chosen, beside it.
+fn menu_of_selected() {
+    let at = with_app(|a| {
+        let l = &a.launcher;
+        let r = l.rows.iter().find(|r| r.1 == l.sel)?.0;
+        Some((l.sel, (l.origin.0 + l.surf.px(r.x + 60.0), l.origin.1 + l.surf.px(r.bottom() - 6.0))))
+    })
+    .flatten();
+    if let Some((i, at)) = at {
+        menu_for(i, at);
     }
 }
 
@@ -478,6 +723,7 @@ fn render(a: &mut App) {
     // What is looked for in what was copied, to mark it there.
     let copied = if mode == Mode::Clipboard { look::lower(split(&query).1) } else { String::new() };
     let rich = matches!(l.results.get(sel), Some(Item::Clip(e, _)) if e.body.is_rich());
+    let entry = matches!(l.results.get(sel), Some(Item::Entry(_)));
     let mut rows = Vec::new();
     l.surf.draw(W + M * 2.0, h + M * 2.0, |c| {
         c.panel(M, M, W, h, 16.0);
@@ -515,6 +761,7 @@ fn render(a: &mut App) {
         if results.is_empty() {
             let msg = match mode {
                 Mode::Calc => "Type a sum",
+                Mode::Add => "Type what there is to do, with a day or a time if it has one",
                 Mode::Clipboard if !cfg.clipboard_history => "Clipboard history is off (Settings › System)",
                 Mode::Clipboard if query.trim().chars().count() > 1 => "Nothing found",
                 Mode::Clipboard => "Nothing copied yet",
@@ -559,10 +806,32 @@ fn render(a: &mut App) {
                 }
                 Item::Theme(t) => {
                     let l = &looks::LOOKS[*t];
-                    c.circle(ib.cx(), ib.cy(), 12.0, draw::hex(l.background, 1.0));
+                    let (bg, _, ac) = looks::colours(l);
+                    c.circle(ib.cx(), ib.cy(), 12.0, draw::hex(bg, 1.0));
                     c.circle_line(ib.cx(), ib.cy(), 12.0, theme::border().alpha(2.5), 1.0);
-                    c.circle(ib.cx(), ib.cy(), 5.0, draw::hex(l.accent, 1.0));
+                    c.circle(ib.cx(), ib.cy(), 5.0, draw::hex(ac, 1.0));
                     ("Theme", l.about.to_string())
+                }
+                Item::Web(_, to) => {
+                    glyph(c, ib, icon::GLOBE);
+                    let on = config::ENGINES.iter().find(|e| to.starts_with(e.2)).map(|e| format!("Search with {}", e.1));
+                    ("Web", on.unwrap_or_default())
+                }
+                Item::Todo(_) => {
+                    glyph(c, ib, icon::TODO);
+                    ("Add", "To your to-do list".into())
+                }
+                Item::Event(_, at) => {
+                    glyph(c, ib, icon::CALENDAR);
+                    ("Add", at.clone())
+                }
+                Item::Timer(..) => {
+                    glyph(c, ib, icon::TIMER);
+                    ("Start", String::new())
+                }
+                Item::Place(..) => {
+                    glyph(c, ib, icon::CLOUD_SUN);
+                    ("Weather", "The town's name goes to open-meteo.com".into())
                 }
                 Item::Prefix(p) => {
                     glyph(c, ib, PREFIXES[*p].4);
@@ -619,6 +888,8 @@ fn render(a: &mut App) {
         let keys: &[(&str, &str)] = match mode {
             Mode::Clipboard if rich => &[("↵", "Paste"), ("Shift ↵", "Paste as plain text"), ("Ctrl C", "Copy"), ("Esc", "Close")],
             Mode::Clipboard if n > 0 => &[("↑↓", "Move"), ("↵", "Paste"), ("Ctrl C", "Copy"), ("Esc", "Close")],
+            Mode::Add => &[("↵", "Add"), ("Esc", "Close")],
+            _ if entry => &[("↑↓", "Move"), ("↵", "Open"), ("Shift F10", "More"), ("Esc", "Close"), ("?", "Prefixes")],
             _ => &[("↑↓", "Move"), ("↵", "Open"), ("Esc", "Close"), ("?", "Prefixes")],
         };
         for (k, label) in keys {
@@ -696,8 +967,31 @@ mod tests {
         // Other words find a page too, below its own name.
         assert!(match_of("Background", "wallpaper", "wallp").is_some());
         assert!(match_of("Background", "wallpaper", "zzz").is_none());
+        assert_eq!(split("+ milk"), (Mode::Add, "milk"));
         let mut seen = std::collections::HashSet::new();
         assert!(PREFIXES.iter().all(|p| seen.insert(p.0)));
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_told_from_files() {
+        for yes in ["github.com", "github.com/vyeos/hull", "https://localhost:3000", "news.bbc.co.uk?x=1"] {
+            assert!(is_address(yes), "{yes}");
+        }
+        for no in ["notes.txt", "main.rs", "photo.png", "github com", ".com", "v1.4.0", "hello"] {
+            assert!(!is_address(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn sentences_that_ask_for_something() {
+        assert!(matches!(asked("timer 10 tea"), Some(Item::Timer(600, w, _)) if w == "tea"));
+        assert!(matches!(asked("weather New York"), Some(Item::Place(t, _)) if t == "New York"));
+        assert!(asked("weather").is_none() && asked("whether to go").is_none());
     }
 }
 
@@ -717,6 +1011,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 0x21 => move_sel(-(ROWS as isize)),
                 0x22 => move_sel(ROWS as isize),
                 0x0D => start_selected(shift()),
+                0x5D => menu_of_selected(),
                 0x1B => close(),
                 0x56 if ctrl() => paste(),
                 0x43 if ctrl() => copy_selected(),
@@ -771,6 +1066,36 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            let (x, y) = util::lparam_point(lparam);
+            let i = with_app(|a| {
+                let (dx, dy) = a.launcher.surf.dip(x, y);
+                a.launcher.rows.iter().find(|(r, _)| r.contains(dx, dy)).map(|r| r.1)
+            })
+            .flatten();
+            if let Some(i) = i {
+                let w = gdi::window_rect(hwnd);
+                menu_for(i, (w.left + x, w.top + y));
+            }
+            LRESULT(0)
+        }
+        // The menu key, and Shift+F10 (which comes as a system key).
+        WM_CONTEXTMENU => LRESULT(0),
+        WM_SYSKEYDOWN if wparam.0 as u16 == 0x79 && shift() => {
+            menu_of_selected();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_BACK => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_BACK);
+            }
+            let (open, menu, mh) = with_app(|a| (a.launcher.open, a.menu.open, a.menu.hwnd)).unwrap_or_default();
+            let fg = unsafe { GetForegroundWindow() };
+            if open && !menu && fg != hwnd {
+                if fg.is_invalid() || fg == mh { crate::sys::tasks::activate(hwnd) } else { close() }
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             // About one row per notch (a touchpad sends smaller steps), eased; the selection stays where it is.
             let delta = util::hiword(wparam.0) as i16 as f32;
@@ -789,7 +1114,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if util::loword(wparam.0) as u32 == WA_INACTIVE {
+            // Not for a menu opened from here.
+            let to = HWND(lparam.0 as *mut _);
+            if util::loword(wparam.0) as u32 == WA_INACTIVE && with_app(|a| a.menu.hwnd != to).unwrap_or(true) {
                 close();
             }
             LRESULT(0)

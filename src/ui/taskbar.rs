@@ -241,6 +241,8 @@ pub struct Taskbar {
     asking_pins: std::collections::HashSet<String>,
     /// Unread notifications per tile (by `tile_key`), shown as a badge.
     pub badges: HashMap<isize, usize>,
+    /// Windows that ask to be looked at (they flash), until they come to the front.
+    wants: std::collections::HashSet<isize>,
     /// The tile whose menu is open (its dock, the tile): drawn lit while it is.
     pub menu_for: Option<(HWND, Hit)>,
 }
@@ -288,6 +290,7 @@ impl Taskbar {
             pin_pics: HashMap::new(),
             asking_pins: Default::default(),
             badges: HashMap::new(),
+            wants: Default::default(),
             menu_for: None,
         }
     }
@@ -540,6 +543,8 @@ pub fn refresh_tasks() {
         a.taskbar.icons.retain(|k, _| alive.contains(k));
         a.taskbar.pics.retain(|k, _| alive.contains(k));
         a.taskbar.app_ids.retain(|k, _| alive.contains(k));
+        let fg = sys::tasks::front().0 as isize;
+        a.taskbar.wants.retain(|k| *k != fg && alive.contains(k));
         for v in &mut a.taskbar.views {
             // Pinned tiles (negative keys) stay.
             v.lift.retain(|k, _| *k < 0 || alive.contains(k));
@@ -559,6 +564,7 @@ pub fn refresh_tasks() {
             gdi::invalidate(a.taskbar.hwnd);
         }
         super::peek::windows_changed(a);
+        super::switcher::windows_changed(a);
     });
     if !ask.is_empty() {
         fetch_pictures(ask);
@@ -732,7 +738,7 @@ fn render_view(a: &mut App, vi: usize) {
         _ => None,
     };
     let (dh, dp) = (item(a.taskbar.views[vi].hover), item(a.taskbar.views[vi].pressed));
-    let ictx = super::topbar::item_ctx(a, dh, dp, true);
+    let mut ictx = super::topbar::item_ctx(a, dh, dp, true);
     let target = super::itemdrag::target();
     let shelf = super::shelf::tile(a);
     let tb = &mut a.taskbar;
@@ -740,6 +746,7 @@ fn render_view(a: &mut App, vi: usize) {
     let pics = tb.pics.clone();
     let pin_pics = tb.pin_pics.clone();
     let badges = tb.badges.clone();
+    let wants = tb.wants.clone();
     let here_only = cfg.dock_all_monitors && cfg.dock_windows == "here";
     let monitor = tb.views[vi].monitor;
     // Pinned apps, then every window, or (one dock per screen, as asked) only this screen's.
@@ -768,6 +775,14 @@ fn render_view(a: &mut App, vi: usize) {
         if vert { m.cx() } else { m.cy() }
     };
     let fg = sys::tasks::front();
+    // Items give way before the apps get too small.
+    for step in 0..3 {
+        ictx.squeeze = step;
+        let w: f32 = [&cfg.dock_left, &cfg.dock_right, &cfg.dock_far_left, &cfg.dock_far_right].into_iter().map(|z| super::topbar::row_width(z, &ictx)).filter(|w| *w > 0.0).map(|w| w + 20.0).sum();
+        if w + tile_max + shown.len() as f32 * (tile_max * 0.75 + GAP) + 40.0 <= len {
+            break;
+        }
+    }
     let lw = super::topbar::row_width(&cfg.dock_left, &ictx);
     let rw = super::topbar::row_width(&cfg.dock_right, &ictx);
     let flw = super::topbar::row_width(&cfg.dock_far_left, &ictx);
@@ -1048,12 +1063,17 @@ fn render_view(a: &mut App, vi: usize) {
             let minimized = !tl.windows.is_empty() && tl.windows.iter().all(|t| t.minimized);
             let several = tl.windows.len() > 1;
             let menu_on = lit == Some(hit);
+            let asks = !active && tl.windows.iter().any(|t| wants.contains(&(t.hwnd.0 as isize)));
             let s = if pressed == Some(hit) { 0.97 } else { 1.0 };
             c.with_transform(s, r.cx(), r.cy(), up.0 * 2.0 * lift, up.1 * 2.0 * lift, |c| {
                 if menu_on {
                     // Its menu is open: lit, with the accent ring the open start button has.
                     c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::fill_sel());
                     c.rrect_line(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 10.0, theme::accent().alpha(0.9), 1.5);
+                } else if asks {
+                    // It wants to be looked at: lit in amber, still, until it is.
+                    c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::low().alpha(0.22 + 0.1 * lift));
+                    c.rrect_line(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 10.0, theme::low().alpha(0.8), 1.5);
                 } else if lift > 0.01 || active {
                     c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::fill_hover().alpha(if active { 1.0 } else { lift }));
                 }
@@ -1094,7 +1114,10 @@ fn render_view(a: &mut App, vi: usize) {
                 let m = mark(u, 3.2);
                 c.circle(m.cx(), m.cy(), 1.6, if minimized { theme::dim() } else { theme::faint() });
             };
-            if active {
+            if asks {
+                let m = mark(u, 12.0);
+                c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::low());
+            } else if active {
                 let m = mark(u - if several { 3.0 } else { 0.0 }, 12.0);
                 c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::text());
                 if several {
@@ -1194,8 +1217,8 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let up = (util::hiword(wparam.0) as i16) > 0;
     use super::topbar::Hit as B;
     match hit_at(hwnd, pt.x, pt.y) {
-        Some(Hit::Item(B::Ctl("volume"))) | Some(Hit::Item(B::Sound)) => super::quick::nudge("volume", up),
-        Some(Hit::Item(B::Ctl("brightness"))) => super::quick::nudge("brightness", up),
+        Some(Hit::Item(B::Ctl("volume") | B::Slide("volume") | B::Sound)) => super::quick::nudge("volume", up),
+        Some(Hit::Item(B::Ctl("brightness") | B::Slide("brightness"))) => super::quick::nudge("brightness", up),
         _ => {}
     }
 }
@@ -1544,7 +1567,10 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
                     a.mru.insert(0, h);
                 });
             }
-            with_app(|a| gdi::invalidate(a.taskbar.hwnd));
+            with_app(|a| {
+                a.taskbar.wants.remove(&(h.0 as isize));
+                gdi::invalidate(a.taskbar.hwnd);
+            });
             super::topbar::refresh();
             super::fullscreen_check();
             // The window in front may have been minimized, or come back: its tile goes or returns now, not at the next
@@ -1562,6 +1588,13 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
         HSHELL_FLASH => {
             refresh_tasks_soon();
             super::opening::look(Some(h));
+            // Some flash a window that is in front already.
+            if super::config::get().dock_attention && sys::tasks::front() != h {
+                with_app(|a| {
+                    a.taskbar.wants.insert(h.0 as isize);
+                    gdi::invalidate(a.taskbar.hwnd);
+                });
+            }
         }
         HSHELL_WINDOWDESTROYED | HSHELL_REDRAW => refresh_tasks_soon(),
         HSHELL_APPCOMMAND => {
@@ -1584,6 +1617,11 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
     }
 }
 
+fn follows_media() -> bool {
+    let c = super::config::get();
+    c.zone_of("media").is_some() || c.island_shows("media")
+}
+
 fn on_tick() {
     super::idle::tick();
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1597,7 +1635,7 @@ fn on_tick() {
     }
     super::beside_work_area();
     // The top bar's "now playing" item follows what plays (the control centre asks by itself while open).
-    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 0 && super::config::get().zone_of("media").is_some() && !with_app(|a| a.quick.pres.open).unwrap_or(false) {
+    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 0 && follows_media() && !with_app(|a| a.quick.pres.open).unwrap_or(false) {
         super::quick::refresh_media();
     }
     // Pictures that were not ready when a window appeared are asked for again.
@@ -1609,6 +1647,7 @@ fn on_tick() {
     }
     sys::appbar::keep_hidden();
     super::topbar::refresh();
+    super::extras::tick();
     super::island::tick();
     super::fullscreen_check();
     super::quick::tick();
@@ -1781,6 +1820,20 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             super::tips::close();
             let hit = hit_at(hwnd, x, y);
             let p = along(x, y);
+            if let Some(Hit::Item(super::topbar::Hit::Slide(id))) = hit {
+                let at = with_app(|a| {
+                    let v = a.taskbar.view(hwnd)?;
+                    Some((v.hits.iter().find(|h| Some(h.1) == hit)?.0, v.surf.dip(x, y).0))
+                })
+                .flatten();
+                if let Some((r, dx)) = at {
+                    super::topbar::slide_press(id, r, dx);
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
             with_app(|a| {
                 if let Some(v) = a.taskbar.view(hwnd) {
                     v.pressed = hit;
@@ -1817,7 +1870,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             super::shelf::release();
             let pressed = with_app(|a| a.taskbar.view(hwnd).and_then(|v| v.pressed.take())).flatten();
             gdi::invalidate(hwnd);
-            if msg == WM_LBUTTONUP && (super::topbar::drag_end() || super::itemdrag::release()) {
+            if msg == WM_LBUTTONUP && (super::topbar::slide_end() || super::topbar::drag_end() || super::itemdrag::release()) {
                 return LRESULT(0);
             }
             // A drag ends where it was let go: the tile takes that place, and it was no click.
@@ -1859,6 +1912,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             });
             gdi::invalidate(hwnd);
         }
+        WM_MOUSEMOVE if with_app(|a| a.taskbar.view(hwnd).map(|v| v.surf.dip(x, y).0)).flatten().is_some_and(super::topbar::slide_move) => {}
         WM_MOUSEMOVE if super::topbar::tray_pressed() => {
             super::topbar::drag_move();
         }
@@ -2018,6 +2072,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         // WM_CLIPBOARDUPDATE: something was copied (clipboard history).
         0x031D => {
             super::clipboard::on_update();
+            super::capture::on_update();
             LRESULT(0)
         }
         WM_TIMER => {
@@ -2145,6 +2200,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             place(hwnd, shell, false);
             // Screens may have come or gone: one dock and bar on each, as the settings ask.
             super::screens::sync();
+            if msg == WM_DISPLAYCHANGE {
+                super::quick::screens_changed();
+            }
             LRESULT(0)
         }
         WM_INPUT => {

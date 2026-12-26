@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use super::{settings, spawn, ui_call};
-use crate::sys::update::{self, Version};
+use crate::sys::{rollback, update::{self, Version}};
 
 #[derive(Clone, PartialEq)]
 enum State {
@@ -105,7 +105,12 @@ fn install(v: Version, quietly: bool) {
         let next = match update::fetch(v) {
             Ok(_) if quietly && update::untouched_for() < AWAY => State::Available(v),
             // Returns only when it did not work: the installer ends this Hull.
-            Ok(setup) => State::Failed(update::install(&setup, sign_in), Some(v)),
+            Ok(setup) => {
+                if let Err(e) = rollback::prepare(v) {
+                    crate::log!("update: no way back: {e}");
+                }
+                State::Failed(update::install(&setup, sign_in), Some(v))
+            }
             Err(why) if quietly => {
                 crate::log!("update: {why}; again in an hour");
                 ui_call(wait_an_hour);
@@ -120,6 +125,10 @@ fn install(v: Version, quietly: bool) {
 /// This Hull keeps itself up to date, when the settings say so.
 pub fn start() {
     ON.with(|o| o.set(update::installed()));
+    // The last update did not work, and this is the Hull from before it.
+    if let Some(v) = rollback::failed().filter(|v| Some(*v) > update::parse(env!("CARGO_PKG_VERSION"))) {
+        set(State::Failed("it did not start, so Hull went back to the version before".into(), Some(v)));
+    }
 }
 
 /// Once a minute.
@@ -133,7 +142,8 @@ pub fn tick() {
     match state() {
         State::Checking | State::Installing(_) => {}
         State::Available(v) => {
-            if update::untouched_for() >= AWAY && !super::fullscreen() {
+            // One that did not start is put in only when asked to; the next version is tried again.
+            if update::untouched_for() >= AWAY && !super::fullscreen() && rollback::failed() != Some(v) {
                 install(v, true);
             }
         }

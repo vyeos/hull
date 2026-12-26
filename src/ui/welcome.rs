@@ -91,7 +91,7 @@ fn close() {
     with_app(|a| {
         a.welcome.open = false;
         gdi::hide(a.welcome.hwnd);
-        a.welcome.surf.release();
+        a.welcome.surf.rest();
     });
     let f = seen_file();
     let written = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&f, ""));

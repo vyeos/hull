@@ -56,6 +56,9 @@ fn own_icon(app_id: &str) -> Option<&'static str> {
         "Windows.SystemToast.Bthprops" => icon::BLUETOOTH,
         "Windows.SystemToast.Usb.Notification" => icon::USB,
         "Windows.SystemToast.HelloFace" => icon::FACE,
+        "Hull.timer" => icon::TIMER,
+        "Hull.event" => icon::CALENDAR,
+        "Hull.agent" => icon::AGENT,
         _ => return None,
     })
 }
@@ -236,14 +239,21 @@ pub fn on_list(list: Vec<Toast>) {
         (new, notes_on(a))
     })
     .unwrap_or_default();
+    // A code to type in waits in the island, also while banners are off or held back.
+    for t in &new {
+        super::extras::on_note(&t.title, &t.body, &t.app);
+    }
     if on {
-        for t in new {
+        // A screenshot that waits on its card needs no words beside it.
+        let shown = super::capture::just_shown();
+        for t in new.into_iter().filter(|t| !(shown && t.app_id.starts_with(SNIPPING_TOOL))) {
             super::island::note(Item::from_toast(&t));
         }
     }
 }
 
 pub fn banner_from_balloon(b: Balloon) {
+    super::extras::on_note(&b.title, &b.text, &b.app);
     if with_app(|a| notes_on(a)).unwrap_or(false) {
         super::island::note(Item { app: b.app, title: b.title, body: b.text, ..Default::default() });
     }
@@ -481,6 +491,15 @@ pub fn what_opens(app_id: &str, app: &str, windows: &[(Option<String>, Option<St
 /// it starts) and the notification is dismissed. For one that no app can be found for, Hull says so and leaves it: returns
 /// false.
 pub fn open(item: &Item) -> bool {
+    // Hull's own.
+    match item.app_id.as_str() {
+        "Hull.timer" | "Hull.agent" => return true,
+        "Hull.event" => {
+            super::calendar::open();
+            return true;
+        }
+        _ => {}
+    }
     let own = super::pins::own_exe();
     let found = with_app(|a| {
         let windows: Vec<(Option<String>, Option<String>, String)> = a

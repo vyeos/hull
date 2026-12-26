@@ -17,9 +17,10 @@ A dock, a top bar, one search box, a control centre, notifications and Task View
 </p>
 
 - **Small.** One 3.5 MB program. No Electron, no web view, no background services.
-- **Private.** No telemetry, no account. Hull goes online only to update itself, and only if you ask it to.
+- **Private.** No telemetry, no account. Hull goes online only for what you switch on yourself: updates, the weather in a
+  town you name, a calendar address you give it.
 - **Reversible.** Quit Hull and Windows' taskbar, Start and everything else is back as it was, even after a crash.
-- **Yours.** Nine themes, every edge of the screen, and one plain settings file that applies as you save it.
+- **Yours.** Ten themes, every item where you want it and in the size you like, every edge of the screen, and one plain settings file that applies as you save it.
 
 ## Install
 
@@ -48,7 +49,9 @@ There is also a [portable zip](https://github.com/vyeos/hull/releases/latest/dow
 ### One box for everything
 
 <kbd>Win</kbd> opens it. Apps, files, windows, Windows' settings, Hull's own commands and sums, in one list.
-Type `?` for the prefixes that narrow it down: `>` commands, `/` files, `@` windows, `;` clipboard, `#` themes, `=` maths.
+Type `?` for the prefixes that narrow it down: `>` commands, `/` files, `@` windows, `;` clipboard, `#` themes, `=` maths,
+`+` something to do or an appointment. Files on every disk Windows indexes, the web as the last row, `timer 25 tea`, and a
+right click for the rest: run as administrator, pin, show in folder, uninstall.
 
 <img src="docs/screenshots/search.webp" width="900" alt="The search box over the desktop, listing apps, commands and settings for 're'">
 
@@ -60,12 +63,17 @@ projecting, keyboard layouts and more. Click the pencil and drag things about; d
 
 <img src="docs/screenshots/control-centre.webp" width="900" alt="The control centre with toggles, brightness, volume and what is playing">
 
-### Nine looks, and your own
+### An island and items that tell you things
 
-Each sets the colours, the fonts and how round corners are.
-Change anything after that.
+A running timer, your next appointment, a sign-in code to copy, a dot while something uses the microphone or the camera: they
+show beside the clock while they matter. Weather, processor, memory, disk, network, timer, to-dos, the next event and how much
+of your AI plans is left go on the bar, on the dock or into the control centre, each small, medium or large. A screenshot
+waits under the bar for a few seconds: drag it into any window, or draw on it first.
 
-<img src="docs/screenshots/themes.webp" width="900" alt="The control centre in six of the themes: Harbour, Ember, Phosphor, Broadsheet, Nocturne and Sorbet">
+### Ten looks, and your own
+
+Each sets the colours, the fonts, how round corners are and how much of your wallpaper shows through. One takes its colours
+from the wallpaper itself. Change anything after that.
 
 ### A dock and a bar for any edge
 
@@ -81,13 +89,14 @@ you want them.
 |---|---|
 | **Notifications** | Slide out of the clock and collect behind the bell. Do not disturb, and a dot on the app's tile |
 | **Task View** | Every window, live, and your virtual desktops |
-| **Alt+Tab** | With live previews, and <kbd>Alt</kbd> <kbd>`</kbd> for one app's windows |
+| **Alt+Tab** | With live previews, and <kbd>Alt</kbd> <kbd>`</kbd> for one app's windows. Type to narrow it, 1 to 9 to go there, <kbd>Delete</kbd> to close one |
 | **Snap layouts** | <kbd>Win</kbd> <kbd>Z</kbd>, or drag a window to the top |
 | **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Texts and pictures, with a preview and a search. Saved encrypted on your PC; what password managers mark private is skipped |
 | **Shelf** | Drag files onto the dock to hold them there, from as many places as you like, then drag them all out where you need them |
 | **Colour picker** | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd>. Any colour on the screen as hex, RGBA, OKLCH or HSL |
 | **Tray icons** | All your programs' icons, on the bar or behind an arrow |
-| **Volume and brightness** | A small pop-up of Hull's instead of Windows' |
+| **Volume and brightness** | A small pop-up of Hull's instead of Windows'. External screens too, over their cable |
+| **Coding agents** | The island says when Claude Code or Codex is done or waits for you |
 | **Trackpad** | Three-finger tap for search, four for notifications. Swipe up for Task View, three fingers sideways to switch windows, four to switch desktops |
 
 <p>
@@ -120,6 +129,8 @@ Rest on an icon to see its name and its keys.
 hull theme harbour
 hull set dock.edge left
 hull notify "Build finished" "0 errors" --app Cargo
+hull timer 25 tea
+hull items size weather l
 hull run overview
 hull help
 ```

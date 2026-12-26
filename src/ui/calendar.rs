@@ -1,6 +1,9 @@
 //! The calendar: a month at a glance, opened from the clock (on the bar, the island or the dock). Today's date on top,
 //! then the month with today marked; arrows (or the wheel, or ← →) go through the months, the month's name brings today
 //! back. Weeks start on the day Windows' region settings say.
+//!
+//! A day with something on it has a dot. Under the month is what is on the chosen day (today, until another is clicked):
+//! Hull's own appointments, which can be taken away here, and those of the calendars named in the settings.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -8,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::anim::{self, Curve, Tween};
 use super::draw::{self, R, Surface, Text, icon, theme};
 use super::{App, gdi, with_app};
+use crate::sys::when;
 use crate::util;
 
 const CELL: f32 = 38.0;
@@ -27,6 +31,9 @@ enum Hit {
     Next,
     Today,
     Day(i32),
+    /// An appointment of the day that is shown, to take away; and to write a new one.
+    Drop(usize),
+    Add,
 }
 
 pub struct Calendar {
@@ -36,9 +43,12 @@ pub struct Calendar {
     t: Tween,
     /// The month shown: (year, month 1..12).
     shown: (i32, u32),
+    /// The day whose appointments are listed (days since 1970).
+    day: i64,
     /// Sliding between months: -1 / 1 for the way it went, 0 when still.
     slide: Tween,
     hits: Vec<(R, Hit)>,
+    listed: Vec<crate::sys::ics::Event>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
     origin: (i32, i32),
@@ -49,7 +59,7 @@ impl Calendar {
     pub fn create() -> Calendar {
         let class = gdi::register_class("HullCalendar", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
-        Calendar { hwnd, open: false, surf: Surface::new(hwnd), t: Tween::new(0.0), shown: (2026, 1), slide: Tween::new(0.0), hits: Vec::new(), hover: None, pressed: None, origin: (0, 0), anchor: Default::default() }
+        Calendar { hwnd, open: false, surf: Surface::new(hwnd), t: Tween::new(0.0), shown: (2026, 1), day: 0, slide: Tween::new(0.0), hits: Vec::new(), listed: Vec::new(), hover: None, pressed: None, origin: (0, 0), anchor: Default::default() }
     }
 }
 
@@ -118,8 +128,38 @@ fn first_day() -> u32 {
 
 // ------------------------------------------------------------------------------------------------------------ the panel
 
-fn height() -> f32 {
-    HEAD + NAV + DOW + CELL * 6.0 + PAD
+/// Under the month: a line for the day, its appointments (this many at most), and what went wrong.
+const LINE: f32 = 30.0;
+const MOST: usize = 5;
+
+fn height(events: usize, trouble: bool) -> f32 {
+    HEAD + NAV + DOW + CELL * 6.0 + 8.0 + 34.0 + LINE * events.clamp(1, MOST) as f32 + if trouble { 34.0 } else { 0.0 } + 10.0
+}
+
+/// The day since 1970 of a day of the grid, and back to what the grid knows. Pure.
+fn day_number(shown: (i32, u32), d: u32, off: i32) -> i64 {
+    let (y, m) = add_months(shown.0, shown.1, off);
+    when::day_of(y as i64, m as i64, d as i64)
+}
+
+/// "Today", "Tomorrow", "Tuesday 29 December". Pure.
+fn day_title(day: i64, today: i64) -> String {
+    match day - today {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        _ => {
+            let (_, m, d) = when::civil(day);
+            format!("{} {d} {}", DAYS[when::weekday(day) as usize], MONTHS[m as usize - 1])
+        }
+    }
+}
+
+/// The search opens with the day written already, for the rest to be typed.
+fn add_to(day: i64) {
+    let (_, m, d) = when::civil(day);
+    let today = super::extras::now().div_euclid(when::DAY);
+    close();
+    super::launcher::open_with(&if day == today { "+ today ".to_string() } else { format!("+ {d} {} ", &MONTHS[m as usize - 1][..3].to_lowercase()) });
 }
 
 pub fn toggle() {
@@ -139,12 +179,11 @@ pub fn open() {
         let c = &mut a.calendar;
         let (y, m, _) = today();
         c.shown = (y, m);
+        c.day = super::extras::now().div_euclid(when::DAY);
         c.slide.set(0.0);
         c.hover = None;
         c.pressed = None;
         c.anchor = at;
-        let (x, y) = at.place(c.surf.px(W), c.surf.px(height()), c.surf.px(super::screens::GAP));
-        c.origin = (x - c.surf.px(M), y - c.surf.px(M));
         c.open = true;
         c.t.set(0.0);
         c.t.to(1.0, if anim::reduced() { 120 } else { 180 }, Curve::Out);
@@ -196,6 +235,10 @@ fn go(delta: i32) {
 fn back_to_today() {
     let (y, m, _) = today();
     let cur = with_app(|a| a.calendar.shown).unwrap_or((y, m));
+    with_app(|a| {
+        a.calendar.day = super::extras::now().div_euclid(when::DAY);
+        gdi::invalidate(a.calendar.hwnd);
+    });
     let delta = (y * 12 + m as i32) - (cur.0 * 12 + cur.1 as i32);
     if delta != 0 {
         go(delta);
@@ -203,7 +246,17 @@ fn back_to_today() {
 }
 
 fn render(a: &mut App) {
+    // What is on in the six weeks of the grid.
+    let h24 = super::config::get().clock_24h;
+    let (events, trouble) = {
+        let c = &a.calendar;
+        let first = day_number(c.shown, 1, 0) - 7;
+        (a.extras.events(first * when::DAY, (first + 50) * when::DAY), a.extras.calendar_trouble.clone())
+    };
     let c = &mut a.calendar;
+    let on = |d: i64| events.iter().filter(move |e| e.start < (d + 1) * when::DAY && e.end.max(e.start + 1) > d * when::DAY);
+    let listed: Vec<_> = on(c.day).cloned().collect();
+    let day = c.day;
     let t = c.t.value();
     if !c.open && c.t.done() {
         gdi::hide(c.hwnd);
@@ -212,8 +265,12 @@ fn render(a: &mut App) {
         }
         return;
     }
-    let h = height();
+    let h = height(listed.len(), trouble.is_some());
+    // It keeps its distance from the bar it opened from, however long the day's list is.
+    let (x, y) = c.anchor.place(c.surf.px(W), c.surf.px(h), c.surf.px(super::screens::GAP));
+    c.origin = (x - c.surf.px(M), y - c.surf.px(M));
     let (ty, tm, td) = today();
+    let today_n = when::day_of(ty as i64, tm as i64, td as i64);
     let (sy, sm) = c.shown;
     let first = first_day();
     let days = grid(sy, sm, first);
@@ -272,8 +329,15 @@ fn render(a: &mut App) {
                     } else if hover == Some(key) {
                         cv.circle(cx, cy, 15.0, theme::fill_hover().alpha(1.5));
                     }
+                    let n = day_number((sy, sm), *d, *off);
+                    if n == day && !is_today {
+                        cv.circle_line(cx, cy, 14.5, theme::accent().alpha(0.8), 1.4);
+                    }
+                    if on(n).next().is_some() {
+                        cv.circle(cx, cy + 11.0, 1.8, if is_today { theme::on_accent() } else if *off == 0 { theme::accent() } else { theme::dim() });
+                    }
                     let col = if is_today {
-                        theme::BLACK
+                        theme::on_accent()
                     } else if *off != 0 {
                         theme::faint().alpha(0.7)
                     } else if weekend {
@@ -285,9 +349,52 @@ fn render(a: &mut App) {
                     hits.push((r, key));
                 }
             });
+            // The day that is chosen, and what is on.
+            let ay = dy0 + CELL * 6.0 + 8.0;
+            cv.rect(x0, ay, W - PAD * 2.0, 1.0, theme::border());
+            cv.text(&day_title(day, today_n), x0, ay + 4.0, W - PAD * 2.0 - 34.0, 30.0, &Text::new(12.5, theme::text_2()).w(600));
+            let b = R::new(M + W - PAD - 26.0, ay + 6.0, 26.0, 26.0);
+            if hover == Some(Hit::Add) {
+                cv.rrect(b.x, b.y, b.w, b.h, 13.0, theme::fill_hover().alpha(1.4));
+            }
+            cv.icon(icon::PLUS, b.cx(), b.cy(), 13.0, if hover == Some(Hit::Add) { theme::text() } else { theme::muted() }, 1.9);
+            hits.push((b, Hit::Add));
+            let mut y = ay + 34.0;
+            if listed.is_empty() {
+                cv.text("Nothing on", x0, y, W - PAD * 2.0, LINE, &Text::new(12.0, theme::faint()));
+                y += LINE;
+            }
+            let more = listed.len().saturating_sub(MOST);
+            for (i, e) in listed.iter().take(if more > 0 { MOST - 1 } else { MOST }).enumerate() {
+                let r = R::new(x0, y, W - PAD * 2.0, LINE);
+                cv.rrect(r.x, r.y + 7.0, 3.0, LINE - 14.0, 1.5, if e.from == 0 { theme::accent() } else { theme::faint() });
+                let time = if e.all_day { "All day".to_string() } else { crate::sys::ics::time_said(e.start, h24) };
+                let wt = if h24 { 48.0 } else { 62.0 };
+                cv.text(&time, r.x + 12.0, y, wt, LINE, &Text::new(11.5, theme::muted()).num());
+                cv.text(&e.title, r.x + 12.0 + wt, y, r.w - wt - 12.0 - 28.0, LINE, &Text::new(12.5, theme::text()));
+                // Only Hull's own can be taken away here.
+                if e.from == 0 {
+                    let x = R::new(r.right() - 24.0, y + 3.0, 24.0, 24.0);
+                    let on = hover == Some(Hit::Drop(i));
+                    if on {
+                        cv.rrect(x.x, x.y, x.w, x.h, 12.0, theme::fill_hover().alpha(1.4));
+                    }
+                    cv.icon(icon::CLOSE, x.cx(), x.cy(), 9.0, if on { theme::text() } else { theme::dim() }, 1.8);
+                    hits.push((x, Hit::Drop(i)));
+                }
+                y += LINE;
+            }
+            if more > 0 {
+                cv.text(&format!("{} more", more + 1), x0 + 12.0, y, W - PAD * 2.0, LINE, &Text::new(12.0, theme::faint()));
+                y += LINE;
+            }
+            if let Some(t) = &trouble {
+                cv.text(t, x0, y, W - PAD * 2.0, 32.0, &Text::new(11.0, theme::low()).wrap());
+            }
         });
     });
     c.hits = hits;
+    c.listed = listed;
     let (dx, dy) = if reduced { (0, 0) } else { let d = c.anchor.toward(4.0 * (1.0 - t)); (c.surf.px(d.0), c.surf.px(d.1)) };
     c.surf.present(c.origin.0 + dx, c.origin.1 + dy, t);
     if !c.t.done() || !c.slide.done() {
@@ -334,10 +441,29 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 Some(Hit::Prev) => go(-1),
                 Some(Hit::Next) => go(1),
                 Some(Hit::Today) => back_to_today(),
-                // A day of the month before or after: that month.
-                Some(Hit::Day(k)) if k < 0 => go(-1),
-                Some(Hit::Day(k)) if k >= 100 => go(1),
-                _ => {}
+                Some(Hit::Day(k)) => {
+                    let off = if k < 0 { -1 } else { k / 100 };
+                    with_app(|a| {
+                        let c = &mut a.calendar;
+                        c.day = day_number(c.shown, (k - off * 100) as u32, off);
+                    });
+                    // A day of the month before or after: that month.
+                    if off != 0 {
+                        go(off);
+                    }
+                }
+                Some(Hit::Add) => {
+                    if let Some(d) = with_app(|a| a.calendar.day) {
+                        add_to(d);
+                    }
+                }
+                Some(Hit::Drop(i)) => {
+                    if let Some(e) = with_app(|a| a.calendar.listed.get(i).cloned()).flatten() {
+                        super::extras::event_drop(&e);
+                    }
+                    gdi::invalidate(hwnd);
+                }
+                None => {}
             }
             LRESULT(0)
         }
@@ -370,6 +496,15 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_have_their_numbers() {
+        assert_eq!(day_number((2026, 12), 26, 0), when::day_of(2026, 12, 26));
+        assert_eq!(day_number((2026, 12), 3, 1), when::day_of(2027, 1, 3));
+        assert_eq!(day_number((2026, 1), 30, -1), when::day_of(2025, 12, 30));
+        let d = when::day_of(2026, 12, 29);
+        assert_eq!((day_title(d, d), day_title(d, d - 1), day_title(d, d - 3)), ("Today".into(), "Tomorrow".into(), "Tuesday 29 December".into()));
+    }
 
     #[test]
     fn dates() {

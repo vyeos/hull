@@ -21,6 +21,8 @@ windows = { version = "0.62", features = [
     # Wi-Fi networks, Bluetooth audio, project to a screen, the trackpad.
     "Win32_NetworkManagement_WiFi",
     "Win32_NetworkManagement_Ndis",
+    # How much goes over the network.
+    "Win32_NetworkManagement_IpHelper",
     # Updates: asking GitHub, and the checksum of what comes.
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",
@@ -43,6 +45,9 @@ windows = { version = "0.62", features = [
     "Media_Control",
     # Thumbnails and app logos arrive as WinRT streams.
     "Storage_Streams",
+    # Files everywhere Windows keeps an index.
+    "Storage",
+    "Storage_Search",
     # Pasting into the search box.
     "Win32_System_Memory",
     # Cloaked windows (other virtual desktops), the real frame for snapping, live thumbnails.
@@ -68,6 +73,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Shutdown",
     "Win32_System_Console",
     "Win32_System_SystemInformation",
+    # The time zones calendars are written in.
+    "Win32_System_Time",
+    "Globalization",
     # COPYDATASTRUCT: what programs send the tray.
     "Win32_System_DataExchange",
     # Laptop screen brightness.

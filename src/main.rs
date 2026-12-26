@@ -78,7 +78,9 @@ fn main() {
             ui::run(opts);
             util::end_process(0);
         }
+        Some("--guard-for") => sys::guard::detach(&args[1..]),
         Some("--guard") => sys::guard::run(&args[1..]),
+        Some("--mind-update") => sys::rollback::mind(&args[1..]),
         Some("--restore") => {
             sys::appbar::show_explorer_taskbar();
             sys::shell_hide::restore_settings();

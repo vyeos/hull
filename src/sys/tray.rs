@@ -363,6 +363,9 @@ pub fn start(notify: HWND, notify_msg: u32, relay: bool) -> windows::core::Resul
         // Some programs look for the notification area inside the tray window to place their pop-ups.
         let _ = CreateWindowExW(Default::default(), w!("TrayNotifyWnd"), w!(""), WS_CHILD, 0, 0, 0, 0, Some(hwnd), None, Some(hinst), None);
         HOST.with(|h| *h.borrow_mut() = Some(Host { hwnd, notify, notify_msg, relay }));
+        if relay {
+            lend_task_list(hwnd);
+        }
         crate::log!("tray: host window created, relay to Explorer: {relay}");
         announce_to_programs(hwnd);
         Ok(hwnd)
@@ -373,10 +376,34 @@ unsafe extern "system" fn plain_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
+/// The property of the taskbar's window that names the window which keeps the list of tasks.
+const TASKBAND: PCWSTR = w!("TaskbandHWND");
+
+/// `ITaskbarList` (progress, badges and buttons on a program's taskbar button) finds the list of tasks through a property of the
+/// first `Shell_TrayWnd`. Ours is first and had none, so it answered "not implemented", and programs that take that for a
+/// failure (WPF ones, such as SourceTree) ended as they started. Explorer's own list is still there: ours names it, too.
+/// Asked again with every tick, as a new Explorer has a new one.
+fn lend_task_list(ours: HWND) {
+    unsafe {
+        let real = explorer_tray(Some(ours)).map(|e| GetPropW(e, TASKBAND)).unwrap_or_default();
+        if real == GetPropW(ours, TASKBAND) {
+            return;
+        }
+        if real.is_invalid() {
+            let _ = RemovePropW(ours, TASKBAND);
+        } else if let Err(e) = SetPropW(ours, TASKBAND, Some(real)) {
+            crate::log!("tray: the list of tasks was not passed on: {e}");
+        }
+    }
+}
+
 /// Keeps our window first in line (Explorer restarting puts a new `Shell_TrayWnd` in front) and drops icons of dead programs.
 /// Call about once a second. True when Explorer's had been in front: icons may have gone to it meanwhile.
 pub fn tick() -> bool {
-    let Some(ours) = HOST.with(|h| h.borrow().as_ref().map(|h| h.hwnd)) else { return false };
+    let Some((ours, relay)) = HOST.with(|h| h.borrow().as_ref().map(|h| (h.hwnd, h.relay))) else { return false };
+    if relay {
+        lend_task_list(ours);
+    }
     let mut behind = false;
     unsafe {
         // Raise ours again only when Explorer's new tray got in front (Explorer restarted). Another host in front (RustyFiles'
@@ -397,6 +424,8 @@ pub fn tick() -> bool {
 pub fn stop() {
     let Some(host) = HOST.with(|h| h.borrow_mut().take()) else { return };
     unsafe {
+        // What a window was given has to be taken from it before it goes.
+        let _ = RemovePropW(host.hwnd, TASKBAND);
         let _ = DestroyWindow(host.hwnd);
         let hinst = hinstance();
         let _ = UnregisterClassW(w!("TrayNotifyWnd"), Some(hinst));

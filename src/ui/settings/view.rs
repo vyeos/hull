@@ -30,7 +30,7 @@ pub fn render(a: &mut App) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if surf.w > 0 {
-            surf.release();
+            surf.rest();
             s.fonts.clear();
             crate::ui::idle::trim_soon();
         }
@@ -205,7 +205,7 @@ impl Page<'_> {
             self.add(r, Ctl::Section(i));
             y += 39.0;
         }
-        if h > 380.0 {
+        if h > 420.0 {
             let y = M + h - 40.0;
             c.app_mark(R::new(M + 20.0, y, 20.0, 20.0));
             c.text(&format!("Hull {}", env!("CARGO_PKG_VERSION")), M + 48.0, y, 120.0, 20.0, &Text::new(12.0, theme::muted()));
@@ -462,30 +462,37 @@ impl Page<'_> {
         r.bottom() + 14.0
     }
 
-    /// Each theme in its own colours, letters and corners.
+    /// Each theme in its own colours, letters and corners: a little screen with its bar and its dock.
     fn looks(&mut self, c: &mut Canvas, y: f32) -> f32 {
         let on = looks::current(self.cfg).map(|l| l.id);
-        let n = if self.cw > 660.0 { 4 } else { 3 };
-        let (gw, gh) = ((self.cw - 10.0 * (n - 1) as f32) / n as f32, 76.0);
+        let n = if self.cw > 560.0 { 5 } else { 4 };
+        let (gw, gh) = ((self.cw - 10.0 * (n - 1) as f32) / n as f32, 84.0);
         for (i, l) in LOOKS.iter().enumerate() {
             let r = R::new(self.cx + (i % n) as f32 * (gw + 10.0), y + (i / n) as f32 * (gh + 10.0), gw, gh);
-            let (bg, fg, ac) = (hex(l.background, 1.0), hex(l.foreground, 1.0), hex(l.accent, 1.0));
+            let (bg, fg, ac) = looks::colours(l);
+            let (bg, fg, ac) = (hex(bg, 1.0), hex(fg, 1.0), hex(ac, 1.0));
             let k = looks::corner_scale(l.corners) / looks::corner_scale(&self.cfg.corners);
             let (chosen, hot) = (on == Some(l.id), self.hot(Ctl::Look(i)));
             c.with_transform(if self.down(Ctl::Look(i)) { 0.98 } else { 1.0 }, r.cx(), r.cy(), 0.0, 0.0, |c| {
                 c.rrect(r.x, r.y, r.w, r.h, 12.0 * k, bg);
-                let line = if chosen { theme::text() } else if hot { theme::text().alpha(0.45) } else { theme::border().alpha(1.6) };
+                // Something of its accent behind what is frosted.
+                if l.glass > 0 {
+                    let g = l.glass as f32 / 100.0;
+                    c.rrect_hgrad(r.x, r.y, r.w, r.h, 12.0 * k, &[(0.0, bg), (1.0, bg.lerp(ac, g))]);
+                }
+                let line = if chosen { theme::accent() } else if hot { theme::text().alpha(0.45) } else { theme::border().alpha(1.6) };
                 c.rrect_line(r.x, r.y, r.w, r.h, 12.0 * k, line, if chosen { 2.0 } else { 1.0 });
                 let font = if l.font.is_empty() { "Segoe UI Variable Text" } else { l.font };
-                c.text_in(font, l.name, r.x + 13.0, r.y + 22.0, r.w - 40.0, 14.0, 600, fg);
-                // A little bar with its accent.
-                let b = R::new(r.x + 13.0, r.bottom() - 30.0, 58.0, 18.0);
-                c.rrect(b.x, b.y, b.w, b.h, 8.0 * k, fg.alpha(0.1));
-                c.rrect(b.x + 3.0, b.y + 3.0, 26.0, 12.0, 5.0 * k, ac);
-                c.circle(b.x + 38.0, b.cy(), 2.2, fg.alpha(0.7));
-                c.circle(b.x + 47.0, b.cy(), 2.2, fg.alpha(0.4));
+                c.text_in(font, l.name, r.x + 12.0, r.y + 20.0, r.w - 34.0, 13.0, 600, fg);
+                // Its dock: a tile that is on, others, and the dot of one that runs.
+                let d = R::new(r.x + 12.0, r.bottom() - 34.0, 68.0, 22.0);
+                c.rrect(d.x, d.y, d.w, d.h, 7.0 * k, fg.alpha(0.09));
+                c.rrect_line(d.x, d.y, d.w, d.h, 7.0 * k, fg.alpha(0.12), 1.0);
+                for (j, col) in [ac, fg.alpha(0.55), fg.alpha(0.3)].into_iter().enumerate() {
+                    c.rrect(d.x + 5.0 + j as f32 * 20.0, d.y + 4.0, 14.0, 14.0, 4.5 * k, col);
+                }
                 if chosen {
-                    c.icon(icon::CHECK, r.right() - 18.0, r.y + 20.0, 14.0, fg, 2.2);
+                    c.icon(icon::CHECK, r.right() - 17.0, r.y + 20.0, 13.0, fg, 2.2);
                 }
             });
             self.add(r, Ctl::Look(i));
@@ -514,6 +521,9 @@ impl Page<'_> {
             }
             Kind::Tray(_) => seg_width(&TRAY_OPTS),
             Kind::Pin(_) => button_width("Unpin"),
+            Kind::Size => seg_width(&model::size_names(s.key)),
+            Kind::Text(_) => 230.0,
+            Kind::Calendar(_) => button_width("Remove"),
         };
         let tt = Text::new(13.5, theme::text()).w(500);
         let tw = draw::measure(&s.title, &tt);
@@ -652,6 +662,18 @@ impl Page<'_> {
                 self.segmented(c, r.x, cy, &TRAY_OPTS, sel, |j| Ctl::Tray(i, j));
             }
             Kind::Pin(i) => self.button(c, r, "Unpin", Ctl::Unpin(*i), false),
+            Kind::Size => {
+                let sel = crate::ui::config::sizes_offered(key).iter().position(|x| *x == cfg.item_size(key)).unwrap_or(0);
+                self.segmented(c, r.x, cy, &model::size_names(key), sel, |j| Ctl::ItemSize(key, j));
+            }
+            Kind::Text(empty) => {
+                let typed = self.s.editing.as_ref().filter(|e| e.0 == key).map(|e| e.1.clone());
+                let typing = typed.is_some();
+                self.field_box(c, r, typing, self.hot(Ctl::Field(key)));
+                self.field_text(c, R::new(r.x + 12.0, r.y, r.w - 20.0, r.h), &typed.unwrap_or_else(|| model::field_value(cfg, key)), empty, typing, false);
+                self.add(r, Ctl::Field(key));
+            }
+            Kind::Calendar(i) => self.button(c, r, "Remove", Ctl::Uncalendar(*i), false),
         }
     }
 

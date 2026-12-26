@@ -46,6 +46,11 @@ pub fn listen(hwnd: HWND, on: bool) {
     }
 }
 
+/// The window of whoever put there what is on the clipboard.
+pub fn owner() -> Option<HWND> {
+    unsafe { GetClipboardOwner() }.ok().filter(|h| !h.is_invalid())
+}
+
 /// Whether what is on the clipboard was put there by `hwnd`.
 pub fn is_from(hwnd: HWND) -> bool {
     unsafe { GetClipboardOwner() }.is_ok_and(|o| o == hwnd)

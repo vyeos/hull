@@ -22,7 +22,7 @@ use super::focus::{self, Go};
 use super::menu::{self, Entry, Mark};
 use super::quick_view::{self as view, M, Placed, View, W, radio_on};
 use super::{App, Mail, config, gdi, post_mail, spawn, ui_call, with_app};
-use crate::sys::{self, bt, extra, media::Now, mixer, status::RadioOn, wifi};
+use crate::sys::{self, bt, extra, media::Now, mixer, monitors, status::RadioOn, wifi};
 use crate::util;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -89,6 +89,26 @@ pub enum Act {
     Layout(usize),
     /// Windows' own settings for a page.
     WindowsSettings(Detail),
+    /// How bright one of several screens is, and how far what plays has got: sliders.
+    Screen(usize),
+    Seek,
+    /// A timer of this many seconds; hold it or go on, a minute more, put it away.
+    Timer(u32),
+    TimerHold,
+    TimerMore,
+    TimerStop,
+    /// The to-do list: tick one off, take one away, take away what is done, write a new one.
+    Todo(usize),
+    TodoDrop(usize),
+    TodoClear,
+    TodoAdd,
+    /// The place whose weather is shown.
+    Place,
+}
+
+/// Whether it is a slider: held and moved, not pressed.
+fn slides(a: Act) -> bool {
+    matches!(a, Act::Volume | Act::Bright | Act::AppVol(_) | Act::Screen(_) | Act::Seek)
 }
 
 /// A control with more to it than a switch: its page.
@@ -99,6 +119,12 @@ pub enum Detail {
     Sound,
     Project,
     Keyboard,
+    Screens,
+    Load,
+    Weather,
+    Timer,
+    Todo,
+    Limits,
 }
 
 impl Detail {
@@ -110,6 +136,12 @@ impl Detail {
             "volume" | "mixer" | "mic" => Detail::Sound,
             "project" => Detail::Project,
             "keyboard" => Detail::Keyboard,
+            "brightness" => Detail::Screens,
+            "cpu" | "memory" | "disk" | "network" => Detail::Load,
+            "weather" => Detail::Weather,
+            "timer" => Detail::Timer,
+            "todo" => Detail::Todo,
+            "limits" => Detail::Limits,
             _ => return None,
         })
     }
@@ -120,6 +152,12 @@ impl Detail {
             Detail::Sound => "Sound",
             Detail::Project => "Project",
             Detail::Keyboard => "Keyboard layout",
+            Detail::Screens => "Brightness",
+            Detail::Load => "This PC",
+            Detail::Weather => "Weather",
+            Detail::Timer => "Timer",
+            Detail::Todo => "To-do list",
+            Detail::Limits => "AI plan limits",
         }
     }
     /// The way to Windows' own page.
@@ -130,6 +168,13 @@ impl Detail {
             Detail::Sound => "Sound settings",
             Detail::Project => "Display settings",
             Detail::Keyboard => "Language settings",
+            Detail::Screens => "Display settings",
+            Detail::Load => "Task Manager",
+            // Who the weather is from has to be said with it.
+            Detail::Weather => "Weather data by Open-Meteo.com",
+            Detail::Timer => "Clock app",
+            Detail::Todo => "Calendar",
+            Detail::Limits => "Where these come from",
         }
     }
     fn id(self) -> &'static str {
@@ -139,6 +184,12 @@ impl Detail {
             Detail::Sound => "volume",
             Detail::Project => "project",
             Detail::Keyboard => "keyboard",
+            Detail::Screens => "brightness",
+            Detail::Load => "cpu",
+            Detail::Weather => "weather",
+            Detail::Timer => "timer",
+            Detail::Todo => "todo",
+            Detail::Limits => "limits",
         }
     }
 }
@@ -164,6 +215,9 @@ pub fn settings_uri(id: &str) -> &'static str {
         "clock" | "island" => "ms-settings:dateandtime",
         "tray" => "ms-settings:taskbar",
         "desktops" => "ms-settings:multitasking",
+        "in-use" => "ms-settings:privacy-microphone",
+        "disk" => "ms-settings:storagesense",
+        "network" => "ms-settings:network-status",
         _ => "",
     }
 }
@@ -243,6 +297,8 @@ pub struct Quick {
     going: Option<Go>,
     /// How far the page's list can be scrolled.
     scroll_max: f32,
+    /// The screens whose brightness can be changed.
+    lights: Vec<monitors::Screen>,
 }
 
 impl Quick {
@@ -304,7 +360,13 @@ impl Quick {
             key: None,
             going: None,
             scroll_max: 0.0,
+            lights: Vec::new(),
         }
+    }
+
+    /// Whether the page that is open is this item's (it is followed then, wherever the item is).
+    pub fn shows_page(&self, id: &str) -> bool {
+        self.pres.open && self.detail.is_some() && self.detail == Detail::of(id)
     }
 }
 
@@ -346,6 +408,21 @@ pub fn redraw(a: &App) {
 }
 
 /// Whether a control shows somewhere: in the control centre, or on the bar or the dock.
+/// Hull started, or a screen came or went: they are asked now only for an item on the bar or the dock; the control centre asks
+/// when it opens.
+pub fn screens_changed() {
+    with_app(|a| {
+        a.quick.lights.clear();
+        // It may have been the one that left.
+        if MAIN_SCREEN.lock().is_ok_and(|mut m| m.take().is_some()) {
+            a.taskbar.brightness = None;
+        }
+    });
+    if config::get().zone_of("brightness").is_some() {
+        refresh_screens();
+    }
+}
+
 fn used(c: &config::Config, id: &str) -> bool {
     c.zone_of(id).is_some() || c.controls.iter().any(|e| config::entry_id(e) == id)
 }
@@ -357,6 +434,9 @@ fn refresh_more() {
     refresh_nets(false);
     refresh_devices();
     refresh_sound();
+    if used(&c, "brightness") {
+        refresh_screens();
+    }
     let before = with_app(|a| a.quick.before).unwrap_or_default().0 as isize;
     spawn("hull-extra", move || {
         let (projection, screens) = (extra::projection(), extra::screens());
@@ -383,6 +463,52 @@ fn refresh_more() {
             });
         });
     }
+}
+
+/// The external screen the brightness slider, its keys and its wheel stand for, when this PC has no screen of its own.
+static MAIN_SCREEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Turns of the wheel or presses of a key that wait for it.
+static TURNS: AtomicI32 = AtomicI32::new(0);
+
+/// Which screens there are to dim, and how bright each is (when the panel opens, at the start and when screens come or go).
+pub fn refresh_screens() {
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    if super::shots::active() || super::film::on() || RUNS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn("hull-screens", || {
+        let own = sys::brightness::get();
+        let mut v: Vec<monitors::Screen> = own.and_then(monitors::built_in).into_iter().collect();
+        v.extend(monitors::list());
+        RUNS.store(false, Ordering::SeqCst);
+        let main = if own.is_some() { None } else { v.iter().find(|s| s.main).or(v.first()).cloned() };
+        if let Ok(mut m) = MAIN_SCREEN.lock() {
+            *m = main.as_ref().map(|s| s.id.clone());
+        }
+        ui_call(move || {
+            with_app(|a| {
+                // Not while one of them is being changed.
+                if matches!(a.quick.drag, Some(Act::Bright | Act::Screen(_))) {
+                    return;
+                }
+                if let Some(s) = main {
+                    a.taskbar.brightness = Some(s.percent);
+                    if let Some(x) = a.quick.snapshot.as_mut() {
+                        x.brightness = Some(s.percent);
+                    }
+                }
+                a.quick.lights = v;
+                redraw(a);
+            });
+            let turns = TURNS.swap(0, Ordering::SeqCst).clamp(-20, 20);
+            if with_app(|a| a.taskbar.brightness.is_some()).unwrap_or(false) {
+                for _ in 0..turns.abs() {
+                    nudge("brightness", turns > 0);
+                }
+            }
+        });
+    });
 }
 
 /// What was just changed here, until Windows' lists say the same (they are a few seconds behind): networks and devices
@@ -506,8 +632,9 @@ fn refresh_sound() {
 
 /// What is playing changed: keep it, and fetch its thumbnail when the title is new.
 pub fn on_media(m: Option<Now>) {
+    let mut refit = false;
     let ask = with_app(|a| {
-        let top = a.topbar.hwnd;
+        let (top, dock) = (a.topbar.hwnd, a.taskbar.hwnd);
         let q = &mut a.quick;
         let title = m.as_ref().map(|m| m.title.clone()).unwrap_or_default();
         let ask = !title.is_empty() && q.art_asked != title;
@@ -515,14 +642,26 @@ pub fn on_media(m: Option<Now>) {
             q.art_asked = title.clone();
         }
         // Asked every two seconds: drawn again only when what plays changed.
-        if q.media != m {
+        let same = match (&q.media, &m) {
+            (Some(a), Some(b)) => a.same(b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        // How far it has got shows in the panel alone.
+        if q.media != m && !matches!(q.drag, Some(Act::Seek)) {
             q.media = m;
             gdi::invalidate(q.hwnd);
+        }
+        if !same {
             gdi::invalidate(top);
+            gdi::invalidate(dock);
+            refit = true;
         }
         ask.then_some(title)
     })
     .flatten();
+    if refit {
+        super::island::refit();
+    }
     if let Some(title) = ask {
         spawn("hull-media-art", move || post_mail(Mail::MediaArt(title, sys::media::thumbnail(160))));
     }
@@ -559,6 +698,9 @@ fn seg(m: Option<sys::power::Mode>) -> f32 {
 }
 
 pub fn refresh_media() {
+    if super::shots::active() {
+        return;
+    }
     spawn("hull-media", || post_mail(Mail::Media(sys::media::now())));
 }
 
@@ -787,7 +929,12 @@ pub fn nudge(what: &str, up: bool) {
         });
         super::island::level(super::island::Level::Volume, Some(v));
     } else {
-        let cur = with_app(|a| a.taskbar.brightness).flatten().unwrap_or(50) as f32 / 100.0;
+        let Some(cur) = with_app(|a| a.taskbar.brightness).flatten() else {
+            // An external screen, not asked yet: once it has said how bright it is.
+            TURNS.fetch_add(if up { 1 } else { -1 }, Ordering::SeqCst);
+            return refresh_screens();
+        };
+        let cur = cur as f32 / 100.0;
         let v = ((cur + step) * 20.0).round().clamp(0.0, 20.0) / 20.0;
         let b = (v * 100.0).round() as u8;
         with_app(|a| {
@@ -796,7 +943,7 @@ pub fn nudge(what: &str, up: bool) {
                 s.brightness = Some(b);
             }
         });
-        set_brightness(b);
+        set_brightness(None, b);
         super::island::level(super::island::Level::Brightness, Some(v));
     }
 }
@@ -814,24 +961,34 @@ pub fn edit_controls() {
     });
 }
 
-/// Sets the screen brightness on a worker, keeping only the latest value while one is being set (WMI takes a while).
-fn set_brightness(v: u8) {
-    static PENDING: AtomicI32 = AtomicI32::new(-1);
+/// Sets a screen's brightness on a worker (None: the main one), keeping only the latest value for each while one is being set:
+/// Windows and monitors take a while.
+fn set_brightness(screen: Option<String>, v: u8) {
+    static PENDING: std::sync::Mutex<Vec<(Option<String>, u8)>> = std::sync::Mutex::new(Vec::new());
     static RUNNING: AtomicBool = AtomicBool::new(false);
-    PENDING.store(v as i32, Ordering::SeqCst);
+    if let Ok(mut p) = PENDING.lock() {
+        p.retain(|x| x.0 != screen);
+        p.push((screen, v));
+    }
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     spawn("hull-brightness-set", || loop {
-        let v = PENDING.swap(-1, Ordering::SeqCst);
-        if v < 0 {
-            RUNNING.store(false, Ordering::SeqCst);
-            if PENDING.load(Ordering::SeqCst) >= 0 && !RUNNING.swap(true, Ordering::SeqCst) {
-                continue;
+        while let Some((screen, v)) = PENDING.lock().ok().and_then(|mut p| (!p.is_empty()).then(|| p.remove(0))) {
+            let to = screen.or_else(|| MAIN_SCREEN.lock().ok().and_then(|m| m.clone()));
+            let r = match &to {
+                Some(id) => monitors::set(id, v),
+                None => sys::brightness::set(v),
+            };
+            if let Err(e) = r {
+                post_mail(Mail::Log(format!("brightness: {e}")));
             }
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+        // One that came in between.
+        if PENDING.lock().map(|p| p.is_empty()).unwrap_or(true) || RUNNING.swap(true, Ordering::SeqCst) {
             break;
         }
-        let _ = sys::brightness::set(v as u8);
     });
 }
 
@@ -1012,6 +1169,10 @@ pub fn act(which: Act) {
             close(false);
             super::opening::uri(settings_uri(id));
         }
+        Act::Toggle("event") => {
+            close(false);
+            super::calendar::toggle();
+        }
         Act::Toggle(id) => {
             // The rest are pages (or the sliders, which a press opens).
             if with_app(|a| a.quick.pres.open).unwrap_or(false) {
@@ -1024,7 +1185,29 @@ pub fn act(which: Act) {
         Act::Back => show_detail(None, true),
         Act::WindowsSettings(d) => {
             close(false);
-            super::opening::uri(settings_uri(d.id()));
+            match d {
+                Detail::Load => super::opening::program("taskmgr.exe".into(), String::new()),
+                Detail::Weather => super::opening::uri("https://open-meteo.com/"),
+                Detail::Timer => super::opening::uri("ms-clock:"),
+                Detail::Todo => super::calendar::toggle(),
+                Detail::Limits => super::opening::uri("https://github.com/vyeos/hull/blob/main/docs/GUIDE.md#ai-plan-limits-and-coding-agents"),
+                d => super::opening::uri(settings_uri(d.id())),
+            }
+        }
+        Act::Timer(secs) => super::extras::timer_start(secs as u64, ""),
+        Act::TimerHold => super::extras::timer_hold(),
+        Act::TimerMore => super::extras::timer_add(60),
+        Act::TimerStop => super::extras::timer_stop(),
+        Act::Todo(i) => super::extras::todo_tick(i),
+        Act::TodoDrop(i) => super::extras::todo_drop(i),
+        Act::TodoClear => super::extras::todo_clear_done(),
+        Act::TodoAdd => {
+            close(false);
+            super::launcher::open_with("+ ");
+        }
+        Act::Place => {
+            close(false);
+            super::settings::open_at("extras");
         }
         Act::Location => {
             close(false);
@@ -1365,7 +1548,7 @@ pub fn act(which: Act) {
                 super::settings::refresh();
             }
         }
-        Act::Slot(_) | Act::Bright | Act::Volume | Act::AppVol(_) => {}
+        Act::Slot(_) | Act::Bright | Act::Volume | Act::AppVol(_) | Act::Screen(_) | Act::Seek => {}
     }
     gdi::invalidate(hwnd);
 }
@@ -1513,6 +1696,8 @@ fn level_of(which: Act) -> f32 {
     with_app(|a| match which {
         Act::AppVol(i) => a.quick.sound.apps.get(i).map(|x| x.level).unwrap_or(0.0),
         Act::Volume => a.taskbar.volume.map(|v| v.level).unwrap_or(0.0),
+        Act::Screen(i) => a.quick.lights.get(i).map(|s| s.percent as f32 / 100.0).unwrap_or(0.0),
+        Act::Seek => a.quick.media.as_ref().and_then(|m| m.at).map(|(p, l)| (p / l) as f32).unwrap_or(0.0),
         _ => a.taskbar.brightness.map(|b| b as f32 / 100.0).unwrap_or(0.0),
     })
     .unwrap_or(0.0)
@@ -1521,6 +1706,17 @@ fn level_of(which: Act) -> f32 {
 fn slide_to(which: Act, v: f32) {
     let r = rect_of(which).unwrap_or_default();
     drag_to(which, r.x + r.w * v.clamp(0.0, 1.0));
+    if which == Act::Seek {
+        seek();
+    }
+}
+
+/// The player goes to where the slider was let go.
+fn seek() {
+    let Some((at, _)) = with_app(|a| a.quick.media.as_ref().and_then(|m| m.at)).flatten() else { return };
+    spawn("hull-seek", move || {
+        sys::media::send(sys::media::Cmd::Seek(at));
+    });
 }
 
 /// Where a control was drawn last.
@@ -1536,7 +1732,7 @@ fn go(to: Go) {
         Go::Right => 1,
         _ => 0,
     };
-    if let Some(which @ (Act::Volume | Act::Bright | Act::AppVol(_))) = key.filter(|_| side != 0) {
+    if let Some(which) = key.filter(|k| side != 0 && slides(*k)) {
         return slide_to(which, ((level_of(which) + side as f32 * 0.05) * 20.0).round() / 20.0);
     }
     // Left and right turn the page until the keyboard is on a control; after that, where the line ends.
@@ -1637,7 +1833,7 @@ fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
     let now = util::uptime();
     let Some((busy, detail)) = with_app(|a| (a.quick.swipe.busy(now), a.quick.detail.is_some())) else { return };
     let notch = delta % 120 == 0;
-    if let Some(which @ (Act::Volume | Act::Bright | Act::AppVol(_))) = hit.filter(|_| !sideways && !busy) {
+    if let Some(which) = hit.filter(|h| !sideways && !busy && slides(*h)) {
         // 5 a notch; two fingers move it as finely as they move.
         let cur = level_of(which);
         let mut next = cur + delta as f32 / 120.0 * 0.05;
@@ -1759,14 +1955,23 @@ fn drag_to(which: Act, x: f32) {
         Some(((x - r.x) / r.w).clamp(0.0, 1.0))
     })
     .flatten();
-    let Some(v) = v else { return };
+    if let Some(v) = v {
+        set_level(which, v);
+    }
+}
+
+/// A slider goes to `v` (0 to 1): the control centre's, and those on the bar and the dock.
+pub fn set_level(which: Act, v: f32) {
     match which {
         Act::Volume => {
             let _ = sys::audio::set_level(v);
             if v > 0.0 {
                 let _ = sys::audio::set_muted(false);
             }
-            with_app(|a| a.taskbar.volume = Some(sys::audio::Volume { level: v, muted: false }));
+            with_app(|a| {
+                a.taskbar.volume = Some(sys::audio::Volume { level: v, muted: false });
+                redraw(a);
+            });
         }
         Act::AppVol(i) => {
             let path = with_app(|a| {
@@ -1787,8 +1992,47 @@ fn drag_to(which: Act, x: f32) {
                 if let Some(s) = a.quick.snapshot.as_mut() {
                     s.brightness = Some(b);
                 }
+                redraw(a);
             });
-            set_brightness(b);
+            with_app(|a| {
+                let main = MAIN_SCREEN.lock().ok().and_then(|m| m.clone());
+                if let Some(s) = a.quick.lights.iter_mut().find(|s| match &main {
+                    Some(id) => s.id == *id,
+                    None => s.way == monitors::Way::BuiltIn,
+                }) {
+                    s.percent = b;
+                }
+            });
+            set_brightness(None, b);
+        }
+        Act::Screen(i) => {
+            let b = (v * 100.0).round() as u8;
+            let main = MAIN_SCREEN.lock().ok().and_then(|m| m.clone());
+            let of = with_app(|a| {
+                let s = a.quick.lights.get_mut(i)?;
+                s.percent = b;
+                let own = s.way == monitors::Way::BuiltIn;
+                let id = s.id.clone();
+                if own || main.as_ref() == Some(&id) {
+                    a.taskbar.brightness = Some(b);
+                    if let Some(x) = a.quick.snapshot.as_mut() {
+                        x.brightness = Some(b);
+                    }
+                }
+                Some(if own { None } else { Some(id) })
+            })
+            .flatten();
+            if let Some(id) = of {
+                set_brightness(id, b);
+            }
+        }
+        // Moved here at once; the player is told when it is let go.
+        Act::Seek => {
+            with_app(|a| {
+                if let Some((p, l)) = a.quick.media.as_mut().and_then(|m| m.at.as_mut()) {
+                    *p = *l * v as f64;
+                }
+            });
         }
         _ => {}
     }
@@ -1967,6 +2211,18 @@ fn render(a: &mut App) {
         layout: q.layout_now.clone(),
         hotspot: q.hotspot,
         scroll: 0.0,
+        lights: q.lights.clone(),
+        tells: super::extras::ITEMS.iter().map(|i| (*i, a.extras.tell(i, config::get().clock_24h))).collect(),
+        load: a.extras.load.clone(),
+        graphs: a.extras.graphs.clone(),
+        weather: a.extras.weather.clone(),
+        timer: a.extras.timer.is_some(),
+        todos: a.extras.plans.todos.clone(),
+        events: {
+            let now = super::extras::now();
+            a.extras.events(now - 5, now + 7 * sys::when::DAY).into_iter().take(4).collect()
+        },
+        limits: a.extras.limits.clone(),
     };
     let want = match q.detail {
         Some(d) => {
@@ -2049,9 +2305,11 @@ fn control_of(act: Act) -> Option<&'static str> {
         Act::Toggle(id) => id,
         Act::Open(d) => d.id(),
         Act::PowerMode(_) => "power",
-        Act::Bright => "brightness",
+        Act::Bright | Act::Screen(_) => "brightness",
         Act::Volume => "volume",
-        Act::MediaPrev | Act::MediaToggle | Act::MediaNext => "media",
+        Act::MediaPrev | Act::MediaToggle | Act::MediaNext | Act::Seek => "media",
+        Act::Timer(_) | Act::TimerHold | Act::TimerMore | Act::TimerStop => "timer",
+        Act::Todo(_) | Act::TodoAdd => "todo",
         _ => return None,
     })
 }
@@ -2221,6 +2479,8 @@ pub fn shot(d: Option<Detail>, sel: &str, page: usize) {
             apps: vec![app("Browser", 0.8), app("Music", 0.55), app("Video call", 1.0)],
             outputs: vec![mixer::Output { id: "1".into(), name: "Speakers".into(), current: true }, mixer::Output { id: "2".into(), name: "Headphones".into(), current: false }],
         };
+        let screen = |name: &str, way, percent, main| monitors::Screen { id: name.into(), name: name.into(), percent, way, main };
+        q.lights = vec![screen("Built-in screen", monitors::Way::BuiltIn, 70, true), screen("Studio Display", monitors::Way::Ddc, 45, false), screen("Television", monitors::Way::Hdr, 80, false)];
         q.snapshot.get_or_insert_with(Snapshot::default).network = Some(sys::status::Network { name: "Studio".into(), internet: true, wifi: true });
         q.detail = d;
         q.detail_t.set(1.0);
@@ -2252,7 +2512,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         super::itemdrag::press(super::itemdrag::Source::Control(config::entry_id(e).to_string()));
                     }
                 }
-                Some((which @ (Act::Volume | Act::Bright | Act::AppVol(_)), dx)) => {
+                Some((which, dx)) if slides(which) => {
                     with_app(|a| a.quick.drag = Some(which));
                     drag_to(which, dx);
                 }
@@ -2309,6 +2569,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             let (pressed, dragged) = with_app(|a| (a.quick.pressed.take(), a.quick.drag.take())).unwrap_or((None, None));
             gdi::invalidate(hwnd);
+            if dragged == Some(Act::Seek) {
+                seek();
+            }
             if super::itemdrag::release() {
                 return LRESULT(0);
             }

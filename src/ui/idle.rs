@@ -66,6 +66,13 @@ pub fn trim_soon() {
 
 /// Once a second.
 pub fn tick() {
+    if !super::shots::active() && !super::film::on() {
+        super::with_app(|a| {
+            a.taskbar.views.iter_mut().for_each(|v| v.surf.rest_when_still());
+            a.topbar.views.iter_mut().for_each(|v| v.surf.rest_when_still());
+            a.island.rest_when_still();
+        });
+    }
     let n = TRIM_IN.load(Ordering::Relaxed);
     if n > 0 {
         TRIM_IN.store(n - 1, Ordering::Relaxed);

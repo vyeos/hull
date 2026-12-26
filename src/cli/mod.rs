@@ -8,6 +8,7 @@
 //! running Hull has go through `ipc`.
 
 pub mod json;
+mod live;
 mod settings;
 mod system;
 
@@ -95,8 +96,8 @@ pub const TOPICS: &[Topic] = &[
         name: "items",
         group: "Look and layout",
         about: "What is on the top bar and the dock",
-        forms: &[("", "every item and where it is"), ("add <item> <place> [position]", "places: topbar.left, topbar.center, topbar.right, dock.left, dock.right, dock.far_left, dock.far_right"), ("remove <item>", "take it off")],
-        examples: &["hull items add clock dock.far_right", "hull items remove awake"],
+        forms: &[("", "every item and where it is"), ("add <item> <place> [position]", "places: topbar.left, topbar.center, topbar.right, dock.left, dock.right, dock.far_left, dock.far_right"), ("size <item> <size>", "sizes: s, m, l, as far as the item has them"), ("remove <item>", "take it off")],
+        examples: &["hull items add weather topbar.right", "hull items size cpu l", "hull items remove awake"],
         run: settings::items,
     },
     Topic {
@@ -116,7 +117,7 @@ pub const TOPICS: &[Topic] = &[
         run: settings::keys,
     },
     Topic { name: "run", group: "Do things", about: "Run any of Hull's commands", forms: &[("", "list them"), ("<command>", "the same as its shortcut")], examples: &["hull run overview", "hull run control", "hull run screenshot"], run: run_cmd },
-    Topic { name: "search", group: "Do things", about: "Open the search", forms: &[("[text]", "with something typed already; prefixes work: > = / @ , ; #")], examples: &["hull search '=12*4'"], run: search },
+    Topic { name: "search", group: "Do things", about: "Open the search", forms: &[("[text]", "with something typed already; prefixes work: > = / @ , ; # +")], examples: &["hull search '=12*4'"], run: search },
     Topic {
         name: "notify",
         group: "Do things",
@@ -126,6 +127,19 @@ pub const TOPICS: &[Topic] = &[
         run: notify,
     },
     Topic { name: "notifications", group: "Do things", about: "Notifications (how many; never what they say)", forms: &[("", "how many there are"), ("show", "open the panel"), ("clear", "clear them all")], examples: &[], run: notifications },
+    Topic { name: "timer", group: "Do things", about: "A timer, on the island and wherever its item is", forms: &[("", "what is left"), ("<how long> [what for]", "10, 90s, 1h30"), ("pause", "stop it for a while, or go on"), ("stop", "")], examples: &["hull timer 25 tea"], run: live::timer },
+    Topic { name: "todo", group: "Do things", about: "The to-do list", forms: &[("", "what is on it"), ("add <text>", ""), ("done | undo | remove <number>", ""), ("clear", "take away what is done")], examples: &["hull todo add Send the invoice", "hull todo done 1"], run: live::todo },
+    Topic { name: "event", group: "Do things", about: "Hull's own appointments", forms: &[("", "the next 60 days"), ("add <what and when>", "")], examples: &["hull event add dentist tomorrow 15:00"], run: live::event },
+    Topic { name: "weather", group: "Do things", about: "The weather, from open-meteo.com", forms: &[("", "now"), ("<town>", "show it for this town"), ("off", "ask nobody any more")], examples: &["hull weather Berlin"], run: live::weather },
+    Topic {
+        name: "limits",
+        group: "Do things",
+        about: "How much of your AI plans is used",
+        forms: &[("", "every plan Hull knows of"), ("claude", "for Claude Code's status line: reads its limits, prints a line")],
+        examples: &["hull limits --json"],
+        run: live::limits,
+    },
+    Topic { name: "agent", group: "Do things", about: "Coding agents tell here that they are done or wait for you", forms: &[("", "for Claude Code's hooks: reads what the hook writes"), ("<json>", "for Codex's notify")], examples: &[], run: live::agent },
     Topic {
         name: "windows",
         group: "Windows and apps",
@@ -174,7 +188,7 @@ pub const TOPICS: &[Topic] = &[
         examples: &["hull volume 40", "hull volume app spotify 20"],
         run: system::volume,
     },
-    Topic { name: "brightness", group: "This PC", about: "The laptop screen's brightness", forms: &[("", "how bright"), ("<0-100> | +10 | -10", "")], examples: &["hull brightness 60"], run: system::brightness },
+    Topic { name: "brightness", group: "This PC", about: "How bright the screens are, external ones too", forms: &[("", "how bright each is"), ("<0-100> | +10 | -10", "the laptop's, else the main one"), ("<0-100> | +10 | -10 <name>", "the screen with this name")], examples: &["hull brightness 60", "hull brightness +10 dell"], run: system::brightness },
     Topic { name: "mic", group: "This PC", about: "The microphone", forms: &[("", "whether it is muted"), ("mute | unmute | toggle", "")], examples: &[], run: system::mic },
     Topic {
         name: "switch",

@@ -150,9 +150,52 @@ pub fn arrow(hwnd: HWND, dir: Arrow) {
     }
 }
 
+/// Where a window of this size goes when it is let go of at `pt`, held by the middle of its top: whole on the screen. Pure.
+pub fn dropped(size: (i32, i32), pt: (i32, i32), work: RECT) -> RECT {
+    let (w, h) = (size.0.min(work.right - work.left), size.1.min(work.bottom - work.top));
+    let x = (pt.0 - w / 2).clamp(work.left, work.right - w);
+    let y = (pt.1 - 14).clamp(work.top, work.bottom - h);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// Moves a window to a point of any screen. One that fills its screen fills the other; a minimized one comes back there.
+pub fn move_to(hwnd: HWND, pt: (i32, i32)) {
+    let (work, screen) = crate::ui::gdi::areas_at(pt.0, pt.1);
+    unsafe {
+        let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hwnd, &mut p).is_err() {
+            return;
+        }
+        let filled = IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() && p.flags.contains(WPF_RESTORETOMAXIMIZED);
+        let here = crate::ui::gdi::monitor_of(hwnd);
+        if filled && !IsIconic(hwnd).as_bool() && here == screen {
+            return;
+        }
+        let n = p.rcNormalPosition;
+        let r = dropped((n.right - n.left, n.bottom - n.top), pt, work);
+        // Kept from the corner of the work area. Asynchronous: a program that hangs does not hold Hull up.
+        let (dx, dy) = (work.left - screen.left, work.top - screen.top);
+        p.rcNormalPosition = RECT { left: r.left - dx, top: r.top - dy, right: r.right - dx, bottom: r.bottom - dy };
+        p.flags = WPF_ASYNCWINDOWPLACEMENT;
+        p.showCmd = SW_SHOWNORMAL.0 as u32;
+        let _ = SetWindowPlacement(hwnd, &p);
+        if filled {
+            let _ = ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_window_is_whole_on_its_screen() {
+        let work = RECT { left: 1920, top: 0, right: 3840, bottom: 1040 };
+        assert_eq!(dropped((800, 600), (2500, 300), work), RECT { left: 2100, top: 286, right: 2900, bottom: 886 });
+        assert_eq!(dropped((800, 600), (1930, 1030), work), RECT { left: 1920, top: 440, right: 2720, bottom: 1040 });
+        assert_eq!(dropped((5000, 600), (2500, 300), work).right, 3840, "no larger than the screen");
+    }
 
     #[test]
     fn edges() {
