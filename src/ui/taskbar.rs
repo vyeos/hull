@@ -241,6 +241,8 @@ pub struct Taskbar {
     asking_pins: std::collections::HashSet<String>,
     /// Unread notifications per tile (by `tile_key`), shown as a badge.
     pub badges: HashMap<isize, usize>,
+    /// Windows that ask to be looked at (they flash), until they come to the front.
+    wants: std::collections::HashSet<isize>,
     /// The tile whose menu is open (its dock, the tile): drawn lit while it is.
     pub menu_for: Option<(HWND, Hit)>,
 }
@@ -288,6 +290,7 @@ impl Taskbar {
             pin_pics: HashMap::new(),
             asking_pins: Default::default(),
             badges: HashMap::new(),
+            wants: Default::default(),
             menu_for: None,
         }
     }
@@ -540,6 +543,8 @@ pub fn refresh_tasks() {
         a.taskbar.icons.retain(|k, _| alive.contains(k));
         a.taskbar.pics.retain(|k, _| alive.contains(k));
         a.taskbar.app_ids.retain(|k, _| alive.contains(k));
+        let fg = sys::tasks::front().0 as isize;
+        a.taskbar.wants.retain(|k| *k != fg && alive.contains(k));
         for v in &mut a.taskbar.views {
             // Pinned tiles (negative keys) stay.
             v.lift.retain(|k, _| *k < 0 || alive.contains(k));
@@ -559,6 +564,7 @@ pub fn refresh_tasks() {
             gdi::invalidate(a.taskbar.hwnd);
         }
         super::peek::windows_changed(a);
+        super::switcher::windows_changed(a);
     });
     if !ask.is_empty() {
         fetch_pictures(ask);
@@ -740,6 +746,7 @@ fn render_view(a: &mut App, vi: usize) {
     let pics = tb.pics.clone();
     let pin_pics = tb.pin_pics.clone();
     let badges = tb.badges.clone();
+    let wants = tb.wants.clone();
     let here_only = cfg.dock_all_monitors && cfg.dock_windows == "here";
     let monitor = tb.views[vi].monitor;
     // Pinned apps, then every window, or (one dock per screen, as asked) only this screen's.
@@ -1048,12 +1055,17 @@ fn render_view(a: &mut App, vi: usize) {
             let minimized = !tl.windows.is_empty() && tl.windows.iter().all(|t| t.minimized);
             let several = tl.windows.len() > 1;
             let menu_on = lit == Some(hit);
+            let asks = !active && tl.windows.iter().any(|t| wants.contains(&(t.hwnd.0 as isize)));
             let s = if pressed == Some(hit) { 0.97 } else { 1.0 };
             c.with_transform(s, r.cx(), r.cy(), up.0 * 2.0 * lift, up.1 * 2.0 * lift, |c| {
                 if menu_on {
                     // Its menu is open: lit, with the accent ring the open start button has.
                     c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::fill_sel());
                     c.rrect_line(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 10.0, theme::accent().alpha(0.9), 1.5);
+                } else if asks {
+                    // It wants to be looked at: lit in amber, still, until it is.
+                    c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::low().alpha(0.22 + 0.1 * lift));
+                    c.rrect_line(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 10.0, theme::low().alpha(0.8), 1.5);
                 } else if lift > 0.01 || active {
                     c.rrect(r.x, r.y, r.w, r.h, 10.0, theme::fill_hover().alpha(if active { 1.0 } else { lift }));
                 }
@@ -1094,7 +1106,10 @@ fn render_view(a: &mut App, vi: usize) {
                 let m = mark(u, 3.2);
                 c.circle(m.cx(), m.cy(), 1.6, if minimized { theme::dim() } else { theme::faint() });
             };
-            if active {
+            if asks {
+                let m = mark(u, 12.0);
+                c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::low());
+            } else if active {
                 let m = mark(u - if several { 3.0 } else { 0.0 }, 12.0);
                 c.rrect(m.x, m.y, m.w, m.h, 1.5, theme::text());
                 if several {
@@ -1544,7 +1559,10 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
                     a.mru.insert(0, h);
                 });
             }
-            with_app(|a| gdi::invalidate(a.taskbar.hwnd));
+            with_app(|a| {
+                a.taskbar.wants.remove(&(h.0 as isize));
+                gdi::invalidate(a.taskbar.hwnd);
+            });
             super::topbar::refresh();
             super::fullscreen_check();
             // The window in front may have been minimized, or come back: its tile goes or returns now, not at the next
@@ -1562,6 +1580,13 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
         HSHELL_FLASH => {
             refresh_tasks_soon();
             super::opening::look(Some(h));
+            // Some flash a window that is in front already.
+            if super::config::get().dock_attention && sys::tasks::front() != h {
+                with_app(|a| {
+                    a.taskbar.wants.insert(h.0 as isize);
+                    gdi::invalidate(a.taskbar.hwnd);
+                });
+            }
         }
         HSHELL_WINDOWDESTROYED | HSHELL_REDRAW => refresh_tasks_soon(),
         HSHELL_APPCOMMAND => {

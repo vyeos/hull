@@ -3,6 +3,9 @@
 //! from the shell hook), then the rest in z-order. A click on a card switches too. A grid of cards, each with a live preview of
 //! its window (a DWM thumbnail; a minimized window shows its icon, or its last picture when the settings say so) under its
 //! icon and title; it opens instantly (a key opens it).
+//!
+//! While it is open: letters narrow it to the windows with that in their title or program, 1 to 9 go to that card at once,
+//! Delete closes the chosen window.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -25,7 +28,10 @@ const MAX_ROWS: usize = 3;
 
 pub struct Switcher {
     pub hwnd: HWND,
+    /// The cards: all the windows, or those that fit what was typed.
     pub items: Vec<Task>,
+    all: Vec<Task>,
+    typed: String,
     pub sel: usize,
     cards: Vec<(R, usize)>,
     surf: Surface,
@@ -36,7 +42,7 @@ impl Switcher {
     pub fn create() -> Switcher {
         let class = gdi::register_class("HullSwitcher", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
-        Switcher { hwnd, items: Vec::new(), sel: 0, cards: Vec::new(), surf: Surface::new(hwnd), thumbs: Thumbs::default() }
+        Switcher { hwnd, items: Vec::new(), all: Vec::new(), typed: String::new(), sel: 0, cards: Vec::new(), surf: Surface::new(hwnd), thumbs: Thumbs::default() }
     }
 }
 
@@ -83,7 +89,9 @@ pub fn next(back: bool, app: bool) {
         let n = items.len();
         let sel = if back { n - 1 } else { 1.min(n - 1) };
         let hwnd = with_app(|a| {
+            a.switcher.all = items.clone();
             a.switcher.items = items;
+            a.switcher.typed.clear();
             a.switcher.sel = sel;
             a.switcher.hwnd
         });
@@ -102,6 +110,88 @@ pub fn next(back: bool, app: bool) {
 fn show(hwnd: HWND, _n: usize) {
     with_app(render);
     draw::show(hwnd, true, false);
+}
+
+/// Whether a window is meant by what was typed: each word is in its title or its program's name. Pure.
+fn fits(title: &str, exe: Option<&str>, typed: &str) -> bool {
+    let of = format!("{} {}", title, exe.map(util::file_name).unwrap_or("").trim_end_matches(".exe")).to_lowercase();
+    typed.to_lowercase().split_whitespace().all(|w| of.contains(w))
+}
+
+/// What a key stands for on the keyboard of the window in front (None: a key that writes nothing).
+fn letter(vk: u32) -> Option<char> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW};
+    let c = unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, Some(GetKeyboardLayout(thread)))
+    };
+    // The top bit marks an accent that waits for its letter.
+    char::from_u32(c & 0xffff).filter(|c| !c.is_control()).and_then(|c| c.to_lowercase().next())
+}
+
+/// A key while it is open (see `keys::Out::SwitchType`).
+pub fn typed(vk: u32) {
+    if vk == 0x2E {
+        return close_chosen();
+    }
+    let digit = match vk {
+        0x31..=0x39 => Some((vk - 0x31) as usize),
+        0x61..=0x69 => Some((vk - 0x61) as usize),
+        _ => None,
+    };
+    let picked = with_app(|a| {
+        let s = &mut a.switcher;
+        if !gdi::visible(s.hwnd) {
+            return false;
+        }
+        // A number goes to its card, unless it is part of a name being typed.
+        if let Some(i) = digit.filter(|_| s.typed.is_empty()) {
+            if i < s.items.len() {
+                s.sel = i;
+                return true;
+            }
+            return false;
+        }
+        if vk == 0x08 {
+            s.typed.pop();
+        } else if let Some(c) = letter(vk).filter(|c| *c != ' ' || !s.typed.is_empty()) {
+            s.typed.push(c);
+        }
+        let chosen = s.items.get(s.sel).map(|t| t.hwnd);
+        s.items = s.all.iter().filter(|t| fits(&t.title, t.exe.as_deref(), &s.typed)).cloned().collect();
+        // The one chosen stays chosen while it fits; else the first that does.
+        s.sel = s.items.iter().position(|t| Some(t.hwnd) == chosen).unwrap_or(0);
+        render(a);
+        false
+    });
+    if picked == Some(true) {
+        commit();
+    }
+}
+
+/// Asks the chosen window to close. Its card goes once it has.
+fn close_chosen() {
+    let h = with_app(|a| a.switcher.items.get(a.switcher.sel).map(|t| t.hwnd).filter(|_| gdi::visible(a.switcher.hwnd))).flatten();
+    if let Some(h) = h {
+        tasks::close(h);
+    }
+}
+
+/// Windows came or went: those that are gone lose their cards.
+pub fn windows_changed(a: &mut App) {
+    if !gdi::visible(a.switcher.hwnd) {
+        return;
+    }
+    let alive: Vec<HWND> = a.taskbar.tasks.iter().map(|t| t.hwnd).collect();
+    let s = &mut a.switcher;
+    let n = s.all.len();
+    s.all.retain(|t| alive.contains(&t.hwnd));
+    if s.all.len() == n {
+        return;
+    }
+    s.items.retain(|t| alive.contains(&t.hwnd));
+    s.sel = s.sel.min(s.items.len().saturating_sub(1));
+    render(a);
 }
 
 /// How many cards fit across the screen (`width` DIPs). Pure.
@@ -123,13 +213,20 @@ fn render(a: &mut App) {
     let pics = a.taskbar.pics.clone();
     let sw = &mut a.switcher;
     let n = sw.items.len();
-    if n == 0 {
+    if n == 0 && sw.typed.is_empty() {
+        // The last window was closed from here.
+        gdi::hide(sw.hwnd);
+        sw.thumbs.clear();
         return;
     }
+    let typed = sw.typed.clone();
+    let top = if typed.is_empty() { 0.0 } else { 38.0 };
     let s = gdi::screen();
     let (cols, rows, first_row) = layout(n, sw.sel, max_cols((s.right - s.left) as f32 / sw.surf.scale));
-    let w = PAD * 2.0 + cols as f32 * CARD_W + (cols - 1) as f32 * GAP;
-    let h = PAD * 2.0 + rows as f32 * CARD_H + (rows - 1) as f32 * GAP;
+    // As wide as the fullest it has been: it does not jump about while a name is typed.
+    let wide = sw.all.len().clamp(1, max_cols((s.right - s.left) as f32 / sw.surf.scale)).min(if typed.is_empty() { COLS } else { 4 }).max(cols);
+    let w = PAD * 2.0 + wide as f32 * CARD_W + (wide - 1) as f32 * GAP;
+    let h = top + PAD * 2.0 + rows as f32 * CARD_H + (rows - 1) as f32 * GAP;
     let sel = sw.sel;
     let items = sw.items.clone();
     let mut cards = Vec::new();
@@ -144,9 +241,16 @@ fn render(a: &mut App) {
         .collect();
     sw.surf.draw(w + M * 2.0, h + M * 2.0, |c| {
         c.panel(M, M, w, h, 18.0);
+        if !typed.is_empty() {
+            c.icon(draw::icon::SEARCH, M + PAD + 16.0, M + 28.0, 16.0, theme::accent(), 1.8);
+            c.text(&typed, M + PAD + 34.0, M + 10.0, w - 80.0, 36.0, &Text::new(15.0, theme::text()).w(500));
+            if n == 0 {
+                c.text("No window has that in its name", M, M + top + PAD, w, CARD_H, &Text::new(13.0, theme::faint()).center());
+            }
+        }
         for (i, t) in items.iter().enumerate().skip(first_row * cols).take(rows * cols) {
             let rel = i - first_row * cols;
-            let r = R::new(M + PAD + (rel % cols) as f32 * (CARD_W + GAP), M + PAD + (rel / cols) as f32 * (CARD_H + GAP), CARD_W, CARD_H);
+            let r = R::new(M + PAD + (rel % cols) as f32 * (CARD_W + GAP), M + top + PAD + (rel / cols) as f32 * (CARD_H + GAP), CARD_W, CARD_H);
             let on = i == sel;
             if on {
                 c.rrect(r.x, r.y, r.w, r.h, 14.0, theme::fill_sel());
@@ -165,7 +269,11 @@ fn render(a: &mut App) {
             draw_icon(c, ir, 1.0);
             let exe = t.exe.as_deref().map(util::file_name).unwrap_or("");
             let label = if t.title.is_empty() { exe.to_string() } else { t.title.clone() };
-            c.text(&label, ir.right() + 8.0, r.y + 8.0, r.w - 46.0, 20.0, &Text::new(12.0, if on { theme::text() } else { theme::text_2() }).w(if on { 500 } else { 400 }));
+            c.text(&label, ir.right() + 8.0, r.y + 8.0, r.w - 46.0 - if i < 9 { 20.0 } else { 0.0 }, 20.0, &Text::new(12.0, if on { theme::text() } else { theme::text_2() }).w(if on { 500 } else { 400 }));
+            // The key that goes there.
+            if i < 9 && typed.is_empty() {
+                c.text(&(i + 1).to_string(), r.right() - 30.0, r.y + 8.0, 18.0, 20.0, &Text::new(11.0, if on { theme::muted() } else { theme::dim() }).mono().right());
+            }
             // The preview, in the window's own shape.
             let area = R::new(r.x + 10.0, r.y + HEAD, r.w - 20.0, r.h - HEAD - 10.0);
             match shapes.get(i).copied().flatten() {
@@ -205,6 +313,9 @@ pub fn arrow(vk: u32) {
 
 pub fn commit() {
     let picked = with_app(|a| {
+        if !gdi::visible(a.switcher.hwnd) {
+            return None;
+        }
         gdi::hide(a.switcher.hwnd);
         a.switcher.thumbs.clear();
         a.switcher.surf.rest();
@@ -277,6 +388,15 @@ mod tests {
         assert!(!same_app((None, None), (None, None)));
         assert!(same_app((frame, Some("calc")), (frame, Some("calc"))));
         assert!(!same_app((frame, Some("calc")), (frame, Some("photos"))));
+    }
+
+    #[test]
+    fn a_few_letters_find_a_window() {
+        let exe = Some("C:\\a\\Code.exe");
+        assert!(fits("main.rs - hull", exe, "hull"));
+        assert!(fits("main.rs - hull", exe, "code MAIN"));
+        assert!(fits("anything", None, ""));
+        assert!(!fits("main.rs - hull", exe, "hull excel"));
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! While the pointer is on one of the pictures, that window shows at its full size where it is, over the others, as on
 //! Windows' taskbar ("the glance"). Nothing is moved for it: it is another live picture, in a window of Hull's that lets
 //! every click through, and it goes when the pointer does.
+//!
+//! A picture can be dragged: its window moves to where it is let go, on another screen or this one. Esc or letting go on the
+//! card leaves it where it was.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -62,6 +65,8 @@ pub struct Peek {
     glance: HWND,
     glance_thumb: Thumbs,
     glance_of: Option<HWND>,
+    /// A press on a picture: its window, where the pointer was (screen pixels), and whether it is being dragged.
+    drag: Option<(HWND, (i32, i32), bool)>,
 }
 
 impl Peek {
@@ -79,7 +84,7 @@ impl Peek {
         unsafe {
             let _ = SetLayeredWindowAttributes(glance, Default::default(), 255, LWA_ALPHA);
         }
-        Peek { glance, glance_thumb: Thumbs::default(), glance_of: None, hwnd, surf: Surface::new(hwnd), thumbs: Thumbs::default(), target: None, pending: None, t: Tween::new(0.0), card: R::default(), cells: Vec::new(), hover: None, hover_card: false }
+        Peek { glance, glance_thumb: Thumbs::default(), glance_of: None, drag: None, hwnd, surf: Surface::new(hwnd), thumbs: Thumbs::default(), target: None, pending: None, t: Tween::new(0.0), card: R::default(), cells: Vec::new(), hover: None, hover_card: false }
     }
 }
 
@@ -145,12 +150,103 @@ fn lowest_of_ours(card: HWND) -> HWND {
     low
 }
 
+fn dragging(p: &Peek) -> bool {
+    p.drag.is_some_and(|d| d.2)
+}
+
+fn cursor() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// A press on a picture: past a few pixels it is dragged.
+fn press(hwnd: HWND, x: i32, y: i32) {
+    with_app(|a| {
+        let p = &mut a.peek;
+        let w = at(p, x, y).filter(|h| !h.1).and_then(|h| p.target.as_ref()?.0.get(h.0).copied());
+        p.drag = w.map(|w| (w, cursor(), false));
+    });
+    unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+    }
+}
+
+/// The pointer moved with the button down: the window's live picture goes with it, small. Returns whether it is dragged.
+fn drag_move() -> bool {
+    let now = cursor();
+    let esc = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0;
+    with_app(|a| {
+        let p = &mut a.peek;
+        let Some((w, from, active)) = p.drag else { return false };
+        if w.is_invalid() {
+            return true;
+        }
+        if esc {
+            end_drag(p);
+            // Given up, until the button comes up: that is no click then.
+            p.drag = Some((HWND::default(), now, true));
+            return true;
+        }
+        if !active {
+            if (now.0 - from.0).abs().max((now.1 - from.1).abs()) < p.surf.px(8.0) {
+                return false;
+            }
+            glance(p, None);
+            p.drag = Some((w, from, true));
+        }
+        let (sw, sh) = p.glance_thumb.source_size(p.glance, w).unwrap_or((320, 200));
+        let k = (p.surf.px(300.0) as f32 / sw as f32).min(p.surf.px(200.0) as f32 / sh as f32).min(1.0);
+        let (gw, gh) = (((sw as f32 * k) as i32).max(40), ((sh as f32 * k) as i32).max(30));
+        unsafe {
+            let _ = SetWindowPos(p.glance, Some(HWND_TOPMOST), now.0 - gw / 2, now.1 - gh / 8, gw, gh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        p.glance_thumb.sync(p.glance, &[(w, RECT { left: 0, top: 0, right: gw, bottom: gh })]);
+        true
+    })
+    .unwrap_or(false)
+}
+
+fn end_drag(p: &mut Peek) {
+    p.drag = None;
+    p.glance_of = None;
+    p.glance_thumb.clear();
+    gdi::hide(p.glance);
+}
+
+/// The button came up. Returns whether something was dragged: the press is no click then.
+fn drag_end() -> bool {
+    let now = cursor();
+    let dropped = with_app(|a| {
+        let p = &mut a.peek;
+        let (w, _, active) = p.drag?;
+        end_drag(p);
+        if w.is_invalid() {
+            return Some((w, true));
+        }
+        // Let go of on the card, it stays where it was.
+        let r = gdi::window_rect(p.hwnd);
+        let on_card = p.card.contains((now.0 - r.left) as f32 / p.surf.scale, (now.1 - r.top) as f32 / p.surf.scale);
+        active.then_some((w, on_card))
+    })
+    .flatten();
+    let Some((w, on_card)) = dropped else { return false };
+    if !on_card {
+        close();
+        sys::snap::move_to(w, now);
+        tasks::activate(w);
+    }
+    true
+}
+
 /// Shows a window at its full size, or none.
 fn glance(p: &mut Peek, win: Option<HWND>) {
     unsafe {
         let _ = KillTimer(Some(p.hwnd), TIMER_GLANCE);
     }
-    if p.glance_of == win {
+    if p.glance_of == win || dragging(p) {
         return;
     }
     p.glance_of = win;
@@ -284,7 +380,7 @@ fn on_timer(id: usize) {
         } else if id == TIMER_GLANCE {
             let on = p.hover.and_then(|h| p.target.as_ref()?.0.get(h.0).copied());
             glance(p, on);
-        } else if !p.hover_card {
+        } else if !p.hover_card && p.drag.is_none() {
             glance(p, None);
             p.t.to(0.0, 120, Curve::Out);
             p.thumbs.clear();
@@ -499,6 +595,21 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_NCHITTEST => draw::panel_hit(hwnd, lparam, M),
+        WM_LBUTTONDOWN => {
+            let (x, y) = util::lparam_point(lparam);
+            press(hwnd, x, y);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            with_app(|a| {
+                if a.peek.drag.is_some() {
+                    end_drag(&mut a.peek);
+                    a.peek.drag = Some((HWND::default(), cursor(), true));
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE if drag_move() => LRESULT(0),
         WM_MOUSEMOVE => {
             let (x, y) = util::lparam_point(lparam);
             on_move(x, y);
@@ -510,6 +621,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+            if drag_end() {
+                return LRESULT(0);
+            }
             let (x, y) = util::lparam_point(lparam);
             on_click(x, y, msg == WM_MBUTTONUP);
             LRESULT(0)

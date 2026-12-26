@@ -567,13 +567,17 @@ pub fn on_key(kind: usize, value: isize) {
         return;
     }
     let Some(out) = sys::keys::Out::decode(kind, value) else { return };
-    crate::log!("keys: {:?}", out);
     use sys::keys::Out;
+    // What is typed is nobody's business, not even the log's.
+    if !matches!(out, Out::SwitchType(_)) {
+        crate::log!("keys: {:?}", out);
+    }
     match out {
         Out::WinTap => on_chord(commands::WINKEY),
         Out::SwitchNext(back) => switcher::next(back, false),
         Out::SwitchApp(back) => switcher::next(back, true),
         Out::SwitchArrow(vk) => switcher::arrow(vk),
+        Out::SwitchType(vk) => switcher::typed(vk),
         Out::SwitchCommit => switcher::commit(),
         Out::SwitchCancel => switcher::cancel(),
         Out::Chord(c) => on_chord(c),
