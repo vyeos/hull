@@ -25,13 +25,15 @@ jobs:
       # it does not decide whether the build is good.
       - name: Pictures
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 10
         run: |
-          $p = Start-Process target\debug\hull.exe -ArgumentList '--shots', "$pwd\shots", 'keys' -PassThru
-          $null = $p.Handle
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Hull did not finish' }
+          foreach ($part in 'keys', 'extras', 'themes', 'search', 'layout') {
+            $p = Start-Process target\debug\hull.exe -ArgumentList '--shots', "$pwd\shots", $part -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Hull did not finish: $part" }
+            if ($p.ExitCode -ne 0) { throw "Hull ended with $($p.ExitCode): $part" }
+          }
           Get-ChildItem shots | Format-Table Name, Length
-          if ($p.ExitCode -ne 0) { throw "Hull ended with $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
