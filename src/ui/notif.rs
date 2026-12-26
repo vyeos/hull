@@ -244,7 +244,9 @@ pub fn on_list(list: Vec<Toast>) {
         super::extras::on_note(&t.title, &t.body, &t.app);
     }
     if on {
-        for t in new {
+        // A screenshot that waits on its card needs no words beside it.
+        let shown = super::capture::just_shown();
+        for t in new.into_iter().filter(|t| !(shown && t.app_id.starts_with(SNIPPING_TOOL))) {
             super::island::note(Item::from_toast(&t));
         }
     }

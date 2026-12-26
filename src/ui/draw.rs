@@ -527,6 +527,10 @@ pub mod icon {
     pub const CONTRAST: &str = "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 4v16 F:M12 4a8 8 0 0 1 0 16z";
     pub const LOCK: &str = "M7.5 10.5h9a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18v-5a2.5 2.5 0 0 1 2.5-2.5z M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5";
     pub const POWER: &str = "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0";
+    pub const MARKER: &str = "M14.5 4.5l5 5L11 18H6v-5z M6 18l-2 2.5 M4 21h16";
+    pub const ARROW: &str = "M5 19L19 5 M10 5h9v9";
+    pub const SQUARE: &str = "M5.5 5.5h13v13h-13z";
+    pub const SAVE: &str = "M12 4v11 M7.5 11l4.5 4.500 4.500-4.500 M5 19.500h14";
     pub const SIZE_S: &str = "M9.5 8.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z";
     pub const SIZE_M: &str = "M6 8h12a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 6 8z";
     pub const SIZE_L: &str = "M4 5.5h16A1.5 1.5 0 0 1 21.5 7v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 17V7A1.5 1.5 0 0 1 4 5.5z";
@@ -1681,7 +1685,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// A rounded rectangle filled with a top-to-bottom gradient.
     /// Part of a circle, from the top on and with the clock: `part` of it, 0 to 1.
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
         let part = part.clamp(0.0, 1.0);
@@ -1714,6 +1717,28 @@ impl Canvas<'_> {
         let _ = draw();
     }
 
+    /// Lines from point to point with round ends, each place painted once.
+    pub fn polyline(&mut self, p: &[(f32, f32)], c: Color, width: f32) {
+        let Some(&(x, y)) = p.first() else { return };
+        if p.len() < 2 {
+            return self.circle(x, y, width / 2.0, c);
+        }
+        let draw = || -> windows::core::Result<()> {
+            unsafe {
+                let g = res().d2d.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddLines(&p[1..].iter().map(|p| Vector2 { X: p.0, Y: p.1 }).collect::<Vec<_>>());
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                self.brush.SetColor(&c.d2d());
+                self.rt.DrawGeometry(&g, self.brush, width, &res().round);
+            }
+            Ok(())
+        };
+        let _ = draw();
+    }
+
     /// How full something is, as a ring.
     pub fn gauge(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
         self.circle_line(cx, cy, r, theme::fill_sel().alpha(1.8), width);
@@ -1733,6 +1758,7 @@ impl Canvas<'_> {
         }
     }
 
+    /// A rounded rectangle filled with a top-to-bottom gradient.
     pub fn rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Color)]) {
         let Some(b) = self.gradient(x, y, x, y + h, stops) else { return };
         let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };

@@ -283,6 +283,11 @@ fn write_new(name: &Path, bytes: &[u8]) -> Option<String> {
     Some(to.to_string_lossy().into_owned())
 }
 
+/// Writes something of Hull's own there, to be dragged out: where it is.
+pub fn hold(name: &str, bytes: &[u8]) -> Option<String> {
+    write_new(Path::new(name), bytes)
+}
+
 /// Whether `p` is inside `dir`, however either is written. Pure.
 fn inside(p: &Path, dir: &Path) -> bool {
     let low = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();

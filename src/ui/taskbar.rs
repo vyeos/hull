@@ -2064,6 +2064,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         // WM_CLIPBOARDUPDATE: something was copied (clipboard history).
         0x031D => {
             super::clipboard::on_update();
+            super::capture::on_update();
             LRESULT(0)
         }
         WM_TIMER => {

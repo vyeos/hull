@@ -52,6 +52,8 @@ enum Win {
     Menu,
     Tip,
     Welcome,
+    Capture,
+    CaptureEdit,
     /// The top of the screen as it looks: every Hull window there, where it is, over a plain backdrop.
     SceneTop,
     /// The bottom of the screen, the same way.
@@ -671,7 +673,14 @@ fn extra_steps() -> Vec<Step> {
     for (d, n) in [(Detail::Screens, "screens"), (Detail::Load, "load"), (Detail::Weather, "weather"), (Detail::Timer, "timer"), (Detail::Todo, "todo"), (Detail::Limits, "limits")] {
         v.push(step_(&[(Win::Quick, &format!("extras-page-{n}"))], move || quick::shot(Some(d), "", 0)));
     }
-    v.push(step_(&[], || quick::close(false)));
+    v.push(step_(&[], || {
+        quick::close(false);
+        super::capture::shot(false);
+    }));
+    v.push(step_(&[(Win::Capture, "extras-screenshot-card")], || {}));
+    v.push(step_(&[], || super::capture::shot(true)));
+    v.push(step_(&[(Win::CaptureEdit, "extras-screenshot-edit")], || {}));
+    v.push(step_(&[], super::capture::close_edit));
     v
 }
 
@@ -1095,6 +1104,8 @@ pub fn step() {
                 Win::Peek => with_app(|a| a.peek.hwnd).unwrap_or_default(),
                 Win::Menu => with_app(|a| a.menu.hwnd).unwrap_or_default(),
                 Win::Tip => with_app(|a| a.tips.hwnd).unwrap_or_default(),
+                Win::Capture => super::capture::shot_window(false),
+                Win::CaptureEdit => super::capture::shot_window(true),
                 Win::Welcome => with_app(|a| a.welcome.hwnd).unwrap_or_default(),
                 Win::SceneTop | Win::SceneBottom | Win::Scene => {
                     let wins = with_app(|a| vec![a.taskbar.hwnd, a.peek.hwnd, a.topbar.hwnd, a.island.hwnd, a.osd.hwnd, a.toast.hwnd, a.menu.hwnd, a.notif.panel, a.calendar.hwnd, a.quick.hwnd, a.topbar.flyout_hwnd(), a.ghost.hwnd, a.power.hwnd, a.shelf.hwnd]).unwrap_or_default();

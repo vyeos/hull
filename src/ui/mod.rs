@@ -21,6 +21,7 @@ pub mod autohide;
 pub mod backdrop;
 pub mod calc;
 pub mod calendar;
+pub mod capture;
 pub mod clipboard;
 pub mod ghost;
 pub mod itemdrag;
@@ -178,6 +179,7 @@ pub struct App {
     pub power: power_menu::PowerMenu,
     pub menu: menu::Menu,
     pub clip: clipboard::Clip,
+    pub capture: capture::Capture,
     pub calendar: calendar::Calendar,
     pub shelf: shelf::Shelf,
     pub picker: picker::Picker,
@@ -286,6 +288,7 @@ pub fn run(opts: Options) {
         power: power_menu::PowerMenu::create(),
         menu: menu::Menu::create(),
         clip: clipboard::Clip::create(),
+        capture: capture::Capture::create(),
         calendar: calendar::Calendar::create(),
         shelf: shelf::Shelf::create(),
         picker: picker::Picker::create(),
@@ -370,7 +373,7 @@ pub fn run(opts: Options) {
     clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     extras::start(opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     shelf::start(opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
-    let clip_on = config::get().clipboard_history;
+    let clip_on = hears_copies(&config::get());
     sys::clip::listen(tb_hwnd, clip_on);
     drop::register(tb_hwnd);
 
@@ -821,6 +824,11 @@ pub fn close_popups_except(keep: HWND) {
     }
 }
 
+/// Whether something wants to know when something is copied: the history, or the card of a screenshot.
+fn hears_copies(c: &config::Config) -> bool {
+    c.clipboard_history || c.island_shows("shots")
+}
+
 /// The main screen less the strips the dock and the bar keep for themselves.
 fn free_area() -> RECT {
     let c = config::get();
@@ -1061,9 +1069,10 @@ pub fn apply_config(c: &config::Config, first: bool) {
     thread_local! {
         static CLIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     }
-    if CLIP.with(|l| l.replace(Some(c.clipboard_history))).is_some_and(|was| was != c.clipboard_history) {
+    let hears = hears_copies(c);
+    if CLIP.with(|l| l.replace(Some(hears))).is_some_and(|was| was != hears) {
         if let Some(h) = with_app(|a| a.taskbar.hwnd) {
-            sys::clip::listen(h, c.clipboard_history);
+            sys::clip::listen(h, hears);
         }
     }
     if (c.glass > 0 || c.wallpaper_colours) != config::has_wallpaper() {

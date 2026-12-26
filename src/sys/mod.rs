@@ -24,6 +24,7 @@ pub mod mixer;
 pub mod mode;
 pub mod monitors;
 pub mod notify;
+pub mod pen;
 pub mod picture;
 pub mod plans;
 pub mod power;
