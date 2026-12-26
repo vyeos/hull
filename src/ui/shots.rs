@@ -675,6 +675,11 @@ fn extra_steps() -> Vec<Step> {
     }
     v.push(step_(&[], || {
         quick::close(false);
+        super::calendar::open();
+    }));
+    v.push(step_(&[(Win::Calendar, "extras-calendar")], || {}));
+    v.push(step_(&[], || {
+        super::calendar::close();
         super::capture::shot(false);
     }));
     v.push(step_(&[(Win::Capture, "extras-screenshot-card")], || {}));

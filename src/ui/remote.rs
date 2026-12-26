@@ -52,6 +52,45 @@ pub fn handle(args: &[String]) -> Result<String, String> {
             super::notif::clear_all();
             Ok(n.to_string())
         }
+        "timer" => {
+            match a(1) {
+                "start" => super::extras::timer_start(a(2).parse().map_err(|_| "how long?".to_string())?, a(3)),
+                "pause" => super::extras::timer_hold(),
+                "stop" => super::extras::timer_stop(),
+                _ => {}
+            }
+            Ok(with_app(|x| x.extras.timer.as_ref().map(|t| format!("{}\t{}\t{}\t{}", t.left(), t.total, if t.running() { "on" } else { "off" }, t.name))).flatten().unwrap_or_default())
+        }
+        "todo" => {
+            let i = a(2).parse::<usize>().unwrap_or(usize::MAX);
+            match a(1) {
+                "add" => super::extras::todo_add(a(2)),
+                "tick" => super::extras::todo_tick(i),
+                "remove" => super::extras::todo_drop(i),
+                _ => super::extras::todo_clear_done(),
+            }
+            Ok(String::new())
+        }
+        "event" => {
+            let s = crate::sys::when::said(a(1), super::extras::now()).ok_or("say when, too")?;
+            super::extras::event_add(&s);
+            Ok(String::new())
+        }
+        "weather" => {
+            if args.len() > 1 {
+                super::extras::set_place(a(1));
+                return Ok(String::new());
+            }
+            Ok(with_app(|x| {
+                let t = x.extras.tell("weather", true);
+                format!("{}\t{} {}", config::get().weather_place, t.value, t.sub)
+            })
+            .unwrap_or_default())
+        }
+        "agent" => {
+            super::extras::on_agent(crate::sys::limits::Told { who: a(1).into(), title: a(2).into(), body: a(3).into(), asks: a(4) == "asks" });
+            Ok(String::new())
+        }
         "state" => Ok(state()),
         "tray" => Ok(super::topbar::tray_state().iter().map(|(p, at)| format!("{at}\t{p}")).collect::<Vec<_>>().join("\n")),
         other => Err(format!("this Hull does not know '{other}': restart it (hull restart)")),
