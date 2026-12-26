@@ -180,6 +180,12 @@ pub fn launch_entry(e: &Entry) -> Result<(), String> {
 }
 
 pub fn run_program(program: &str, args: &str) -> Result<(), String> {
+    run_as(program, args, false)
+}
+
+/// Starts a program; `admin`: Windows asks whether it may make changes to the PC first.
+pub fn run_as(program: &str, args: &str, admin: bool) -> Result<(), String> {
+    let verb = HSTRING::from("runas");
     let p = HSTRING::from(program);
     let a = HSTRING::from(args);
     let dir = Path::new(program).parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
@@ -187,6 +193,7 @@ pub fn run_program(program: &str, args: &str) -> Result<(), String> {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpFile: PCWSTR(p.as_ptr()),
+        lpVerb: if admin { PCWSTR(verb.as_ptr()) } else { PCWSTR::null() },
         lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
         lpDirectory: PCWSTR(dir.as_ptr()),
         nShow: SW_SHOWNORMAL.0,

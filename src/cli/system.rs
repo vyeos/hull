@@ -400,13 +400,34 @@ pub fn volume(cx: &Cx, a: &[&str]) -> Res {
 }
 
 pub fn brightness(cx: &Cx, a: &[&str]) -> Res {
-    let now = sys::brightness::get().ok_or("this screen's brightness cannot be changed from Windows")?;
-    let mut p = now;
-    if let Some(x) = a.first() {
-        p = level(x, now as f32).ok_or_else(|| Fail::Usage(format!("how bright is '{x}'?")))?.round() as u8;
-        sys::brightness::set(p)?;
+    use sys::monitors::{self, Way};
+    let mut all: Vec<monitors::Screen> = sys::brightness::get().and_then(monitors::built_in).into_iter().collect();
+    // The laptop's own screen needs no other to be asked, which takes a while.
+    if a.len() != 1 || all.is_empty() {
+        all.extend(monitors::list());
     }
-    cx.say(J::obj([("level", J::N(p as f64))]), format!("{p}%"));
+    if all.is_empty() {
+        return Err("no screen here lets a program change its brightness".into());
+    }
+    let own = all[0].way == Way::BuiltIn;
+    // The one named, else the PC's own, else the main one.
+    let which = match a.get(1..).unwrap_or(&[]).join(" ").to_lowercase() {
+        n if n.is_empty() => all.iter().position(|s| own || s.main).unwrap_or(0),
+        n => all.iter().position(|s| s.name.to_lowercase().contains(&n)).ok_or_else(|| Fail::Usage(format!("no screen is called '{n}'")))?,
+    };
+    if let Some(x) = a.first() {
+        let now = all[which].percent;
+        let p = level(x, now as f32).ok_or_else(|| Fail::Usage(format!("how bright is '{x}'?")))?.round() as u8;
+        match all[which].way {
+            Way::BuiltIn => sys::brightness::set(p)?,
+            _ => monitors::set(&all[which].id, p)?,
+        }
+        cx.say(J::obj([("level", J::N(p as f64)), ("screen", J::S(all[which].name.clone()))]), format!("{p}%"));
+        return Ok(());
+    }
+    let j = J::obj([("level", J::N(all[which].percent as f64)), ("screens", J::A(all.iter().map(|s| J::obj([("name", J::S(s.name.clone())), ("level", J::N(s.percent as f64)), ("main", J::B(s.main))])).collect()))]);
+    let said = if all.len() == 1 { format!("{}%", all[0].percent) } else { all.iter().map(|s| format!("{:>3}%  {}", s.percent, s.name)).collect::<Vec<_>>().join("\n") };
+    cx.say(j, said);
     Ok(())
 }
 

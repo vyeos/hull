@@ -1194,8 +1194,8 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let up = (util::hiword(wparam.0) as i16) > 0;
     use super::topbar::Hit as B;
     match hit_at(hwnd, pt.x, pt.y) {
-        Some(Hit::Item(B::Ctl("volume"))) | Some(Hit::Item(B::Sound)) => super::quick::nudge("volume", up),
-        Some(Hit::Item(B::Ctl("brightness"))) => super::quick::nudge("brightness", up),
+        Some(Hit::Item(B::Ctl("volume") | B::Slide("volume") | B::Sound)) => super::quick::nudge("volume", up),
+        Some(Hit::Item(B::Ctl("brightness") | B::Slide("brightness"))) => super::quick::nudge("brightness", up),
         _ => {}
     }
 }
@@ -2166,6 +2166,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             place(hwnd, shell, false);
             // Screens may have come or gone: one dock and bar on each, as the settings ask.
             super::screens::sync();
+            if msg == WM_DISPLAYCHANGE {
+                super::quick::screens_changed();
+            }
             LRESULT(0)
         }
         WM_INPUT => {

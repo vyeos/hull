@@ -769,7 +769,7 @@ fn hint_steps() -> Vec<Step> {
 
 /// The search palette's prefixes (not the clipboard or windows: those would show real ones).
 fn search_steps() -> Vec<Step> {
-    let mut v: Vec<Step> = [("help", "?"), ("commands", ">"), ("commands-dark", "> dark"), ("sum", "12.5*(4+1)"), ("calc", "=20% of 80"), ("settings", ",blue"), ("themes", "#")]
+    let mut v: Vec<Step> = [("help", "?"), ("commands", ">"), ("commands-dark", "> dark"), ("sum", "12.5*(4+1)"), ("calc", "=20% of 80"), ("settings", ",blue"), ("themes", "#"), ("add", "+ dentist tomorrow 15:00"), ("timer", "timer 25 tea"), ("web", "how tides work")]
         .into_iter()
         .map(|(n, t)| step_(&[(Win::Launcher, &format!("search-{n}"))], move || super::launcher::open_with(t)))
         .collect();

@@ -174,7 +174,7 @@ pub const TOPICS: &[Topic] = &[
         examples: &["hull volume 40", "hull volume app spotify 20"],
         run: system::volume,
     },
-    Topic { name: "brightness", group: "This PC", about: "The laptop screen's brightness", forms: &[("", "how bright"), ("<0-100> | +10 | -10", "")], examples: &["hull brightness 60"], run: system::brightness },
+    Topic { name: "brightness", group: "This PC", about: "How bright the screens are, external ones too", forms: &[("", "how bright each is"), ("<0-100> | +10 | -10", "the laptop's, else the main one"), ("<0-100> | +10 | -10 <name>", "the screen with this name")], examples: &["hull brightness 60", "hull brightness +10 dell"], run: system::brightness },
     Topic { name: "mic", group: "This PC", about: "The microphone", forms: &[("", "whether it is muted"), ("mute | unmute | toggle", "")], examples: &[], run: system::mic },
     Topic {
         name: "switch",

@@ -9,7 +9,7 @@
 //!
 //! A Wi-Fi password typed here goes to Windows and is forgotten at once: never logged, never written by Hull.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows::Devices::Radios::RadioKind;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -408,6 +408,21 @@ pub fn redraw(a: &App) {
 }
 
 /// Whether a control shows somewhere: in the control centre, or on the bar or the dock.
+/// Hull started, or a screen came or went: they are asked now only for an item on the bar or the dock; the control centre asks
+/// when it opens.
+pub fn screens_changed() {
+    with_app(|a| {
+        a.quick.lights.clear();
+        // It may have been the one that left.
+        if MAIN_SCREEN.lock().is_ok_and(|mut m| m.take().is_some()) {
+            a.taskbar.brightness = None;
+        }
+    });
+    if config::get().zone_of("brightness").is_some() {
+        refresh_screens();
+    }
+}
+
 fn used(c: &config::Config, id: &str) -> bool {
     c.zone_of(id).is_some() || c.controls.iter().any(|e| config::entry_id(e) == id)
 }
@@ -453,6 +468,9 @@ fn refresh_more() {
 /// The external screen the brightness slider, its keys and its wheel stand for, when this PC has no screen of its own.
 static MAIN_SCREEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Turns of the wheel or presses of a key that wait for it.
+static TURNS: AtomicI32 = AtomicI32::new(0);
+
 /// Which screens there are to dim, and how bright each is (when the panel opens, at the start and when screens come or go).
 pub fn refresh_screens() {
     static RUNS: AtomicBool = AtomicBool::new(false);
@@ -483,6 +501,12 @@ pub fn refresh_screens() {
                 a.quick.lights = v;
                 redraw(a);
             });
+            let turns = TURNS.swap(0, Ordering::SeqCst).clamp(-20, 20);
+            if with_app(|a| a.taskbar.brightness.is_some()).unwrap_or(false) {
+                for _ in 0..turns.abs() {
+                    nudge("brightness", turns > 0);
+                }
+            }
         });
     });
 }
@@ -905,7 +929,12 @@ pub fn nudge(what: &str, up: bool) {
         });
         super::island::level(super::island::Level::Volume, Some(v));
     } else {
-        let cur = with_app(|a| a.taskbar.brightness).flatten().unwrap_or(50) as f32 / 100.0;
+        let Some(cur) = with_app(|a| a.taskbar.brightness).flatten() else {
+            // An external screen, not asked yet: once it has said how bright it is.
+            TURNS.fetch_add(if up { 1 } else { -1 }, Ordering::SeqCst);
+            return refresh_screens();
+        };
+        let cur = cur as f32 / 100.0;
         let v = ((cur + step) * 20.0).round().clamp(0.0, 20.0) / 20.0;
         let b = (v * 100.0).round() as u8;
         with_app(|a| {

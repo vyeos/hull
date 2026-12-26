@@ -312,6 +312,7 @@ pub fn run(opts: Options) {
     // A dock and bar on the other screens too, when asked.
     screens::sync();
     island::start();
+    quick::screens_changed();
     if opts.open_settings {
         settings::open();
     }

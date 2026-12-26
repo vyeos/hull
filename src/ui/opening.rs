@@ -34,7 +34,7 @@ pub struct Want {
 }
 
 impl Want {
-    fn of(target: &Target) -> Want {
+    pub fn of(target: &Target) -> Want {
         match target {
             Target::Packaged(id) => Want { id: Some(id.clone()), exe: None },
             // A document opens in some other program.
