@@ -93,6 +93,13 @@ impl Island {
     }
 }
 
+impl Island {
+    /// See `Surface::rest_when_still`.
+    pub fn rest_when_still(&mut self) {
+        self.surf.rest_when_still();
+    }
+}
+
 pub fn start() {
     with_app(|a| {
         let s = idle_size(a);

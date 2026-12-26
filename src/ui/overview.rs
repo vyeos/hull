@@ -91,7 +91,7 @@ pub fn close() {
             a.overview.thumbs.clear();
             gdi::hide(a.overview.hwnd);
             // A screen-sized picture: not kept while closed.
-            a.overview.surf.release();
+            a.overview.surf.rest();
             super::idle::trim_soon();
         }
     });

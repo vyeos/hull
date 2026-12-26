@@ -186,7 +186,7 @@ fn render(a: &mut App) {
     let hwnd = c.hwnd;
     if c.pres.gone() || c.shot.is_none() && !c.pres.moving() {
         gdi::hide(hwnd);
-        c.surf.release();
+        c.surf.rest();
         return;
     }
     let k = c.pres.t.value();
@@ -408,7 +408,7 @@ pub fn close_edit() {
         let c = &mut a.capture;
         if c.edit.take().is_some() {
             gdi::hide(c.edit_hwnd);
-            c.edit_surf.release();
+            c.edit_surf.rest();
         }
     });
 }

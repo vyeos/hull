@@ -150,7 +150,7 @@ fn render(a: &mut App) {
     if p.tip.is_none() || t <= 0.001 && p.t.done() {
         p.tip = None;
         gdi::hide(hwnd);
-        p.surf.release();
+        p.surf.rest();
         return;
     }
     let Some(tip) = p.tip.clone() else { return };

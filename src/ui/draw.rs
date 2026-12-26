@@ -832,14 +832,17 @@ const UNUSED: u32 = 200;
 
 struct Copied<T> {
     of: Option<Trace>,
-    /// The drawing it was last part of.
+    /// The window that showed it last, and the drawing of that window it was part of.
+    by: isize,
     used: u32,
     copy: T,
 }
 
-/// The drawing copies of the pictures a window shows. One goes when nobody has its picture any more (its window closed, the
-/// tray icon changed), or when it has not been shown for a while.
+/// The drawing copies of the pictures that show, one for all of Hull's windows. One goes when nobody has its picture any more
+/// (its window closed, the tray icon changed), or when the window that had it last has not shown it for a while.
 struct Copies<T> {
+    /// The window being drawn, and how many times it was.
+    by: isize,
     now: u32,
     all: HashMap<Of, Copied<T>>,
 }
@@ -848,25 +851,25 @@ type Bitmaps = Copies<ID2D1Bitmap>;
 
 impl<T> Default for Copies<T> {
     fn default() -> Self {
-        Copies { now: 0, all: HashMap::new() }
+        Copies { by: 0, now: 0, all: HashMap::new() }
     }
 }
 
 impl<T: Clone> Copies<T> {
     fn get(&mut self, of: Of, trace: impl FnOnce() -> Option<Trace>, make: impl FnOnce() -> Option<T>) -> Option<T> {
         if let Some(c) = self.all.get_mut(&of) {
-            c.used = self.now;
+            (c.by, c.used) = (self.by, self.now);
             return Some(c.copy.clone());
         }
         let copy = make()?;
-        self.all.insert(of, Copied { of: trace(), used: self.now, copy: copy.clone() });
+        self.all.insert(of, Copied { of: trace(), by: self.by, used: self.now, copy: copy.clone() });
         Some(copy)
     }
 
     /// A drawing is done: what is not needed any more goes.
     fn drawn(&mut self) {
-        let now = self.now;
-        self.all.retain(|_, c| c.of.as_ref().is_none_or(Trace::alive) && now.wrapping_sub(c.used) < UNUSED);
+        let (by, now) = (self.by, self.now);
+        self.all.retain(|_, c| c.of.as_ref().is_none_or(Trace::alive) && (c.by != by || now.wrapping_sub(c.used) < UNUSED));
         self.now = now.wrapping_add(1);
     }
 
@@ -874,12 +877,57 @@ impl<T: Clone> Copies<T> {
         self.all.remove(&of);
     }
 
-    fn clear(&mut self) {
-        self.all.clear();
+    /// A window has closed: what it alone showed goes.
+    fn closed(&mut self, by: isize) {
+        self.all.retain(|_, c| c.by != by);
     }
 }
 
-/// A layered window's off-screen picture and the Direct2D target bound to it.
+/// What Hull draws with: one for all windows of a thread, bound to the picture of the one being drawn. Each window had one of
+/// its own once, and Direct2D keeps a buffer as large as the window in each.
+struct Brushes {
+    rt: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
+    layer: Option<ID2D1Layer>,
+    bitmaps: Bitmaps,
+    /// The largest picture drawn with it, in pixels.
+    most: i64,
+}
+
+/// Beyond this, a target goes with the window it was used for (Task View): its buffer stays as large as it once was.
+const LARGE: i64 = 1_200_000;
+
+thread_local! {
+    static BRUSHES: RefCell<Option<Brushes>> = const { RefCell::new(None) };
+}
+
+impl Brushes {
+    fn make() -> Option<Brushes> {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: ON_THE_CPU,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        unsafe {
+            let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Some(Brushes { brush: rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok()?, layer: rt.CreateLayer(None).ok(), rt, bitmaps: Bitmaps::default(), most: 0 })
+        }
+    }
+
+    fn with(f: impl FnOnce(&mut Bitmaps)) {
+        BRUSHES.with(|b| {
+            if let Some(b) = b.borrow_mut().as_mut() {
+                f(&mut b.bitmaps);
+            }
+        });
+    }
+}
+
+/// A layered window's off-screen picture, which Hull draws and hands to Windows.
 pub struct Surface {
     pub hwnd: HWND,
     /// Picture size in pixels.
@@ -890,10 +938,9 @@ pub struct Surface {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    rt: Option<ID2D1DCRenderTarget>,
-    brush: Option<ID2D1SolidColorBrush>,
-    bitmaps: Bitmaps,
-    layer: Option<ID2D1Layer>,
+    /// How many times it was drawn, and when last.
+    drawings: u32,
+    drew: std::time::Instant,
     /// Where it was last shown (screen pixels), and where that was when it was drawn: the glass shows the wallpaper there.
     at: (i32, i32),
     drawn_at: (i32, i32),
@@ -910,10 +957,8 @@ impl Surface {
             bmp: HBITMAP::default(),
             old: HGDIOBJ::default(),
             bits: std::ptr::null_mut(),
-            rt: None,
-            brush: None,
-            bitmaps: Bitmaps::default(),
-            layer: None,
+            drawings: 0,
+            drew: std::time::Instant::now(),
             at: (0, 0),
             drawn_at: (0, 0),
         }
@@ -921,10 +966,7 @@ impl Surface {
 
     fn ensure(&mut self, w: i32, h: i32) -> bool {
         let scale = super::gdi::dpi(self.hwnd) as f32 / 96.0;
-        if scale != self.scale {
-            self.scale = scale;
-            self.drop_target();
-        }
+        self.scale = scale;
         if w == self.w && h == self.h && !self.bmp.is_invalid() {
             return true;
         }
@@ -961,16 +1003,19 @@ impl Surface {
         true
     }
 
-    /// Lets go of the picture and its drawing target (a big window that has closed); the next draw makes them again.
-    pub fn release(&mut self) {
-        self.drop_target();
-        self.rest();
+    /// Lets go of the picture and the copies only it showed (a window that has closed); the next draw makes them again. After a
+    /// large one the drawing target goes too.
+    pub fn rest(&mut self) {
+        Brushes::with(|b| b.closed(self.hwnd.0 as isize));
+        let large = self.w as i64 * self.h as i64 > LARGE;
+        self.let_go();
+        if large {
+            BRUSHES.with(|b| drop(b.borrow_mut().take_if(|b| b.most > LARGE)));
+        }
     }
 
-    /// Lets go of the picture alone, which is nearly all of the memory (a panel that has closed). The drawing target
-    /// stays: it is what takes time to make, and the panel has to be there at the next click.
-    pub fn rest(&mut self) {
-        self.bitmaps.clear();
+    /// Lets go of the picture alone. What Windows was handed stays on the screen.
+    fn let_go(&mut self) {
         unsafe {
             if !self.bmp.is_invalid() {
                 SelectObject(self.dc, self.old);
@@ -984,37 +1029,17 @@ impl Surface {
         LAST.with(|l| l.borrow_mut().remove(&(self.hwnd.0 as isize)));
     }
 
+    /// For what is always on the screen and seldom changes (the bar, the dock, the island): once it has been still for a
+    /// while its picture goes, which Windows has a copy of. Making one again takes a small part of a drawing.
+    pub fn rest_when_still(&mut self) {
+        if !self.bmp.is_invalid() && self.drew.elapsed().as_secs() >= 5 {
+            self.let_go();
+        }
+    }
+
     /// Lets go of the drawing copy of one picture (a big one that shows no more).
     pub fn forget_image(&mut self, img: &crate::sys::image::Image) {
-        self.bitmaps.forget(Of::Image(img.id));
-    }
-
-    fn drop_target(&mut self) {
-        self.rt = None;
-        self.brush = None;
-        self.layer = None;
-        self.bitmaps.clear();
-    }
-
-    fn target(&mut self) -> Option<ID2D1DCRenderTarget> {
-        if self.rt.is_none() {
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: ON_THE_CPU,
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0 * self.scale,
-                dpiY: 96.0 * self.scale,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            };
-            unsafe {
-                let rt = res().d2d.CreateDCRenderTarget(&props).ok()?;
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                self.brush = rt.CreateSolidColorBrush(&theme::text().d2d(), None).ok();
-                self.layer = rt.CreateLayer(None).ok();
-                self.rt = Some(rt);
-            }
-        }
-        self.rt.clone()
+        Brushes::with(|b| b.forget(Of::Image(img.id)));
     }
 
     /// Paints a `w` x `h` DIP picture.
@@ -1023,24 +1048,30 @@ impl Surface {
         if !self.ensure(pw, ph) {
             return;
         }
-        let Some(rt) = self.target() else { return };
-        let Some(brush) = self.brush.clone() else { return };
-        unsafe {
+        // Taken while it is in use: a drawing within a drawing makes one of its own.
+        let Some(mut b) = BRUSHES.with(|b| b.borrow_mut().take()).or_else(Brushes::make) else { return };
+        let ok = unsafe {
             let rc = RECT { left: 0, top: 0, right: pw, bottom: ph };
-            if rt.BindDC(self.dc, &rc).is_err() {
-                self.drop_target();
-                return;
+            b.rt.BindDC(self.dc, &rc).is_ok() && {
+                let dpi = 96.0 * self.scale;
+                b.rt.SetDpi(dpi, dpi);
+                b.rt.BeginDraw();
+                b.rt.Clear(Some(&theme::CLEAR.d2d()));
+                b.rt.SetTransform(&Matrix3x2::identity());
+                self.drawn_at = self.at;
+                (b.bitmaps.by, b.bitmaps.now) = (self.hwnd.0 as isize, self.drawings);
+                let mut c = Canvas { rt: &b.rt, brush: &b.brush, bitmaps: &mut b.bitmaps, layer: b.layer.clone(), px: self.scale, on: Some((self.at.0, self.at.1, pw, ph)) };
+                f(&mut c);
+                b.rt.EndDraw(None, None).is_ok()
             }
-            rt.BeginDraw();
-            rt.Clear(Some(&theme::CLEAR.d2d()));
-            rt.SetTransform(&Matrix3x2::identity());
-            self.drawn_at = self.at;
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), px: self.scale, on: Some((self.at.0, self.at.1, pw, ph)) };
-            f(&mut c);
-            if rt.EndDraw(None, None).is_err() {
-                self.drop_target();
-            }
-            self.bitmaps.drawn();
+        };
+        b.bitmaps.drawn();
+        self.drawings = self.drawings.wrapping_add(1);
+        self.drew = std::time::Instant::now();
+        // One that failed is not used again: the next drawing makes another.
+        if ok {
+            b.most = b.most.max(pw as i64 * ph as i64);
+            BRUSHES.with(|x| *x.borrow_mut() = Some(b));
         }
     }
 

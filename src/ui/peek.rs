@@ -401,7 +401,7 @@ fn render(a: &mut App) {
     if t <= 0.001 && !moving {
         p.thumbs.clear();
         gdi::hide(hwnd);
-        p.surf.release();
+        p.surf.rest();
         return;
     }
     let scale = p.surf.scale;

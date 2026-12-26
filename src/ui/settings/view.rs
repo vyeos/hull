@@ -30,7 +30,7 @@ pub fn render(a: &mut App) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if surf.w > 0 {
-            surf.release();
+            surf.rest();
             s.fonts.clear();
             crate::ui::idle::trim_soon();
         }
