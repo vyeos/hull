@@ -41,9 +41,34 @@ fn file() -> Option<String> {
 
 /// None: a plain colour, or a picture that cannot be read.
 pub fn read() -> Option<Wallpaper> {
-    let small = image::from_file(&file()?, 160)?;
+    of(&*image::from_file(&file()?, 160)?)
+}
+
+/// What is taken from a picture, given small.
+pub fn of(small: &image::Image) -> Option<Wallpaper> {
     let (dark, light) = colours(&small.px)?;
     Some(Wallpaper { dark, light, blurred: image::new(small.w, small.h, blur(&small.px, small.w as usize, small.h as usize, small.w as usize / 26)) })
+}
+
+/// A made-up one, for pictures of Hull: hills at dusk. Pure.
+pub fn sample() -> image::Image {
+    let (w, h) = (480u32, 270u32);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    let px = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            let mut c = mix([44.0, 52.0, 110.0], [240.0, 150.0, 120.0], (y * 1.3).min(1.0));
+            let sun = ((x - 0.72) * 1.78).hypot(y - 0.5);
+            c = mix(c, [255.0, 214.0, 150.0], (1.0 - sun * 3.2).clamp(0.0, 1.0));
+            for (k, (base, col)) in [(0.62, [104.0, 78.0, 128.0]), (0.74, [62.0, 56.0, 104.0]), (0.87, [30.0, 34.0, 66.0])].into_iter().enumerate() {
+                if y > base - (x * (5.0 + k as f32 * 3.0) + k as f32 * 2.0).sin() * 0.07 {
+                    c = col;
+                }
+            }
+            [c[2] as u8, c[1] as u8, c[0] as u8, 255]
+        })
+        .collect();
+    image::Image { id: 0, w, h, px, symbol: false }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- colours (pure)

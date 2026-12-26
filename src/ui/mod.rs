@@ -1183,6 +1183,9 @@ pub fn wallpaper_changed() {
         config::set_wallpaper(None);
         return;
     }
+    if shots::active() {
+        return config::set_wallpaper(sys::wallpaper::of(&sys::wallpaper::sample()));
+    }
     spawn("hull-wallpaper", || {
         // A slide show writes the setting before the picture is there.
         std::thread::sleep(std::time::Duration::from_millis(300));

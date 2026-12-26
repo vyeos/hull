@@ -806,9 +806,10 @@ fn render(a: &mut App) {
                 }
                 Item::Theme(t) => {
                     let l = &looks::LOOKS[*t];
-                    c.circle(ib.cx(), ib.cy(), 12.0, draw::hex(l.background, 1.0));
+                    let (bg, _, ac) = looks::colours(l);
+                    c.circle(ib.cx(), ib.cy(), 12.0, draw::hex(bg, 1.0));
                     c.circle_line(ib.cx(), ib.cy(), 12.0, theme::border().alpha(2.5), 1.0);
-                    c.circle(ib.cx(), ib.cy(), 5.0, draw::hex(l.accent, 1.0));
+                    c.circle(ib.cx(), ib.cy(), 5.0, draw::hex(ac, 1.0));
                     ("Theme", l.about.to_string())
                 }
                 Item::Web(_, to) => {

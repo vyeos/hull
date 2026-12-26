@@ -1166,14 +1166,21 @@ fn save_scene(wins: &[HWND], part: Win, dir: &std::path::Path, name: &str) {
     let w = s.right - s.left;
     let y0 = if matches!(part, Win::SceneBottom) { s.bottom - h } else { s.top };
     let mut px = vec![0u8; (w * h * 4) as usize];
+    // The made-up wallpaper, as Windows would fill the screen with it: the glass of the panels shows the same one.
+    let back = crate::sys::wallpaper::sample();
+    let (bw, bh) = (back.w as f32, back.h as f32);
+    let k = (w as f32 / bw).max((s.bottom - s.top) as f32 / bh);
+    let (left, top) = ((w as f32 - bw * k) / 2.0, ((s.bottom - s.top) as f32 - bh * k) / 2.0);
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
-            // A soft blue-grey backdrop, a little lighter to the right, like a wallpaper.
-            let t = x as f32 / w as f32;
-            px[i] = (70.0 + 30.0 * t) as u8;
-            px[i + 1] = (56.0 + 18.0 * t) as u8;
-            px[i + 2] = (46.0 + 10.0 * t) as u8;
+            let at = |v: f32, most: f32| v.clamp(0.0, most - 1.0);
+            let (u, v) = (at((x as f32 - left) / k - 0.5, bw), at(((y + y0 - s.top) as f32 - top) / k - 0.5, bh));
+            let (fx, fy) = (u.fract(), v.fract());
+            for c in 0..3 {
+                let p = |dx: u32, dy: u32| back.px[(((v as u32 + dy).min(back.h - 1) * back.w + (u as u32 + dx).min(back.w - 1)) * 4) as usize + c] as f32;
+                px[i + c] = ((p(0, 0) * (1.0 - fx) + p(1, 0) * fx) * (1.0 - fy) + (p(0, 1) * (1.0 - fx) + p(1, 1) * fx) * fy) as u8;
+            }
             px[i + 3] = 255;
         }
     }
