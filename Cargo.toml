@@ -45,6 +45,9 @@ windows = { version = "0.62", features = [
     "Media_Control",
     # Thumbnails and app logos arrive as WinRT streams.
     "Storage_Streams",
+    # Files everywhere Windows keeps an index.
+    "Storage",
+    "Storage_Search",
     # Pasting into the search box.
     "Win32_System_Memory",
     # Cloaked windows (other virtual desktops), the real frame for snapping, live thumbnails.

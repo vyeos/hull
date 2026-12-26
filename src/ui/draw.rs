@@ -149,7 +149,9 @@ pub mod theme {
 
 /// Applies the look from the settings: colours, fonts and text size (fonts are picked again on the next draw).
 pub fn set_look(c: &crate::ui::config::Config) {
-    theme::set(c.background, c.foreground);
+    let (bg, fg, _) = crate::ui::config::colours(c);
+    theme::set(bg, fg);
+    GLASS.store(c.glass.min(100), std::sync::atomic::Ordering::Relaxed);
     CORNERS.store((crate::ui::looks::corner_scale(&c.corners) * 100.0) as u32, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut f) = FONTS.lock() {
         *f = (c.font.clone(), c.mono_font.clone());
@@ -160,6 +162,27 @@ pub fn set_look(c: &crate::ui::config::Config) {
 
 static FONTS: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
 static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+/// How much of the wallpaper is seen through the ground of panels and bars, 0 to 100 (`[look] glass`), and its blurred copy.
+static GLASS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GLASS_PICTURE: std::sync::Mutex<Option<std::sync::Arc<crate::sys::image::Image>>> = std::sync::Mutex::new(None);
+
+pub fn set_glass_picture(p: Option<std::sync::Arc<crate::sys::image::Image>>) {
+    if let Ok(mut g) = GLASS_PICTURE.lock() {
+        *g = p;
+    }
+}
+
+/// The picture behind the glass, and how solid the colour over it is: never so little that text on it is hard to read. None: no
+/// glass now.
+fn glass() -> Option<(std::sync::Arc<crate::sys::image::Image>, f32)> {
+    let g = GLASS.load(std::sync::atomic::Ordering::Relaxed);
+    if g == 0 {
+        return None;
+    }
+    let p = GLASS_PICTURE.lock().ok()?.clone()?;
+    Some((p, 1.0 - g as f32 / 100.0 * 0.42))
+}
+
 /// How round corners are, in percent of how they are drawn (see `looks`).
 static CORNERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
@@ -570,6 +593,26 @@ pub mod icon {
     /// The colour picker.
     pub const DROPPER: &str = "M12.9 7.7l3.4-3.4a2.4 2.4 0 0 1 3.4 3.4l-3.4 3.4 M11.3 6.1l6.6 6.6 M13.2 8L5.8 15.4a2.6 2.6 0 0 0-.8 1.9V19h1.700a2.6 2.6 0 0 0 1.9-.8L16 10.800 M5 19l-1.400 1.400";
     pub const SHELF: &str = "M4 13.5h4l1.5 2.500h5L16 13.500h4V17a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17z M12 3.500v7.500 M8.800 8l3.200 3.200L15.200 8";
+    pub const CPU: &str = "M8 6.500h8a1.500 1.500 0 0 1 1.500 1.500v8a1.500 1.500 0 0 1-1.500 1.500H8A1.500 1.500 0 0 1 6.500 16V8A1.500 1.500 0 0 1 8 6.500z M10 10h4v4h-4z M9.500 3.500v3M14.500 3.500v3M9.500 17.500v3M14.500 17.500v3M3.500 9.500h3M3.500 14.500h3M17.500 9.500h3M17.500 14.500h3";
+    pub const MEMORY: &str = "M4 7.500h16v7.500H4z M7.500 10v2.500M10.500 10v2.500M13.500 10v2.500M16.500 10v2.500 M6 15v2.500M10 15v2.500M14 15v2.500M18 15v2.500";
+    pub const DISK: &str = "M6.800 5.500h10.400L20 13v4a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 17v-4z M4 13h16 M16.500 15.800v.01 M7.500 15.800h4";
+    pub const TRAFFIC: &str = "M8.500 5v14M8.500 19l-3.500-3.500M8.500 19l3.500-3.500 M15.500 19V5M15.500 5L12 8.500M15.500 5L19 8.500";
+    pub const TIMER: &str = "M5 13.500a7 7 0 1 0 14 0a7 7 0 1 0-14 0 M12 10v3.500l2 1.500 M9.800 3.500h4.400M12 3.500v3";
+    pub const TODO: &str = "M4 6.500l1.500 1.500L8 5 M4 16.500l1.500 1.500L8 15 M11.500 7H20M11.500 17H20";
+    pub const CALENDAR: &str = "M6 5.500h12A1.500 1.500 0 0 1 19.500 7v11.500A1.500 1.500 0 0 1 18 20H6a1.500 1.500 0 0 1-1.500-1.500V7A1.500 1.500 0 0 1 6 5.500z M4.500 10h15 M8.500 3.500v3.500M15.500 3.500v3.500";
+    pub const CAMERA: &str = "M4.500 7h9A1.500 1.500 0 0 1 15 8.500v7a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 3 15.500v-7A1.500 1.500 0 0 1 4.500 7z M15 11l5.500-3v8L15 13";
+    pub const GAUGE: &str = "M4.700 17.500a8.500 8.500 0 1 1 14.600 0 M12 13.500l3.500-4.500 F:M10.700 13.700a1.300 1.300 0 1 0 2.600 0a1.300 1.300 0 1 0-2.600 0z";
+    pub const KEY: &str = "M4 15.500a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M10.800 12.700L19.500 4 M16 7.500l2.500 2.500 M13.500 10l1.800 1.800";
+    pub const AGENT: &str = "M7 8.500h10A2.500 2.500 0 0 1 19.500 11v6a2.500 2.500 0 0 1-2.500 2.500H7A2.500 2.500 0 0 1 4.500 17v-6A2.500 2.500 0 0 1 7 8.500z M12 8.500V5 M9 13v1.500M15 13v1.500 F:M10.800 4a1.200 1.200 0 1 0 2.400 0a1.200 1.200 0 1 0-2.400 0z";
+    pub const GLOBE: &str = "M3.500 12a8.500 8.500 0 1 0 17 0a8.500 8.500 0 1 0-17 0 M3.500 12h17 M12 3.500c2.500 2.500 3.500 5.300 3.500 8.500s-1 6-3.500 8.500c-2.500-2.500-3.500-5.300-3.500-8.500s1-6 3.500-8.500z";
+    pub const SHIELD: &str = "M12 3.500l7 2.500v5.500c0 4.300-2.800 7.300-7 9-4.200-1.700-7-4.700-7-9V6z";
+    pub const MOON: &str = "M19.500 14A7.800 7.800 0 0 1 10 4.500 7.800 7.800 0 1 0 19.500 14z";
+    pub const CLOUD: &str = "M7.500 18.500h9.700a3.800 3.800 0 0 0 .6-7.550 5.800 5.800 0 0 0-11.300 1.050A3.300 3.300 0 0 0 7.500 18.500z";
+    pub const CLOUD_SUN: &str = "M9.500 19h7.700a3.300 3.300 0 0 0 .5-6.560 5 5 0 0 0-9.700.9A2.850 2.850 0 0 0 9.500 19z M5.700 12.300a4 4 0 0 1 5.700-5.200 M8.700 2.500v1.500M3.300 4.600l1.100 1.100M1.500 10h1.500";
+    pub const FOG: &str = "M7.500 13.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 13.500z M5 17h14M8 20.500h8";
+    pub const RAIN: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M8.500 17.500l-1 3M12.500 17.500l-1 3M16.500 17.500l-1 3";
+    pub const SNOW: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M8 18v.01M12 18v.01M16 18v.01M10 21v.01M14 21v.01";
+    pub const STORM: &str = "M7.500 14.500h9.700a3.800 3.800 0 0 0 .2-7.100 5.800 5.800 0 0 0-10.900.600A3.300 3.300 0 0 0 7.500 14.500z M13 13.500l-3 4h3.500l-2.500 4";
     pub const DOCK: &str = "M3.5 15.5h17a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M6 9.5h3.5V13H6z M10.25 9.5h3.5V13h-3.5z M14.5 9.5H18V13h-3.5z";
     pub const BAR: &str = "M3.5 4.5h17a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z M5 11h14v9H5z";
 }
@@ -843,6 +886,9 @@ pub struct Surface {
     brush: Option<ID2D1SolidColorBrush>,
     bitmaps: Bitmaps,
     layer: Option<ID2D1Layer>,
+    /// Where it was last shown (screen pixels), and where that was when it was drawn: the glass shows the wallpaper there.
+    at: (i32, i32),
+    drawn_at: (i32, i32),
 }
 
 impl Surface {
@@ -860,6 +906,8 @@ impl Surface {
             brush: None,
             bitmaps: Bitmaps::default(),
             layer: None,
+            at: (0, 0),
+            drawn_at: (0, 0),
         }
     }
 
@@ -977,7 +1025,8 @@ impl Surface {
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
             rt.SetTransform(&Matrix3x2::identity());
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), px: self.scale };
+            self.drawn_at = self.at;
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut self.bitmaps, layer: self.layer.clone(), px: self.scale, on: Some((self.at.0, self.at.1, pw, ph)) };
             f(&mut c);
             if rt.EndDraw(None, None).is_err() {
                 self.drop_target();
@@ -990,6 +1039,13 @@ impl Surface {
     pub fn present(&mut self, x: i32, y: i32, alpha: f32) {
         if self.bmp.is_invalid() {
             return;
+        }
+        self.at = (x, y);
+        // Shown somewhere else than it was drawn for: once more, with the wallpaper that is there. A slide's few pixels are not
+        // seen in a picture as blurred as that.
+        if (x - self.drawn_at.0).abs().max((y - self.drawn_at.1).abs()) > 64 && glass().is_some() {
+            self.drawn_at = self.at;
+            super::gdi::invalidate(self.hwnd);
         }
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe {
@@ -1160,7 +1216,7 @@ fn draw_icon(px: i32, scale: f32, hot: Option<(u32, u32)>, f: impl FnOnce(&mut C
             let mut bitmaps = Bitmaps::default();
             rt.BeginDraw();
             rt.Clear(Some(&theme::CLEAR.d2d()));
-            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale };
+            let mut c = Canvas { rt: &rt, brush: &brush, bitmaps: &mut bitmaps, layer, px: scale, on: None };
             f(&mut c);
             rt.EndDraw(None, None).ok()
         })();
@@ -1257,6 +1313,8 @@ pub struct Canvas<'a> {
     layer: Option<ID2D1Layer>,
     /// Pixels per DIP.
     px: f32,
+    /// Where on the screen it will show, and its size, in pixels (None: not on the screen, a pointer's picture).
+    on: Option<(i32, i32, i32, i32)>,
 }
 
 fn rf(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -1400,7 +1458,32 @@ impl Canvas<'_> {
 
     /// What a panel is drawn on: the background, in a rounded rectangle.
     pub fn ground(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.rrect(x, y, w, h, r, theme::solid());
+        let solid = match glass() {
+            Some((p, a)) if self.behind(&p, x, y, w, h, r).is_some() => a,
+            _ => 1.0,
+        };
+        self.rrect(x, y, w, h, r, theme::solid().alpha(solid));
+    }
+
+    /// The blurred wallpaper as it lies behind a rounded rectangle, filling its screen as Windows' "Fill" does. None: it was not
+    /// drawn.
+    fn behind(&mut self, p: &crate::sys::image::Image, x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<()> {
+        let (sx, sy, pw, ph) = self.on?;
+        let b = self.bitmap_of(p)?;
+        let m = super::gdi::monitor_at(sx + pw / 2, sy + ph / 2);
+        let (mw, mh) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
+        let k = (mw / p.w as f32).max(mh / p.h as f32);
+        let left = m.left as f32 + (mw - p.w as f32 * k) / 2.0 - sx as f32;
+        let top = m.top as f32 + (mh - p.h as f32 * k) / 2.0 - sy as f32;
+        let s = k / self.px;
+        unsafe {
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+            let place = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: left / self.px, M32: top / self.px } };
+            let brush = self.rt.CreateBitmapBrush(&b, Some(&how), Some(&place)).ok()?;
+            let r = corner(w, h, r);
+            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r }, &brush);
+        }
+        Some(())
     }
 
     fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -1594,6 +1677,57 @@ impl Canvas<'_> {
     }
 
     /// A rounded rectangle filled with a top-to-bottom gradient.
+    /// Part of a circle, from the top on and with the clock: `part` of it, 0 to 1.
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
+        let part = part.clamp(0.0, 1.0);
+        if part > 0.995 {
+            return self.circle_line(cx, cy, r, c, width);
+        }
+        if part < 0.005 {
+            return;
+        }
+        let a = part * std::f32::consts::TAU;
+        let draw = || -> windows::core::Result<()> {
+            unsafe {
+                let g = res().d2d.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(Vector2 { X: cx, Y: cy - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: Vector2 { X: cx + r * a.sin(), Y: cy - r * a.cos() },
+                    size: D2D_SIZE_F { width: r, height: r },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                });
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                self.brush.SetColor(&c.d2d());
+                self.rt.DrawGeometry(&g, self.brush, width, &res().round);
+            }
+            Ok(())
+        };
+        let _ = draw();
+    }
+
+    /// How full something is, as a ring.
+    pub fn gauge(&mut self, cx: f32, cy: f32, r: f32, part: f32, c: Color, width: f32) {
+        self.circle_line(cx, cy, r, theme::fill_sel().alpha(1.8), width);
+        self.arc(cx, cy, r, part, c, width);
+    }
+
+    /// The last readings of something, 0 to 1 each, as a row of thin bars; the newest at the right.
+    pub fn bars(&mut self, r: R, values: &[f32], c: Color) {
+        const STEP: f32 = 3.0;
+        let n = (r.w / STEP) as usize;
+        let from = values.len().saturating_sub(n);
+        for i in 0..n {
+            // Where there is no reading yet, the ground line alone.
+            let v = (i + values.len()).checked_sub(n).and_then(|k| values.get(k.max(from))).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let h = (v * r.h).max(1.5);
+            self.rrect(r.right() - (n - i) as f32 * STEP, r.bottom() - h, 2.0, h, 1.0, if v > 0.0 { c } else { c.alpha(0.35) });
+        }
+    }
+
     pub fn rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Color)]) {
         let Some(b) = self.gradient(x, y, x, y + h, stops) else { return };
         let rr = D2D1_ROUNDED_RECT { rect: rf(x, y, w, h), radiusX: r, radiusY: r };

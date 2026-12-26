@@ -345,7 +345,7 @@ fn act(line: &str) {
         "awake" => {
             with_app(|a| a.keep_awake = rest == "on");
         }
-        "media" => sample(&|s| s.media = Some(sys::media::Now { title: parts[0].into(), artist: parts.get(1).unwrap_or(&"").to_string(), playing: true })),
+        "media" => sample(&|s| s.media = Some(sys::media::Now { title: parts[0].into(), artist: parts.get(1).unwrap_or(&"").to_string(), playing: true, at: Some((74.0, 212.0)) })),
         "art" => super::quick::film_art(parts[0], sys::image::from_file(parts.get(1).unwrap_or(&""), 320)),
         "level" => {
             let k = if rest.starts_with("volume") { super::island::Level::Volume } else { super::island::Level::Brightness };

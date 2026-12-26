@@ -30,7 +30,34 @@ pub struct Config {
     pub clock_24h: bool,
     pub show_app_name: bool,
     pub reduce_motion: bool,
+    /// How much of the blurred wallpaper is seen through panels and bars: 0 (none) to 100.
+    pub glass: u32,
+    /// The background, text and accent come from the wallpaper (the three above are kept for when it is off).
+    pub wallpaper_colours: bool,
+    // [items]
+    /// Items on the bar or the dock that are not in the size they come in: "cpu:l" (see `ITEM_SIZES`).
+    pub item_sizes: Vec<String>,
+    // [island]
+    /// What the island may show beside the clock (see `ISLAND_SHOWS`).
+    pub island: Vec<String>,
+    // [search]
+    /// Search finds files on every disk Windows keeps an index of, not only in the user's own folders.
+    pub search_everywhere: bool,
+    /// What the web is searched with (see `ENGINES`), or "off".
+    pub search_web: String,
+    // [weather]
+    /// The place whose weather is shown ("": none, and nobody is asked), and where that is ("52.5200,13.4050").
+    pub weather_place: String,
+    pub weather_at: String,
+    pub fahrenheit: bool,
+    // [calendar]
+    /// Calendars of other programs, only read: .ics files or https addresses.
+    pub calendars: Vec<String>,
+    /// How many minutes before an event the island says so (0: it does not).
+    pub remind: u32,
     // [dock]
+    /// A window that asks for attention lights its tile up.
+    pub dock_attention: bool,
     pub dock_auto_hide: bool,
     /// Shown always, the dock takes its strip of the screen (windows stop above it); false: it floats over them.
     pub dock_reserve: bool,
@@ -230,7 +257,7 @@ pub const GESTURES: [(&str, &str); 15] = [
 ];
 
 /// Everything the top bar and the dock can show. The last ones are the control centre's controls, dragged out of it.
-pub const BAR_ITEMS: [(&str, &str); 28] = [
+pub const BAR_ITEMS: [(&str, &str); 38] = [
     ("desktops", "Desktops"),
     ("app", "App in front"),
     ("island", "Island (date and time)"),
@@ -259,6 +286,80 @@ pub const BAR_ITEMS: [(&str, &str); 28] = [
     ("record", "Screen recording"),
     ("color-picker", "Colour picker"),
     ("lock", "Lock screen"),
+    ("cpu", "Processor"),
+    ("memory", "Memory"),
+    ("disk", "Disk space"),
+    ("network", "Network speed"),
+    ("weather", "Weather"),
+    ("timer", "Timer"),
+    ("event", "Next event"),
+    ("todo", "To-do list"),
+    ("in-use", "Microphone and camera in use"),
+    ("limits", "AI plan limits"),
+];
+
+/// The sizes an item can have on the bar and the dock, the first being how it comes: small is its picture alone, medium adds the
+/// number or word that matters, large says it in full. Those not here have one.
+pub const ITEM_SIZES: [(&str, &[Size]); 32] = [
+    ("clock", SM),
+    ("media", MSL),
+    ("wifi", SM),
+    ("bluetooth", SM),
+    ("airplane", SM),
+    ("dnd", SM),
+    ("dark", SM),
+    ("nightlight", SM),
+    ("volume", SML),
+    ("brightness", SML),
+    ("mic", SM),
+    ("mixer", SM),
+    ("project", SM),
+    ("cast", SM),
+    ("keyboard", SM),
+    ("hotspot", SM),
+    ("screenshot", SM),
+    ("record", SM),
+    ("color-picker", SM),
+    ("lock", SM),
+    ("awake", SM),
+    ("search", SM),
+    ("cpu", MSL),
+    ("memory", MSL),
+    ("disk", MSL),
+    ("network", MSL),
+    ("weather", MSL),
+    ("timer", MSL),
+    ("event", &[Size::Large, Size::Medium, Size::Small]),
+    ("todo", MSL),
+    ("in-use", SM),
+    ("limits", MSL),
+];
+
+const SML: &[Size] = &[Size::Small, Size::Medium, Size::Large];
+const MSL: &[Size] = &[Size::Medium, Size::Small, Size::Large];
+
+/// The sizes an item can have (none: only one).
+pub fn sizes_of(item: &str) -> &'static [Size] {
+    ITEM_SIZES.iter().find(|i| i.0 == item).map(|i| i.1).unwrap_or(&[])
+}
+
+/// What the island can show beside the date and time: id, name, and what it is.
+pub const ISLAND_SHOWS: [(&str, &str, &str); 7] = [
+    ("timer", "A running timer", "What is left of it, beside the time. A click opens it."),
+    ("event", "The next event", "From half an hour before it begins."),
+    ("in-use", "Microphone and camera", "A dot while a program uses one of them. Rest on it to see which."),
+    ("media", "What is playing", "The title of it, beside the time."),
+    ("codes", "Sign-in codes", "A code that arrives in a notification waits in the island: a click copies it. It is found on this PC and written nowhere."),
+    ("shots", "Screenshots", "A screenshot waits under the island for a few seconds: drag it into any window, draw on it, or let it go."),
+    ("agents", "Coding agents", "When Claude Code or Codex is done or waits for you, once their hooks run hull agent (see the guide)."),
+];
+
+/// Search engines: id, name, and the address the words go behind.
+pub const ENGINES: [(&str, &str, &str); 4] = [
+    ("google", "Google", "https://www.google.com/search?q="),
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("bing", "Bing", "https://www.bing.com/search?q="),
+    ("brave", "Brave", "https://search.brave.com/search?q="),
 ];
 
 /// The control centre's button has the id "status" inside Hull and the name "control" in the settings file and on the
@@ -303,7 +404,10 @@ const MS: &[Size] = &[Size::Medium, Size::Small];
 const SMF: &[Size] = &[Size::Small, Size::Medium, Size::Full];
 const LM: &[Size] = &[Size::Large, Size::Medium];
 
-pub const CONTROLS: [Control; 24] = [
+
+const MF: &[Size] = &[Size::Medium, Size::Small, Size::Full];
+
+pub const CONTROLS: [Control; 33] = [
     ctl("wifi", "Wi-Fi", SMF),
     ctl("bluetooth", "Bluetooth", SMF),
     ctl("airplane", "Airplane", SM),
@@ -328,6 +432,15 @@ pub const CONTROLS: [Control; 24] = [
     ctl("lock", "Lock", SM),
     ctl("battery", "Battery", &[Size::Medium, Size::Small]),
     ctl("accessibility", "Accessibility", SM),
+    ctl("cpu", "Processor", MSL),
+    ctl("memory", "Memory", MSL),
+    ctl("disk", "Disk space", MSL),
+    ctl("network", "Network", MSL),
+    ctl("weather", "Weather", MF),
+    ctl("timer", "Timer", MF),
+    ctl("event", "Next event", MF),
+    ctl("todo", "To-do list", MF),
+    ctl("limits", "AI limits", MF),
 ];
 
 /// What the control centre shows at first: the everyday controls on one page, the rest on a second.
@@ -401,6 +514,18 @@ impl Default for Config {
             clock_24h: true,
             show_app_name: true,
             reduce_motion: false,
+            glass: 0,
+            wallpaper_colours: false,
+            item_sizes: Vec::new(),
+            island: list(&["timer", "event", "in-use", "codes", "shots", "agents"]),
+            search_everywhere: true,
+            search_web: "google".into(),
+            weather_place: String::new(),
+            weather_at: String::new(),
+            fahrenheit: false,
+            calendars: Vec::new(),
+            remind: 10,
+            dock_attention: true,
             dock_auto_hide: false,
             dock_reserve: true,
             dock_previews: true,
@@ -488,6 +613,8 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.clock_24h = d.clock_24h;
             c.corners = d.corners;
             c.reduce_motion = d.reduce_motion;
+            c.glass = d.glass;
+            c.wallpaper_colours = d.wallpaper_colours;
         }
         "dock" => {
             c.dock_auto_hide = d.dock_auto_hide;
@@ -505,6 +632,7 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.dock_hide_minimized = d.dock_hide_minimized;
             c.dock_shelf = d.dock_shelf;
             c.dock_shelf_keep = d.dock_shelf_keep;
+            c.dock_attention = d.dock_attention;
             c.dock_style = d.dock_style;
             c.dock_align = d.dock_align;
             c.dock_apps = d.dock_apps;
@@ -528,8 +656,19 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.tray_show = d.tray_show;
             c.tray_hide = d.tray_hide;
             c.tray_order = d.tray_order;
+            c.item_sizes = d.item_sizes;
         }
         "control" => c.controls = d.controls,
+        "extras" => {
+            c.island = d.island;
+            c.weather_place = d.weather_place;
+            c.weather_at = d.weather_at;
+            c.fahrenheit = d.fahrenheit;
+            c.calendars = d.calendars;
+            c.remind = d.remind;
+            c.search_everywhere = d.search_everywhere;
+            c.search_web = d.search_web;
+        }
         "shortcuts" => {
             c.keys = d.keys;
             c.three_click = d.three_click;
@@ -583,6 +722,27 @@ impl Config {
             }
         }
         c
+    }
+
+    /// How big an item is on the bar or the dock. Pure.
+    pub fn item_size(&self, item: &str) -> Size {
+        let all = sizes_of(item);
+        let of = self.item_sizes.iter().filter_map(|e| e.split_once(':')).find(|e| e.0 == item).and_then(|e| SIZES.iter().find(|s| s.1 == e.1)).map(|s| s.0);
+        of.filter(|s| all.contains(s)).or(all.first().copied()).unwrap_or(Size::Small)
+    }
+
+    /// Pure.
+    pub fn set_item_size(&mut self, item: &str, size: Size) {
+        self.item_sizes.retain(|e| e.split(':').next() != Some(item));
+        let all = sizes_of(item);
+        if all.contains(&size) && all.first() != Some(&size) {
+            self.item_sizes.push(format!("{item}:{}", SIZES.iter().find(|s| s.0 == size).map(|s| s.1).unwrap_or("s")));
+        }
+    }
+
+    /// Whether the island may show this (see `ISLAND_SHOWS`).
+    pub fn island_shows(&self, what: &str) -> bool {
+        self.island.iter().any(|i| i == what)
     }
 
     /// Whether the dock keeps windows out of its strip now.
@@ -645,6 +805,17 @@ impl Config {
         o += &format!("corners = {}   # sharp, soft, round\n", q(&self.corners));
         o += &format!("text_size = {}   # percent, 80..130\n", self.text_size);
         o += &format!("clock_24h = {}\nshow_app_name = {}\nreduce_motion = {}\n", b(self.clock_24h), b(self.show_app_name), b(self.reduce_motion));
+        o += &format!("glass = {}   # 0..100: how much of the blurred wallpaper is seen through panels and bars\nwallpaper_colours = {}   # true: background, text and accent come from the wallpaper\n", self.glass, b(self.wallpaper_colours));
+        o += "\n[items]\n";
+        o += &format!("sizes = {}   # items in another size than they come in: \"cpu:l\" (s, m, l)\n", l(&self.item_sizes));
+        o += "\n[island]\n";
+        o += &format!("shows = {}   # {}\n", l(&self.island), ISLAND_SHOWS.map(|i| i.0).join(", "));
+        o += "\n[search]\n";
+        o += &format!("everywhere = {}   # files on every disk Windows keeps an index of\nweb = {}   # {}, off\n", b(self.search_everywhere), q(&self.search_web), ENGINES.map(|e| e.0).join(", "));
+        o += "\n[weather]\n";
+        o += &format!("place = {}   # a town; \"\" = no weather, and nobody is asked\nat = {}   # where that is, found by Hull\nfahrenheit = {}\n", q(&self.weather_place), q(&self.weather_at), b(self.fahrenheit));
+        o += "\n[calendar]\n";
+        o += &format!("calendars = {}   # .ics files or https addresses, only read\nremind = {}   # minutes before an event; 0: never\n", l(&self.calendars), self.remind);
         o += "\n[dock]\n";
         o += &format!("auto_hide = {}\nhide_delay = {}   # ms the dock stays after the pointer leaves\ninstant = {}   # true: it comes and goes at once, with no slide and no hide_delay\n", b(self.dock_auto_hide), self.dock_hide_delay, b(self.dock_instant));
         o += &format!("reserve = {}   # true: windows stop above the dock; false: it floats over them\n", b(self.dock_reserve));
@@ -655,6 +826,7 @@ impl Config {
         o += &format!("windows = {}   # with a dock on every screen: all, here (only that screen's windows)\n", q(&self.dock_windows));
         o += &format!("hide_minimized = {}   # true: minimized windows are not on the dock\n", b(self.dock_hide_minimized));
         o += &format!("shelf = {}   # where dragged files wait: auto (there when needed), always, off\nshelf_keep = {}   # true: what is dragged out of it stays on it too\n", q(&self.dock_shelf), b(self.dock_shelf_keep));
+        o += &format!("attention = {}   # a window that wants you lights its tile up\n", b(self.dock_attention));
         o += &format!("size = {}   # small, medium, large\nstart_button = {}   # windows, search, hull, image, none\nstart_image = {}\n", q(&self.dock_size), q(&self.start_button), q(&self.start_image));
         o += &format!("pinned = {}   # programs' paths, or Store apps' IDs\n", l(&self.dock_pinned));
         o += &format!("apps = {}   # pinned apps and open windows\nedge = {}   # bottom, top, left, right\n", b(self.dock_apps), q(self.dock_edge.name()));
@@ -821,6 +993,26 @@ impl Config {
                 ("look", "clock_24h") => c.clock_24h = flag(),
                 ("look", "show_app_name") => c.show_app_name = flag(),
                 ("look", "reduce_motion") => c.reduce_motion = flag(),
+                ("look", "glass") => c.glass = v.parse::<u32>().unwrap_or(0).min(100),
+                ("look", "wallpaper_colours") => c.wallpaper_colours = flag(),
+                ("items", "sizes") => {
+                    c.item_sizes.clear();
+                    for e in arr() {
+                        let (id, size) = e.split_once(':').unwrap_or((&e, ""));
+                        if let Some(s) = SIZES.iter().find(|s| s.1 == size) {
+                            c.set_item_size(id, s.0);
+                        }
+                    }
+                }
+                ("island", "shows") => c.island = arr().into_iter().filter(|x| ISLAND_SHOWS.iter().any(|i| i.0 == x)).collect(),
+                ("search", "everywhere") => c.search_everywhere = flag(),
+                ("search", "web") if s == "off" || ENGINES.iter().any(|e| e.0 == s) => c.search_web = s,
+                ("weather", "place") => c.weather_place = s,
+                ("weather", "at") => c.weather_at = s,
+                ("weather", "fahrenheit") => c.fahrenheit = flag(),
+                ("calendar", "calendars") => c.calendars = arr(),
+                ("calendar", "remind") => c.remind = v.parse::<u32>().unwrap_or(10).min(1440),
+                ("dock", "attention") => c.dock_attention = flag(),
                 ("dock", "auto_hide") => c.dock_auto_hide = flag(),
                 ("dock", "reserve") => c.dock_reserve = flag(),
                 ("dock", "previews") => c.dock_previews = flag(),
@@ -993,8 +1185,41 @@ pub fn read_file() -> Config {
     std::fs::read_to_string(path()).map(|t| Config::parse(&t)).unwrap_or_default()
 }
 
+/// What was read of the wallpaper, while the settings ask for its colours or for glass.
+static WALLPAPER: std::sync::Mutex<Option<(crate::sys::wallpaper::Colours, crate::sys::wallpaper::Colours)>> = std::sync::Mutex::new(None);
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The wallpaper was read (None: it is not needed, or it has no picture). On the UI thread.
+pub fn set_wallpaper(w: Option<crate::sys::wallpaper::Wallpaper>) {
+    let c = get();
+    ASKED.store(c.glass > 0 || c.wallpaper_colours, Ordering::Relaxed);
+    if let Ok(mut now) = WALLPAPER.lock() {
+        *now = w.as_ref().map(|w| (w.dark, w.light));
+    }
+    crate::ui::draw::set_glass_picture(w.map(|w| w.blurred));
+    publish(&c);
+}
+
+/// Whether the wallpaper was asked for already.
+pub fn has_wallpaper() -> bool {
+    ASKED.load(Ordering::Relaxed)
+}
+
+/// Background, foreground and accent as they are drawn: the settings', or the wallpaper's when they are to come from there
+/// (as light or dark as the apps are).
+pub fn colours(c: &Config) -> (u32, u32, u32) {
+    let from = WALLPAPER.lock().ok().and_then(|w| *w).filter(|_| c.wallpaper_colours);
+    match from {
+        Some((dark, light)) => {
+            let w = if crate::sys::status::dark_mode() { dark } else { light };
+            (w.background, w.foreground, w.accent)
+        }
+        None => (c.background, c.foreground, c.accent),
+    }
+}
+
 fn publish(c: &Config) {
-    ACCENT.store(c.accent, Ordering::Relaxed);
+    ACCENT.store(colours(c).2, Ordering::Relaxed);
     REDUCE.store(c.reduce_motion, Ordering::Relaxed);
     ICON.store(c.icon_color.unwrap_or(u32::MAX), Ordering::Relaxed);
     crate::ui::draw::set_look(c);
@@ -1170,6 +1395,13 @@ mod tests {
         c.airplane_off = vec!["wifi".into()];
         c.settings_size = (1000, 800);
         c.keys = vec![("calendar".into(), vec!["Win+Shift+C".into()]), ("search".into(), vec![])];
+        (c.glass, c.wallpaper_colours, c.dock_attention) = (45, true, false);
+        c.set_item_size("cpu", Size::Large);
+        c.set_item_size("clock", Size::Medium);
+        c.island = vec!["media".into()];
+        (c.search_everywhere, c.search_web) = (false, "off".into());
+        (c.weather_place, c.weather_at, c.fahrenheit) = ("São Paulo".into(), "-23.5500,-46.6300".into(), true);
+        (c.calendars, c.remind) = (vec!["https://a.example/b.ics".into(), r"C:\x\y.ics".into()], 0);
         assert_eq!(Config::parse(&c.to_toml()), c);
     }
 
@@ -1256,6 +1488,20 @@ mod tests {
         assert_eq!(v, list(&["wifi", "|", "mic"]));
         for e in Config::default().controls {
             assert!(e == PAGE || control_entry(&e).is_some(), "{e}");
+        }
+    }
+
+    #[test]
+    fn items_have_sizes() {
+        let mut c = Config::default();
+        assert_eq!((c.item_size("cpu"), c.item_size("wifi"), c.item_size("event"), c.item_size("bell")), (Size::Medium, Size::Small, Size::Large, Size::Small));
+        c.set_item_size("cpu", Size::Large);
+        c.set_item_size("wifi", Size::Large);
+        assert_eq!((c.item_size("cpu"), c.item_size("wifi")), (Size::Large, Size::Small), "not a size it has");
+        c.set_item_size("cpu", Size::Medium);
+        assert!(c.item_sizes.is_empty(), "as it comes: nothing to write down");
+        for (id, sizes) in ITEM_SIZES {
+            assert!(BAR_ITEMS.iter().any(|b| b.0 == id) && sizes.len() > 1, "{id}");
         }
     }
 

@@ -4,6 +4,7 @@
 
 use super::config::{self, PAGE, Size};
 use super::draw::{self, R, Text, icon, theme};
+use super::extras::{self, Tell};
 use super::quick::{Act, Detail, Snapshot};
 use crate::sys::{self, bt, extra, media::Now, mixer, status::RadioOn, wifi};
 
@@ -66,6 +67,18 @@ pub struct View {
     pub layout: Option<extra::Layout>,
     pub hotspot: Option<bool>,
     pub scroll: f32,
+    /// The screens that can be dimmed.
+    pub lights: Vec<sys::monitors::Screen>,
+    /// What the items that tell something say, and what their pages are made of (see `extras`).
+    pub tells: Vec<(&'static str, Tell)>,
+    pub load: sys::load::Load,
+    pub graphs: [Vec<f32>; 3],
+    pub weather: Option<sys::weather::Weather>,
+    /// A timer is there (running or held).
+    pub timer: bool,
+    pub todos: Vec<sys::plans::Todo>,
+    pub events: Vec<sys::ics::Event>,
+    pub limits: Vec<sys::limits::Account>,
 }
 
 impl View {
@@ -74,6 +87,9 @@ impl View {
     }
     fn hot(&self, a: Act) -> bool {
         self.hover == Some(a)
+    }
+    fn tell(&self, id: &str) -> Option<&Tell> {
+        self.tells.iter().find(|t| t.0 == id).map(|t| &t.1)
     }
 }
 
@@ -106,9 +122,12 @@ fn height_of(id: &str, s: Size) -> f32 {
         (Size::Small, _) => 92.0,
         (Size::Medium, _) => 52.0,
         (Size::Large, "power") => 36.0,
-        (Size::Large, "media") => 64.0,
+        (Size::Large, "media" | "cpu" | "memory" | "disk" | "network") => 64.0,
         (Size::Large, _) => 40.0,
-        (Size::Full, "media") => 108.0,
+        (Size::Full, "media") => 132.0,
+        (Size::Full, "weather") => 52.0 + 86.0,
+        (Size::Full, "timer") => 52.0 + 42.0,
+        (Size::Full, "limits") => 52.0 + 30.0 * 4.0 + 6.0,
         (Size::Full, "volume") => 40.0 + 8.0 + 34.0 * 3.0 + 4.0,
         (Size::Full, "mixer") => 44.0 + 36.0 * 4.0 + 6.0,
         (Size::Full, _) => 52.0 + 34.0 * 4.0 + 6.0,
@@ -257,6 +276,10 @@ fn spec(v: &View, id: &str) -> Spec {
         "color-picker" => s(icon::DROPPER, "Any colour".into(), false),
         "lock" => s(icon::LOCK, "Now".into(), false),
         "accessibility" => s(icon::PERSON, "Windows".into(), false),
+        _ if extras::is_mine(id) => match v.tell(id) {
+            Some(t) => s(t.icon, t.sub.lines().next().unwrap_or("").to_string(), false),
+            None => s(icon::SETTINGS, String::new(), false),
+        },
         "battery" => {
             let sub = match v.snap.battery {
                 Some(b) if b.charging => "Charging".to_string(),
@@ -288,6 +311,166 @@ fn round(c: &mut draw::Canvas, v: &View, act: Act, sp: &Spec, b: R, size: f32) {
         }
         c.icon(sp.icon, b.cx(), b.cy(), size, theme::text().lerp(theme::on_accent(), on), 1.8);
     });
+    // How full it is, around it.
+    if let Act::Toggle(id) = act {
+        if let Some((l, warn)) = v.tell(id).and_then(|t| Some((t.level?, t.warn))) {
+            c.arc(b.cx(), b.cy(), b.w / 2.0 - 1.0, l, if warn { theme::low() } else { theme::accent() }, 2.4);
+        }
+    }
+}
+
+/// A large tile of something that is read all the time: its name, its number, and how it went.
+fn load_tile(c: &mut draw::Canvas, v: &View, id: &'static str, r: R, hits: &mut Vec<(R, Act)>) {
+    let Some(t) = v.tell(id) else { return };
+    let act = Act::Open(Detail::Load);
+    card(c, r, 14.0, v.hot(act));
+    let label = config::control(id).map(|c| c.label).unwrap_or("");
+    let col = if t.warn { theme::low() } else { theme::accent() };
+    c.icon(t.icon, r.x + 22.0, r.cy(), 18.0, theme::text_2(), 1.7);
+    c.text(label, r.x + 42.0, r.y + 13.0, 120.0, 18.0, &Text::new(12.5, theme::text()).w(600));
+    c.text(&t.sub, r.x + 42.0, r.y + 32.0, 150.0, 16.0, &Text::new(11.5, theme::muted()).num());
+    let g = R::new(r.right() - 116.0, r.y + 14.0, 102.0, r.h - 28.0);
+    match id {
+        "disk" => meter(c, R::new(g.x, r.cy() - 3.0, g.w, 6.0), t.level.unwrap_or(0.0), col),
+        "network" => c.bars(g, &extras::scaled(&t.graph), col.alpha(0.85)),
+        _ => c.bars(g, &t.graph, col.alpha(0.85)),
+    }
+    hits.push((r, act));
+}
+
+/// How full something is, as a line.
+fn meter(c: &mut draw::Canvas, r: R, part: f32, col: draw::Color) {
+    c.rrect(r.x, r.y, r.w, r.h, r.h / 2.0, theme::fill_sel().alpha(1.6));
+    if part > 0.0 {
+        c.rrect(r.x, r.y, (r.w * part.min(1.0)).max(r.h), r.h, r.h / 2.0, col);
+    }
+}
+
+/// One day of the weather, in a column.
+fn day_column(c: &mut draw::Canvas, d: &sys::weather::Day, today: i64, r: R) {
+    let name = if d.day == today { "Today".into() } else { extras::day_said(d.day, today - 1) };
+    let name = if name == "Tomorrow" { "Today".to_string() } else { name };
+    c.text(&name, r.x, r.y, r.w, 16.0, &Text::new(11.0, theme::muted()).w(500).center());
+    c.icon(extras::sky_icon(d.code, true), r.cx(), r.y + 31.0, 20.0, theme::text_2(), 1.6);
+    c.text(&format!("{}°", d.high), r.x, r.y + 46.0, r.w, 16.0, &Text::new(12.0, theme::text()).w(600).num().center());
+    c.text(&format!("{}°", d.low), r.x, r.y + 61.0, r.w, 15.0, &Text::new(11.0, theme::faint()).num().center());
+}
+
+fn todo_row(c: &mut draw::Canvas, v: &View, i: usize, r: R, hits: &mut Vec<(R, Act)>) {
+    let Some(t) = v.todos.get(i) else { return };
+    let (act, drop) = (Act::Todo(i), Act::TodoDrop(i));
+    let hot = v.hot(act) || v.hot(drop);
+    row_bg(c, r, hot, false);
+    let b = R::new(r.x + 10.0, r.cy() - 8.0, 16.0, 16.0);
+    if t.done {
+        c.rrect(b.x, b.y, b.w, b.h, 5.0, theme::accent());
+        c.icon(icon::CHECK, b.cx(), b.cy(), 12.0, theme::on_accent(), 2.4);
+    } else {
+        c.rrect_line(b.x + 0.5, b.y + 0.5, b.w - 1.0, b.h - 1.0, 5.0, if hot { theme::accent() } else { theme::faint() }, 1.4);
+    }
+    let text = Text::new(12.5, if t.done { theme::faint() } else { theme::text() });
+    let w = r.w - 36.0 - 30.0;
+    c.text(&t.text, r.x + 36.0, r.y, w, r.h, &text);
+    if t.done {
+        let tw = draw::measure(&t.text, &text).min(w);
+        c.rect(r.x + 36.0, r.cy(), tw, 1.0, theme::faint());
+    }
+    if hot {
+        let x = R::new(r.right() - 30.0, r.cy() - 12.0, 24.0, 24.0);
+        if v.hot(drop) {
+            c.rrect(x.x, x.y, x.w, x.h, 7.0, theme::fill_sel());
+        }
+        c.icon(icon::CLOSE, x.cx(), x.cy(), 10.0, theme::muted(), 1.8);
+        hits.push((x, drop));
+    }
+    hits.push((r, act));
+}
+
+fn event_row(c: &mut draw::Canvas, e: &sys::ics::Event, r: R) {
+    let day = extras::day_said(e.start.div_euclid(sys::when::DAY), extras::now().div_euclid(sys::when::DAY));
+    let when = if e.all_day { day } else { format!("{day} {}", sys::ics::time_said(e.start, config::get().clock_24h)) };
+    c.rrect(r.x + 12.0, r.y + 7.0, 3.0, r.h - 14.0, 1.5, if e.from == 0 { theme::accent() } else { theme::faint() });
+    let t = Text::new(11.5, theme::muted()).num();
+    let w = draw::measure(&when, &t);
+    c.text(&e.title, r.x + 24.0, r.y, r.w - 24.0 - w - 22.0, r.h, &Text::new(12.5, theme::text()));
+    c.text(&when, r.right() - w - 12.0, r.y, w + 2.0, r.h, &t);
+}
+
+/// One limit of a plan: its name, how much is used, and when it starts over.
+fn limit_row(c: &mut draw::Canvas, name: &str, w: &sys::limits::Window, r: R) {
+    let warn = w.used > 0.9;
+    c.text(name, r.x + 12.0, r.y, 92.0, r.h, &Text::new(12.0, theme::text_2()));
+    let resets = w.resets.map(|t| extras::until(t - sys::limits::unix_now())).unwrap_or_default();
+    let m = R::new(r.x + 106.0, r.cy() - 3.0, r.w - 106.0 - 96.0, 6.0);
+    meter(c, m, w.used, if warn { theme::low() } else { theme::accent() });
+    c.text(&extras::percent(w.used), m.right() + 6.0, r.y, 38.0, r.h, &Text::new(11.5, if warn { theme::low() } else { theme::text() }).w(600).num().right());
+    c.text(&resets, r.right() - 50.0, r.y, 40.0, r.h, &Text::new(11.0, theme::faint()).num().right());
+}
+
+/// The buttons of a timer: how long, or what to do with the one there is.
+fn timer_buttons(c: &mut draw::Canvas, v: &View, r: R, hits: &mut Vec<(R, Act)>) {
+    let paused = v.tell("timer").is_some_and(|t| t.sub.ends_with("paused"));
+    let all: Vec<(Act, String, bool)> = if v.timer {
+        vec![(Act::TimerHold, if paused { "Go on" } else { "Pause" }.into(), paused), (Act::TimerMore, "+1 min".into(), false), (Act::TimerStop, "Stop".into(), false)]
+    } else {
+        [5u32, 10, 15, 25, 45].iter().map(|m| (Act::Timer(m * 60), format!("{m} min"), false)).collect()
+    };
+    let w = (r.w - 6.0 * (all.len() - 1) as f32) / all.len() as f32;
+    for (i, (act, label, strong)) in all.into_iter().enumerate() {
+        let b = R::new(r.x + i as f32 * (w + 6.0), r.y, w, r.h);
+        pill(c, v, act, &label, b, strong, act == Act::TimerStop);
+        hits.push((b, act));
+    }
+}
+
+/// The big tiles of what tells something.
+fn full_tile(c: &mut draw::Canvas, v: &View, id: &'static str, r: R, hits: &mut Vec<(R, Act)>) {
+    card(c, r, 14.0, false);
+    head_row(c, v, id, r, hits);
+    let note = |c: &mut draw::Canvas, s: &str| c.text(s, r.x + 12.0, r.y + 52.0, r.w - 24.0, r.h - 60.0, &Text::new(12.0, theme::faint()).center().wrap());
+    let top = r.y + 52.0;
+    match id {
+        "weather" => match &v.weather {
+            Some(w) => {
+                c.text(&format!("{}°", w.degrees), r.right() - 96.0, r.y + 6.0, 64.0, 36.0, &Text::new(22.0, theme::text()).w(600).num().right());
+                let n = w.days.len().min(6);
+                let cw = (r.w - 16.0) / n.max(1) as f32;
+                for (i, d) in w.days.iter().take(6).enumerate() {
+                    day_column(c, d, w.days[0].day, R::new(r.x + 8.0 + i as f32 * cw, top + 4.0, cw, 78.0));
+                }
+            }
+            None => note(c, "Choose a place under Settings › Extras"),
+        },
+        "timer" => timer_buttons(c, v, R::new(r.x + 10.0, top, r.w - 20.0, 30.0), hits),
+        "todo" => {
+            // What is left to do first.
+            let mut order: Vec<usize> = (0..v.todos.len()).filter(|i| !v.todos[*i].done).collect();
+            order.extend((0..v.todos.len()).filter(|i| v.todos[*i].done));
+            if order.is_empty() {
+                note(c, "Nothing to do. Type + in the search to add something.");
+            }
+            for (k, i) in order.into_iter().take(4).enumerate() {
+                todo_row(c, v, i, R::new(r.x + 4.0, top + k as f32 * 34.0, r.w - 8.0, 34.0), hits);
+            }
+        }
+        "event" => {
+            if v.events.is_empty() {
+                note(c, "Nothing this week");
+            }
+            for (k, e) in v.events.iter().take(4).enumerate() {
+                event_row(c, e, R::new(r.x + 2.0, top + k as f32 * 34.0, r.w - 4.0, 34.0));
+            }
+        }
+        _ => {
+            let all: Vec<(String, &sys::limits::Window)> = v.limits.iter().flat_map(|a| a.windows.iter().map(move |w| (format!("{} {}", a.name, w.label), w))).collect();
+            if all.is_empty() {
+                note(c, "None found yet. The guide says how to connect Claude Code and others.");
+            }
+            for (k, (name, w)) in all.iter().take(4).enumerate() {
+                limit_row(c, name, w, R::new(r.x, top + k as f32 * 30.0, r.w, 30.0));
+            }
+        }
+    }
 }
 
 /// One control, drawn in its place.
@@ -297,14 +480,14 @@ fn draw_control(c: &mut draw::Canvas, v: &View, p: &Placed, hits: &mut Vec<(R, A
     match (id, p.size) {
         ("power", _) => power_mode(c, v, r, p.size, hits),
         ("brightness" | "volume", Size::Large | Size::Medium) => {
-            // The volume's own page is a button beside it.
-            if id == "volume" && p.size == Size::Large {
+            // Its own page is a button beside it; the brightness has one when there are several screens.
+            if p.size == Size::Large && (id == "volume" || v.lights.len() > 1) {
                 slider(c, v, id, R::new(r.x, r.y, r.w - 48.0, r.h), hits);
                 let b = R::new(r.right() - 40.0, r.y, 40.0, 40.0);
-                let act = Act::Open(Detail::Sound);
+                let act = Act::Open(if id == "volume" { Detail::Sound } else { Detail::Screens });
                 c.with_transform(press_scale(v, act), b.cx(), b.cy(), 0.0, 0.0, |c| {
                     card(c, b, 12.0, v.hot(act));
-                    c.icon(icon::MIXER, b.cx(), b.cy(), 17.0, theme::text_2(), 1.7);
+                    c.icon(if id == "volume" { icon::MIXER } else { icon::DESKTOP }, b.cx(), b.cy(), 17.0, theme::text_2(), 1.7);
                 });
                 hits.push((b, act));
             } else {
@@ -320,6 +503,8 @@ fn draw_control(c: &mut draw::Canvas, v: &View, p: &Placed, hits: &mut Vec<(R, A
             }
         }
         ("media", s) => media(c, v, r, s, hits),
+        ("cpu" | "memory" | "disk" | "network", Size::Large) => load_tile(c, v, id, r, hits),
+        ("weather" | "timer" | "todo" | "event" | "limits", Size::Full) => full_tile(c, v, id, r, hits),
         ("mixer", Size::Full) => {
             card(c, r, 14.0, false);
             head_row(c, v, id, r, hits);
@@ -382,6 +567,9 @@ fn draw_control(c: &mut draw::Canvas, v: &View, p: &Placed, hits: &mut Vec<(R, A
                 "keyboard" => "Keyboard",
                 "hotspot" => "Hotspot",
                 "accessibility" => "Accessible",
+                "disk" => "Disk",
+                "todo" => "To do",
+                "event" => "Next",
                 _ => sp.label,
             };
             c.text(label, name.x, r.y + 58.0, name.w, 16.0, &Text::new(11.5, if hot { theme::text() } else { theme::text_2() }).w(500).center());
@@ -491,7 +679,7 @@ fn media(c: &mut draw::Canvas, v: &View, r: R, size: Size, hits: &mut Vec<(R, Ac
         Size::Medium => 34.0,
         _ => 44.0,
     };
-    let inset = (r.h - a) / 2.0;
+    let inset = if size == Size::Full { 12.0 } else { (r.h - a) / 2.0 };
     let art = R::new(r.x + inset.min(12.0), r.y + inset, a, a);
     let Some(m) = &v.media else {
         // Editing, with nothing playing: where it will show.
@@ -504,7 +692,7 @@ fn media(c: &mut draw::Canvas, v: &View, r: R, size: Size, hits: &mut Vec<(R, Ac
         Some(img) => c.image(img, art, 10.0, 1.0),
         None => c.letter_tile(&m.title, art, 10.0),
     }
-    let mut button = |c: &mut draw::Canvas, act: Act, ic: &'static str, b: R, s: f32| {
+    let button = |c: &mut draw::Canvas, act: Act, ic: &'static str, b: R, s: f32, hits: &mut Vec<(R, Act)>| {
         c.with_transform(press_scale(v, act), b.cx(), b.cy(), 0.0, 0.0, |c| {
             if v.hot(act) {
                 c.circle(b.cx(), b.cy(), b.w / 2.0, theme::fill_hover());
@@ -519,15 +707,28 @@ fn media(c: &mut draw::Canvas, v: &View, r: R, size: Size, hits: &mut Vec<(R, Ac
     match size {
         Size::Medium => {
             c.text(&m.title, x - 2.0, r.y, r.right() - x - 36.0, r.h, &Text::new(12.0, theme::text()).w(500));
-            button(c, Act::MediaToggle, toggle, R::new(r.right() - 38.0, r.cy() - 16.0, 32.0, 32.0), 14.0);
+            button(c, Act::MediaToggle, toggle, R::new(r.right() - 38.0, r.cy() - 16.0, 32.0, 32.0), 14.0, hits);
         }
         Size::Full => {
             let w = r.right() - x - 12.0;
             c.text(&m.title, x, r.y + 12.0, w, 20.0, &Text::new(14.0, theme::text()).w(600));
             c.text(artist, x, r.y + 32.0, w, 18.0, &Text::new(12.0, theme::muted()));
-            let y = r.bottom() - 12.0 - 36.0;
+            let y = r.y + 54.0;
+            if let Some((at, len)) = m.at {
+                // How far it is: a line to pull, the times at its ends.
+                let s = R::new(r.x + 48.0, r.bottom() - 22.0, r.w - 96.0, 4.0);
+                let part = (at / len) as f32;
+                let t = Text::new(10.5, theme::muted()).num();
+                c.text(&sys::when::countdown(at as u64), r.x + 6.0, s.y - 8.0, 38.0, 20.0, &t.right());
+                c.text(&sys::when::countdown(len as u64), s.right() + 6.0, s.y - 8.0, 44.0, 20.0, &t);
+                c.rrect(s.x, s.y, s.w, s.h, 2.0, theme::fill_sel().alpha(1.6));
+                c.rrect(s.x, s.y, s.w * part, s.h, 2.0, theme::accent());
+                let held = v.hot(Act::Seek) || v.pressed == Some(Act::Seek);
+                c.handle(s.x + s.w * part, s.cy(), if held { 6.5 } else { 5.0 }, theme::white_fill(), None);
+                hits.push((R::new(s.x, s.y - 9.0, s.w, 22.0), Act::Seek));
+            }
             for (i, (act, ic, s)) in [(Act::MediaPrev, icon::PREV, 14.0), (Act::MediaToggle, toggle, 18.0), (Act::MediaNext, icon::NEXT, 14.0)].into_iter().enumerate() {
-                button(c, act, ic, R::new(x - 8.0 + i as f32 * 44.0, y, 36.0, 36.0), s);
+                button(c, act, ic, R::new(x - 8.0 + i as f32 * 44.0, y, 36.0, 36.0), s, hits);
             }
         }
         _ => {
@@ -535,7 +736,7 @@ fn media(c: &mut draw::Canvas, v: &View, r: R, size: Size, hits: &mut Vec<(R, Ac
             c.text(&m.title, x, r.y + 13.0, w, 20.0, &Text::new(13.0, theme::text()).w(600));
             c.text(artist, x, r.y + 32.0, w, 18.0, &Text::new(12.0, theme::muted()));
             for (i, (act, ic, s)) in [(Act::MediaPrev, icon::PREV, 13.0), (Act::MediaToggle, toggle, 16.0), (Act::MediaNext, icon::NEXT, 13.0)].into_iter().enumerate() {
-                button(c, act, ic, R::new(r.right() - 10.0 - 32.0 * (3 - i) as f32, r.cy() - 16.0, 32.0, 32.0), s);
+                button(c, act, ic, R::new(r.right() - 10.0 - 32.0 * (3 - i) as f32, r.cy() - 16.0, 32.0, 32.0), s, hits);
             }
         }
     }
@@ -550,6 +751,11 @@ fn head_row(c: &mut draw::Canvas, v: &View, id: &'static str, r: R, hits: &mut V
     round(c, v, act, &sp, b, 16.0);
     c.text(sp.label, b.right() + 10.0, r.y + 6.0, r.w - 80.0, 18.0, &Text::new(12.5, theme::text()).w(600));
     c.text(&sp.sub, b.right() + 10.0, r.y + 23.0, r.w - 80.0, 16.0, &Text::new(11.0, theme::muted()));
+    // The next event opens the calendar, which is no page of this panel.
+    if id == "event" {
+        c.icon(icon::CHEVRON, r.right() - 16.0, body.cy(), 12.0, if v.hot(act) { theme::text() } else { theme::faint() }, 1.8);
+        hits.push((body, act));
+    }
     if let Some(d) = sp.detail {
         let o = Act::Open(d);
         c.icon(icon::CHEVRON, r.right() - 16.0, body.cy(), 12.0, if v.hot(o) { theme::text() } else { theme::faint() }, 1.8);
@@ -692,6 +898,18 @@ enum Row {
     Mic,
     Proj(usize),
     Lay(usize),
+    Screen(usize),
+    /// A reading: processor, memory, network, then the disks.
+    Meter(usize),
+    /// The weather now, and a day of it.
+    Sky,
+    Day(usize),
+    Clock,
+    Buttons,
+    Todo(usize),
+    Name(String),
+    /// A limit: which plan, which of its limits.
+    Limit(usize, usize),
 }
 
 fn row_h(v: &View, r: &Row) -> f32 {
@@ -707,6 +925,13 @@ fn row_h(v: &View, r: &Row) -> f32 {
         Row::Pin => 96.0,
         Row::Volume => 48.0,
         Row::Button(..) => 40.0,
+        Row::Screen(_) => 70.0,
+        Row::Meter(_) => 58.0,
+        Row::Sky => 74.0,
+        Row::Clock => 92.0,
+        Row::Buttons => 42.0,
+        Row::Name(_) => 30.0,
+        Row::Limit(..) => 32.0,
         _ => 38.0,
     }
 }
@@ -793,6 +1018,46 @@ fn rows(v: &View, d: Detail) -> Vec<Row> {
             out.push(Row::Button(Act::Toggle("cast"), "Cast to a wireless display", icon::CAST));
         }
         Detail::Keyboard => out.extend((0..v.layouts.len()).map(Row::Lay)),
+        Detail::Screens => {
+            out.extend((0..v.lights.len()).map(Row::Screen));
+            if v.lights.is_empty() {
+                out.push(Row::Note("No screen here lets a program change its brightness. Some monitors have it switched off: look for DDC/CI in the monitor's own menu.".into()));
+            }
+        }
+        Detail::Load => out.extend((0..3 + v.load.disks.len()).map(Row::Meter)),
+        Detail::Weather => match &v.weather {
+            Some(w) => {
+                out.push(Row::Sky);
+                out.extend((0..w.days.len()).map(Row::Day));
+                out.push(Row::Button(Act::Place, "Another place", icon::PENCIL));
+            }
+            None => {
+                let t = v.tell("weather").map(|t| t.sub.clone()).unwrap_or_default();
+                out.push(Row::Note(if t == "Choose a place" { "Name a town, and Hull asks Open-Meteo for its weather every half hour while it shows somewhere. Until then nobody is asked.".into() } else { t }));
+                out.push(Row::Button(Act::Place, "Choose a place", icon::PENCIL));
+            }
+        },
+        Detail::Timer => out.extend([Row::Clock, Row::Buttons, Row::Note("Or type it in the search: timer 1h30 tea".into())]),
+        Detail::Todo => {
+            out.extend((0..v.todos.len()).filter(|i| !v.todos[*i].done).map(Row::Todo));
+            out.extend((0..v.todos.len()).filter(|i| v.todos[*i].done).map(Row::Todo));
+            if v.todos.is_empty() {
+                out.push(Row::Note("Nothing to do.".into()));
+            }
+            out.push(Row::Button(Act::TodoAdd, "Add something", icon::PLUS));
+            if v.todos.iter().any(|t| t.done) {
+                out.push(Row::Button(Act::TodoClear, "Clear what is done", icon::TRASH));
+            }
+        }
+        Detail::Limits => {
+            for (a, x) in v.limits.iter().enumerate() {
+                out.push(Row::Name(x.name.clone()));
+                out.extend((0..x.windows.len()).map(|w| Row::Limit(a, w)));
+            }
+            if v.limits.is_empty() {
+                out.push(Row::Note("Nothing found on this PC yet. Codex is read by itself; Claude Code needs hull limits claude as its status line.".into()));
+            }
+        }
     }
     out
 }
@@ -1041,6 +1306,67 @@ fn detail_row(c: &mut draw::Canvas, v: &View, row: &Row, r: R, hits: &mut Vec<(R
             choice_row(c, v, Act::Proj(*i), if p == extra::Projection::PcOnly { icon::DESKTOP } else { icon::PROJECT }, label, "", v.projection == Some(p), live, r);
             if live {
                 hits.push((r, Act::Proj(*i)));
+            }
+        }
+        Row::Screen(i) => {
+            let Some(s) = v.lights.get(*i) else { return };
+            let name = if s.way == sys::monitors::Way::Hdr { format!("{} (HDR)", s.name) } else { s.name.clone() };
+            c.text(&name, r.x + 8.0, r.y, r.w - 16.0, 22.0, &Text::new(12.0, theme::text_2()).w(500));
+            let b = R::new(r.x + 6.0, r.y + 24.0, r.w - 12.0, 38.0);
+            bar(c, b, Some(s.percent as f32 / 100.0), false, true, |c, x, y, col| c.icon(icon::SUN, x, y, 17.0, col, 1.8));
+            hits.push((b, Act::Screen(*i)));
+        }
+        Row::Meter(i) => {
+            let l = &v.load;
+            let (ic, name, value, sub, part, g) = match i {
+                0 => (icon::CPU, "Processor".to_string(), extras::percent(l.cpu), String::new(), l.cpu, Some(v.graphs[0].clone())),
+                1 => (icon::MEMORY, "Memory".into(), extras::percent(l.memory), format!("{} of {}", sys::load::size(l.memory_used), sys::load::size(l.memory_total)), l.memory, Some(v.graphs[1].clone())),
+                2 => (icon::TRAFFIC, "Network".into(), String::new(), format!("↓ {}/s   ↑ {}/s", sys::load::size(l.down), sys::load::size(l.up)), 0.0, Some(extras::scaled(&v.graphs[2]))),
+                n => {
+                    let Some(d) = l.disks.get(n - 3) else { return };
+                    (icon::DISK, format!("Disk {}:", d.letter), extras::percent(d.full()), format!("{} free of {}", sys::load::size(d.free), sys::load::size(d.total)), d.full(), None)
+                }
+            };
+            let warn = part > 0.92;
+            let col = if warn { theme::low() } else { theme::accent() };
+            c.icon(ic, r.x + 20.0, r.cy(), 17.0, theme::text_2(), 1.7);
+            c.text(&name, r.x + 42.0, r.y + 9.0, 110.0, 20.0, &Text::new(12.5, theme::text()).w(500));
+            c.text(&sub, r.x + 42.0, r.y + 28.0, 170.0, 16.0, &Text::new(11.0, theme::muted()).num());
+            c.text(&value, r.right() - 52.0, r.y, 44.0, r.h, &Text::new(13.0, if warn { theme::low() } else { theme::text() }).w(600).num().right());
+            let m = R::new(r.right() - 146.0, r.y + 14.0, if value.is_empty() { 138.0 } else { 90.0 }, 30.0);
+            match g {
+                Some(g) => c.bars(m, &g, col.alpha(0.85)),
+                None => meter(c, R::new(m.x, r.cy() - 3.0, m.w, 6.0), part, col),
+            }
+        }
+        Row::Sky => {
+            let Some(w) = &v.weather else { return };
+            c.icon(extras::sky_icon(w.code, w.daylight), r.x + 38.0, r.y + 34.0, 46.0, theme::accent(), 1.3);
+            c.text(&format!("{}°", w.degrees), r.x + 78.0, r.y + 4.0, 110.0, 44.0, &Text::new(34.0, theme::text()).w(600).num());
+            c.text(sys::weather::sky(w.code).1, r.x + 80.0, r.y + 46.0, r.w - 90.0, 20.0, &Text::new(12.5, theme::muted()));
+            c.text(&config::get().weather_place, r.x + 150.0, r.y + 8.0, r.w - 160.0, 20.0, &Text::new(12.0, theme::text_2()).w(500).right());
+        }
+        Row::Day(i) => {
+            let Some((d, first)) = v.weather.as_ref().and_then(|w| Some((w.days.get(*i)?, w.days.first()?.day))) else { return };
+            c.text(&extras::day_said(d.day, first), r.x + 10.0, r.y, 90.0, r.h, &Text::new(12.5, theme::text()).w(if *i == 0 { 600 } else { 400 }));
+            c.icon(extras::sky_icon(d.code, true), r.x + 114.0, r.cy(), 17.0, theme::text_2(), 1.6);
+            c.text(sys::weather::sky(d.code).1, r.x + 134.0, r.y, 100.0, r.h, &Text::new(11.5, theme::muted()));
+            c.text(&format!("{}°", d.high), r.right() - 82.0, r.y, 36.0, r.h, &Text::new(12.5, theme::text()).w(600).num().right());
+            c.text(&format!("{}°", d.low), r.right() - 44.0, r.y, 36.0, r.h, &Text::new(12.5, theme::faint()).num().right());
+        }
+        Row::Clock => {
+            let t = v.tell("timer").cloned();
+            let (value, level, full) = t.filter(|_| v.timer).map(|t| (t.value, t.level.unwrap_or(0.0), t.full)).unwrap_or(("0:00".into(), 0.0, "How long?".into()));
+            c.text(&value, r.x, r.y + 6.0, r.w, 48.0, &Text::new(38.0, if v.timer { theme::text() } else { theme::dim() }).w(600).num().center());
+            c.text(&full, r.x, r.y + 52.0, r.w, 18.0, &Text::new(12.0, theme::muted()).center());
+            meter(c, R::new(r.x + 30.0, r.y + 78.0, r.w - 60.0, 5.0), level, theme::accent());
+        }
+        Row::Buttons => timer_buttons(c, v, R::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, 30.0), hits),
+        Row::Todo(i) => todo_row(c, v, *i, r, hits),
+        Row::Name(n) => c.text(n, r.x + 12.0, r.y + 4.0, r.w - 24.0, r.h - 4.0, &Text::new(12.5, theme::text()).w(600)),
+        Row::Limit(a, w) => {
+            if let Some(w) = v.limits.get(*a).and_then(|a| a.windows.get(*w)) {
+                limit_row(c, &w.label, w, r);
             }
         }
         Row::Lay(i) => {

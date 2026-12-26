@@ -19,7 +19,8 @@ use windows::core::w;
 
 use super::anim::{self, Curve, Presence, Tween};
 use super::draw::{self, R, Surface, Text, icon, theme};
-use super::config::Edge;
+use super::config::{Edge, Size};
+use super::extras::{self, Tell};
 use super::screens::Anchor;
 use super::{App, config, gdi, with_app};
 use crate::sys::{self, picture::Picture, status::Battery, tray};
@@ -62,6 +63,12 @@ pub enum Hit {
     App,
     /// One of the control centre's controls, on the bar.
     Ctl(&'static str),
+    /// The track before or after, beside what is playing.
+    Skip(bool),
+    /// The slider of a large volume or brightness item.
+    Slide(&'static str),
+    /// One of the items that tell something (see `extras`).
+    Extra(&'static str),
 }
 
 /// The control centre's controls that can sit on the bar (or the dock), and their icons.
@@ -87,7 +94,8 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
         Hit::Net | Hit::Sound | Hit::Battery => "status",
         Hit::Bell => "bell",
         Hit::App => "app",
-        Hit::Ctl(id) => id,
+        Hit::Ctl(id) | Hit::Slide(id) | Hit::Extra(id) => id,
+        Hit::Skip(_) => "media",
         Hit::Tray(_) => return None,
     })
 }
@@ -126,6 +134,16 @@ pub fn icon_of(item: &str) -> &'static str {
         "lock" => icon::LOCK,
         "battery" => icon::BATTERY,
         "accessibility" => icon::PERSON,
+        "cpu" => icon::CPU,
+        "memory" => icon::MEMORY,
+        "disk" => icon::DISK,
+        "network" => icon::TRAFFIC,
+        "weather" => icon::CLOUD_SUN,
+        "timer" => icon::TIMER,
+        "event" => icon::CALENDAR,
+        "todo" => icon::TODO,
+        "in-use" => icon::SHIELD,
+        "limits" => icon::GAUGE,
         _ => icon::SLIDERS,
     }
 }
@@ -525,14 +543,32 @@ pub struct Ctx {
     mic_off: bool,
     hotspot: bool,
     layout: String,
+    /// The microphone, the camera: in use now.
+    in_use: (bool, bool),
+    /// Each AI plan, and how much of it is used.
+    limits: Vec<(String, f32)>,
     /// Drawn on the dock: squared like its tiles, and the time over the date.
     pub on_dock: bool,
     pub edge: Edge,
     /// Half an item's size across the bar.
     half: f32,
+    /// How big each item is, and what the ones that tell something say.
+    cfg: std::rc::Rc<config::Config>,
+    tells: Vec<(&'static str, Tell)>,
+    bright: Option<u8>,
 }
 
 impl Ctx {
+    /// An item's size. A side edge has no room for words: what an item says there stands under its picture.
+    fn size(&self, item: &str) -> Size {
+        let s = self.cfg.item_size(item);
+        if self.vertical() && s == Size::Large { Size::Medium } else { s }
+    }
+
+    fn tell(&self, id: &str) -> Option<&Tell> {
+        self.tells.iter().find(|t| t.0 == id).map(|t| &t.1)
+    }
+
     fn vertical(&self) -> bool {
         self.edge.vertical()
     }
@@ -615,9 +651,186 @@ fn line_text(size: f32, strong: bool) -> Text {
 /// A tray icon's cell along the bar.
 const TRAY: f32 = 28.0;
 
+/// The words beside an item's picture.
+fn word_t() -> Text {
+    Text::new(12.0, theme::text_2()).w(500).num()
+}
+fn more_t() -> Text {
+    Text::new(12.0, theme::muted()).num()
+}
+/// A graph on the bar.
+const GRAPH: f32 = 42.0;
+/// A slider on the bar.
+const SLIDER: f32 = 84.0;
+/// The most a long word gets.
+const LONG: f32 = 170.0;
+
+/// What a control's item says beside its picture, in the medium size.
+fn ctl_word(id: &str, cx: &Ctx) -> String {
+    let s = cx.status.as_ref();
+    let on = |v: bool, a: &str, b: &str| if v { a.to_string() } else { b.to_string() };
+    match id {
+        "wifi" => match s.and_then(|s| s.network.as_ref()).filter(|n| n.wifi) {
+            Some(n) => n.name.clone(),
+            None => on(s.is_some_and(|s| super::quick_view::radio_on(s.wifi)), "On", "Off"),
+        },
+        "bluetooth" => on(s.is_some_and(|s| super::quick_view::radio_on(s.bluetooth)), "On", "Off"),
+        "volume" => cx.vol.map(|v| if v.muted { "Muted".into() } else { extras::percent(v.level) }).unwrap_or_else(|| "None".into()),
+        "brightness" => cx.bright.map(|b| format!("{b}%")).unwrap_or_default(),
+        "mic" => on(cx.mic_off, "Muted", "Mic"),
+        "dark" => on(s.is_some_and(|s| s.dark), "Dark", "Light"),
+        "keyboard" if !cx.layout.is_empty() => cx.layout.clone(),
+        "dnd" => "Quiet".into(),
+        "airplane" => "Airplane".into(),
+        "hotspot" => "Hotspot".into(),
+        "mixer" => "Sound".into(),
+        "awake" => "Awake".into(),
+        "color-picker" => "Colour".into(),
+        "record" => "Record".into(),
+        "lock" => "Lock".into(),
+        _ => config::BAR_ITEMS.iter().find(|b| b.0 == id).map(|b| b.1.to_string()).unwrap_or_default(),
+    }
+}
+
+/// How much room numbers get, so that what is beside them stays where it is as they change.
+fn steady(id: &str, t: &Tell) -> f32 {
+    let w = draw::measure(&t.value, &word_t());
+    let least = match id {
+        "cpu" | "memory" | "limits" => "88%",
+        "network" => "↓ 88.8M",
+        "timer" => "88:88",
+        _ => return w,
+    };
+    w.max(draw::measure(least, &word_t()))
+}
+
+/// The length of an item that tells something.
+fn extra_width(id: &str, cx: &Ctx) -> f32 {
+    let Some(t) = cx.tell(id).filter(|t| !t.nothing) else { return 0.0 };
+    let size = cx.size(id);
+    if id == "in-use" {
+        let n = cx.in_use.0 as u8 + cx.in_use.1 as u8;
+        let icons = n.max(1) as f32 * 20.0 + 10.0;
+        return if cx.vertical() { cx.one().max(icons) } else if size == Size::Medium { icons + draw::measure(&t.value, &word_t()).min(LONG) + 6.0 } else { icons };
+    }
+    if size == Size::Small || t.value.is_empty() && t.full.is_empty() {
+        return cx.one();
+    }
+    if cx.vertical() {
+        return if t.value.is_empty() { cx.one() } else { cx.one() + 14.0 };
+    }
+    let head = 30.0 + if t.value.is_empty() { 0.0 } else { steady(id, t) + 10.0 };
+    if size == Size::Medium {
+        return head;
+    }
+    let full = draw::measure(&t.full, &more_t()).min(LONG);
+    match id {
+        "cpu" | "memory" => head + GRAPH + 2.0,
+        "network" => head + draw::measure("↑ 88.8M", &more_t()) + 6.0 + GRAPH + 4.0,
+        "limits" if cx.limits.len() > 1 => cx.limits.iter().map(|_| 24.0 + draw::measure("88%", &word_t()) + 6.0).sum::<f32>() + 8.0,
+        _ if t.full.is_empty() => head,
+        _ => head + full + 6.0,
+    }
+}
+
+/// Draws an item that tells something.
+fn draw_extra(c: &mut draw::Canvas, id: &str, slot: R, cx: &Ctx) {
+    let Some(t) = cx.tell(id) else { return };
+    let size = cx.size(id);
+    let v = cx.vertical();
+    let ink = if t.warn && id != "event" { theme::low() } else if t.warn { theme::accent() } else { theme::text_2() };
+    if id == "in-use" {
+        // Orange for the microphone, green for the camera, as phones have taught everybody.
+        let on = [(cx.in_use.0, icon::MIC, theme::low()), (cx.in_use.1, icon::CAMERA, theme::good())];
+        let on: Vec<_> = on.into_iter().filter(|o| o.0).collect();
+        let n = on.len() as f32;
+        let start = if size == Size::Medium && !v { slot.x + 5.0 } else { slot.cx() - n * 10.0 };
+        for (i, (_, ic, col)) in on.iter().enumerate() {
+            let at = i as f32 * 20.0 + 10.0;
+            if v { c.icon(ic, slot.cx(), slot.cy() - n * 10.0 + at, 14.0, *col, 1.8) } else { c.icon(ic, start + at, slot.cy(), 14.0, *col, 1.8) }
+        }
+        if size == Size::Medium && !v {
+            let x = start + n * 20.0 + 3.0;
+            c.text(&t.value, x, slot.y, slot.right() - x - 4.0, slot.h, &word_t());
+        }
+        return;
+    }
+    let alone = size == Size::Small || t.value.is_empty() && t.full.is_empty();
+    let small = |c: &mut draw::Canvas, x: f32, y: f32| match t.level {
+        // How full it is, around its picture.
+        Some(l) if alone => {
+            c.gauge(x, y, 9.0, l, if t.warn { theme::low() } else { theme::accent() }, 2.0);
+            c.icon(t.icon, x, y, 10.0, ink, 1.6);
+        }
+        _ => c.icon(t.icon, x, y, 15.0, ink, 1.7),
+    };
+    if v {
+        let word = !alone && !t.value.is_empty();
+        small(c, slot.cx(), if word { slot.y + 15.0 } else { slot.cy() });
+        if word {
+            let short = t.value.trim_start_matches("↓ ").replace(' ', "");
+            c.text(&short, slot.x - 2.0, slot.bottom() - 18.0, slot.w + 4.0, 15.0, &Text::new(10.0, ink).w(500).num().center());
+        }
+        return;
+    }
+    if alone {
+        small(c, slot.cx(), slot.cy());
+        if id == "todo" && !t.value.is_empty() {
+            c.circle(slot.cx() + 7.0, slot.cy() - 6.0, 2.8, theme::accent());
+        }
+        return;
+    }
+    if id == "limits" && size == Size::Large && cx.limits.len() > 1 {
+        let mut x = slot.x + 6.0;
+        for (_, used) in &cx.limits {
+            let col = if *used > 0.9 { theme::low() } else { theme::accent() };
+            c.gauge(x + 9.0, slot.cy(), 6.5, *used, col, 2.2);
+            let w = draw::measure("88%", &word_t());
+            c.text(&extras::percent(*used), x + 21.0, slot.y, w + 8.0, slot.h, &word_t());
+            x += 24.0 + w + 6.0;
+        }
+        return;
+    }
+    small(c, slot.x + 15.0, slot.cy());
+    let mut x = slot.x + 28.0;
+    // An event is its name first, then when it is; anything else its number.
+    let named = id == "event" && size == Size::Large;
+    if named {
+        let w = draw::measure(&t.full, &word_t()).min(LONG);
+        c.text(&t.full, x, slot.y, w + 2.0, slot.h, &word_t());
+        c.text(&t.value, x + w + 7.0, slot.y, slot.right() - x - w - 7.0, slot.h, &more_t().color(if t.warn { theme::accent() } else { theme::muted() }));
+        return;
+    }
+    if !t.value.is_empty() {
+        let w = steady(id, t);
+        c.text(&t.value, x, slot.y, w + 2.0, slot.h, &word_t().color(ink));
+        x += w + 8.0;
+    }
+    if size != Size::Large {
+        return;
+    }
+    let graph = |c: &mut draw::Canvas, x: f32, g: &[f32]| c.bars(R::new(x, slot.cy() - 7.0, GRAPH, 14.0), g, theme::accent().alpha(0.85));
+    match id {
+        "cpu" | "memory" => graph(c, x - 2.0, &t.graph),
+        "network" => {
+            c.text(&t.full, x, slot.y, 80.0, slot.h, &more_t());
+            graph(c, slot.right() - GRAPH - 6.0, &extras::scaled(&t.graph));
+        }
+        _ => {
+            c.text(&t.full, x, slot.y, slot.right() - x - 6.0, slot.h, &more_t());
+            if let (Some(l), "timer") = (t.level, id) {
+                // What is left, along the bottom.
+                c.rrect(slot.x + 10.0, slot.bottom() - 4.0, (slot.w - 20.0) * l, 2.0, 1.0, theme::accent());
+            }
+        }
+    }
+}
+
 /// An item's length along the bar in DIPs (0: nothing to show now).
 fn width_of(item: &str, cx: &Ctx) -> f32 {
     let v = cx.vertical();
+    // One that is a picture and a word.
+    let worded = |id: &str| if v || cx.size(id) == Size::Small { cx.one() } else { 30.0 + draw::measure(&ctl_word(id, cx), &word_t()).min(LONG) + 10.0 };
     match item {
         "desktops" => CELL * cx.desks.0.clamp(1, 9) as f32 + 4.0,
         // Long text has no room on a side edge.
@@ -625,22 +838,28 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
         "island" | "clock" if v => clock_lines(cx).iter().map(|l| l.1 + 4.0).sum::<f32>() + 10.0,
         "island" | "clock" if cx.on_dock => clock_lines(cx).iter().map(|l| draw::measure(&l.0, &line_text(l.1, l.2))).fold(0.0, f32::max) + 20.0,
         "island" => cx.island_w,
-        "clock" => draw::measure(&cx.clock, &Text::new(12.5, theme::text_2()).w(600).num()) + 20.0,
-        "search" => cx.one(),
+        "clock" => draw::measure(&clock_word(cx), &Text::new(12.5, theme::text_2()).w(600).num()) + 20.0,
+        "search" => worded("search"),
         "media" => match &cx.media {
             Some(m) if !m.title.is_empty() && v => cx.one(),
-            Some(m) if !m.title.is_empty() => 30.0 + draw::measure(&m.title, &media_text()).min(180.0) + 12.0,
+            Some(m) if !m.title.is_empty() => match cx.size("media") {
+                Size::Small => cx.one(),
+                Size::Large => 30.0 + draw::measure(&media_word(m), &media_text()).min(260.0) + 12.0 + 52.0,
+                _ => 30.0 + draw::measure(&m.title, &media_text()).min(180.0) + 12.0,
+            },
             _ => 0.0,
         },
         "tray" => cx.on_bar.len().min(12) as f32 * TRAY + if cx.more { TRAY } else { 0.0 },
-        "awake" if cx.awake => cx.one(),
+        "awake" if cx.awake => worded("awake"),
         "status" if v => 6.0 + 26.0 + 26.0 + if bat(cx).is_some() { 32.0 } else { 0.0 } + 4.0,
         "status" => {
             let b = bat(cx).map(|(p, _)| 4.0 + 22.0 + 5.0 + draw::measure(&format!("{p}%"), &bat_text())).unwrap_or(0.0);
             8.0 + 26.0 + 26.0 + b + 8.0
         }
         "bell" => cx.one(),
-        name if ctl_id(name).is_some() => cx.one(),
+        "volume" | "brightness" if !v && cx.size(item) == Size::Large => 30.0 + SLIDER + 8.0 + draw::measure("100%", &word_t()) + 8.0,
+        name if ctl_id(name).is_some() => worded(name),
+        name if extras::is_mine(name) => extra_width(name, cx),
         _ => 0.0,
     }
 }
@@ -669,6 +888,16 @@ fn button(c: &mut draw::Canvas, cx: &Ctx, r: R, hover: bool, pressed: bool, acti
         }
         f(c);
     });
+}
+
+/// The time, with the date before it in the medium size.
+fn clock_word(cx: &Ctx) -> String {
+    if cx.size("clock") == Size::Medium { format!("{}  {}", super::island::clock().0, cx.clock) } else { cx.clock.clone() }
+}
+
+/// What is playing, in full.
+fn media_word(m: &sys::media::Now) -> String {
+    if m.artist.is_empty() { m.title.clone() } else { format!("{}  ·  {}", m.title, m.artist) }
 }
 
 /// How the tray's arrow is turned from pointing up, at `k` (0 closed, 1 open): it points where the tray will open, and
@@ -738,22 +967,34 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
         }
         "clock" => {
             let (hv, pr) = is(Hit::Clock);
-            button(c, cx, slot, hv, pr, cx.calendar_open, |c| c.text(&cx.clock, slot.x, slot.y, slot.w, slot.h, &Text::new(12.5, theme::text_2()).w(600).num().center()));
+            button(c, cx, slot, hv, pr, cx.calendar_open, |c| c.text(&clock_word(cx), slot.x, slot.y, slot.w, slot.h, &Text::new(12.5, theme::text_2()).w(600).num().center()));
             hits.push((slot, Hit::Clock));
         }
         "search" => {
             let (hv, pr) = is(Hit::Search);
-            button(c, cx, slot, hv, pr, cx.launcher_open, |c| c.icon(icon::SEARCH, slot.cx(), slot.cy(), 15.0, theme::text_2(), 1.8));
+            button(c, cx, slot, hv, pr, cx.launcher_open, |c| with_word(c, cx, "search", slot, |c, x| c.icon(icon::SEARCH, x, slot.cy(), 15.0, theme::text_2(), 1.8)));
             hits.push((slot, Hit::Search));
         }
         "media" => {
             let Some(m) = &cx.media else { return };
             let (hv, pr) = is(Hit::Media);
             button(c, cx, slot, hv, pr, false, |c| {
-                let ix = if v { slot.cx() } else { slot.x + 15.0 };
+                let size = if v { Size::Small } else { cx.size("media") };
+                let ix = if size == Size::Small { slot.cx() } else { slot.x + 15.0 };
                 c.icon(if m.playing { icon::PAUSE } else { icon::PLAY }, ix, slot.cy(), 13.0, theme::text_2(), 1.8);
-                if !v {
-                    c.text(&m.title, slot.x + 30.0, slot.y, slot.w - 38.0, slot.h, &media_text());
+                match size {
+                    Size::Small => {}
+                    Size::Large => {
+                        c.text(&media_word(m), slot.x + 30.0, slot.y, slot.w - 38.0 - 52.0, slot.h, &media_text());
+                        for (i, (next, ic)) in [(false, icon::PREV), (true, icon::NEXT)].into_iter().enumerate() {
+                            let b = R::new(slot.right() - 56.0 + i as f32 * 26.0, slot.y, 26.0, slot.h);
+                            let hot = cx.hover == Some(Hit::Skip(next));
+                            c.icon(ic, b.cx(), b.cy(), 11.0, if hot { theme::text() } else { theme::muted() }, 1.8);
+                            // Before the whole of it: the first that fits is the one pressed.
+                            hits.push((b, Hit::Skip(next)));
+                        }
+                    }
+                    _ => c.text(&m.title, slot.x + 30.0, slot.y, slot.w - 38.0, slot.h, &media_text()),
                 }
             });
             hits.push((slot, Hit::Media));
@@ -792,7 +1033,7 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
         }
         "awake" => {
             let (hv, pr) = is(Hit::Awake);
-            button(c, cx, slot, hv, pr, false, |c| c.icon(icon::CUP, slot.cx(), slot.cy(), 15.0, theme::accent(), 1.7));
+            button(c, cx, slot, hv, pr, false, |c| with_word(c, cx, "awake", slot, |c, x| c.icon(icon::CUP, x, slot.cy(), 15.0, theme::accent(), 1.7)));
             hits.push((slot, Hit::Awake));
         }
         "status" => {
@@ -846,14 +1087,28 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 _ => false,
             };
             let col = if on { theme::accent() } else { theme::text_2() };
-            button(c, cx, slot, hv, pr, false, |c| match id {
-                "volume" => super::island::speaker(c, slot.cx(), slot.cy(), 15.0, cx.vol.map(|v| if v.muted { None } else { Some(v.level) }).unwrap_or(Some(0.5)), theme::text_2()),
-                "wifi" if !on => c.icon(icon::WIFI_OFF, slot.cx(), slot.cy(), 15.0, theme::faint(), 1.7),
-                "dnd" if on => c.icon(icon::DND_F, slot.cx(), slot.cy(), 14.0, col, 1.8),
-                "mic" if cx.mic_off => c.icon(icon::MIC_OFF, slot.cx(), slot.cy(), 15.0, theme::DANGER, 1.7),
+            let slides = !v && cx.size(id) == Size::Large && matches!(id, "volume" | "brightness");
+            let picture = |c: &mut draw::Canvas, x: f32| match id {
+                "volume" => super::island::speaker(c, x, slot.cy(), 15.0, cx.vol.map(|v| if v.muted { None } else { Some(v.level) }).unwrap_or(Some(0.5)), theme::text_2()),
+                "wifi" if !on => c.icon(icon::WIFI_OFF, x, slot.cy(), 15.0, theme::faint(), 1.7),
+                "dnd" if on => c.icon(icon::DND_F, x, slot.cy(), 14.0, col, 1.8),
+                "mic" if cx.mic_off => c.icon(icon::MIC_OFF, x, slot.cy(), 15.0, theme::DANGER, 1.7),
                 // The layout's own letters, as Windows' taskbar shows them.
-                "keyboard" if !cx.layout.is_empty() => c.text(&cx.layout, slot.x, slot.y, slot.w, slot.h, &Text::new(11.5, theme::text_2()).w(600).center()),
-                _ => c.icon(icon_of(id), slot.cx(), slot.cy(), 15.0, col, 1.7),
+                "keyboard" if !cx.layout.is_empty() && (v || cx.size(id) == Size::Small) => c.text(&cx.layout, slot.x, slot.y, slot.w, slot.h, &Text::new(11.5, theme::text_2()).w(600).center()),
+                _ => c.icon(icon_of(id), x, slot.cy(), 15.0, col, 1.7),
+            };
+            button(c, cx, slot, hv, pr, false, |c| {
+                if !slides {
+                    return with_word(c, cx, id, slot, picture);
+                }
+                picture(c, slot.x + 15.0);
+                let level = if id == "volume" { cx.vol.map(|v| if v.muted { 0.0 } else { v.level }) } else { cx.bright.map(|b| b as f32 / 100.0) }.unwrap_or(0.0);
+                let t = R::new(slot.x + 30.0, slot.cy() - 2.0, SLIDER, 4.0);
+                c.rrect(t.x, t.y, t.w, t.h, 2.0, theme::fill_sel().alpha(1.8));
+                c.rrect(t.x, t.y, t.w * level, t.h, 2.0, theme::accent());
+                c.handle(t.x + t.w * level, slot.cy(), if cx.hover == Some(Hit::Slide(id)) { 6.0 } else { 5.0 }, theme::white_fill(), None);
+                c.text(&ctl_word(id, cx), t.right() + 9.0, slot.y, slot.right() - t.right() - 10.0, slot.h, &word_t());
+                hits.push((R::new(t.x - 6.0, slot.y, t.w + 12.0, slot.h), Hit::Slide(id)));
             });
             hits.push((slot, h));
         }
@@ -871,8 +1126,23 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
             });
             hits.push((slot, Hit::Bell));
         }
-        _ => {}
+        name => {
+            let Some(id) = extras::ITEMS.iter().find(|i| **i == name).copied() else { return };
+            let h = Hit::Extra(id);
+            let (hv, pr) = is(h);
+            button(c, cx, slot, hv, pr, false, |c| draw_extra(c, id, slot, cx));
+            hits.push((slot, h));
+        }
     }
+}
+
+/// An item's picture, and its word beside it when it is in the medium size. `picture` is given where its middle goes.
+fn with_word(c: &mut draw::Canvas, cx: &Ctx, id: &str, slot: R, picture: impl FnOnce(&mut draw::Canvas, f32)) {
+    if cx.vertical() || cx.size(id) == Size::Small {
+        return picture(c, slot.cx());
+    }
+    picture(c, slot.x + 15.0);
+    c.text(&ctl_word(id, cx), slot.x + 28.0, slot.y, slot.w - 34.0, slot.h, &word_t());
 }
 
 /// What an empty bar or dock says in each of its three parts while something is dragged.
@@ -937,6 +1207,11 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         on_dock,
         edge: if on_dock { cfg.dock_edge } else { cfg.bar_edge },
         half: if on_dock { cfg.tile() / 2.0 - 1.0 } else { pill_half(cfg.bar_edge) },
+        in_use: (!a.extras.in_use.mic.is_empty(), !a.extras.in_use.camera.is_empty()),
+        limits: a.extras.limits.iter().map(|l| (l.name.clone(), l.worst())).collect(),
+        tells: extras::ITEMS.iter().filter(|i| cfg.zone_of(i).is_some_and(|z| (z > 2) == on_dock)).map(|i| (*i, a.extras.tell(i, cfg.clock_24h))).collect(),
+        bright: a.taskbar.brightness,
+        cfg,
     }
 }
 
@@ -1249,8 +1524,8 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     }
     let up = (util::hiword(wparam.0) as i16) > 0;
     match hit_at(hwnd, pt.x, pt.y).map(|(h, _)| h) {
-        Some(Hit::Ctl("volume")) | Some(Hit::Sound) => super::quick::nudge("volume", up),
-        Some(Hit::Ctl("brightness")) => super::quick::nudge("brightness", up),
+        Some(Hit::Ctl("volume") | Hit::Slide("volume") | Hit::Sound) => super::quick::nudge("volume", up),
+        Some(Hit::Ctl("brightness") | Hit::Slide("brightness")) => super::quick::nudge("brightness", up),
         _ => {}
     }
 }
@@ -1275,7 +1550,13 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::Media => ("Play or pause".into(), "play"),
         Hit::Clock => ("Calendar".into(), "calendar"),
         Hit::App => (String::new(), ""),
-        Hit::Ctl("volume") => (volume_said(a.taskbar.volume), "control"),
+        Hit::Ctl("volume") | Hit::Slide("volume") => (volume_said(a.taskbar.volume), "control"),
+        Hit::Skip(next) => (if next { "Next track" } else { "Previous track" }.into(), if next { "next" } else { "previous" }),
+        Hit::Slide(id) => (label(id), "control"),
+        Hit::Extra(id) => {
+            let t = a.extras.tell(id, config::get().clock_24h);
+            (if t.sub.is_empty() || id == "in-use" { if t.sub.is_empty() { label(id) } else { t.sub } } else { format!("{}\n{}", label(id), t.sub) }, "")
+        }
         Hit::Ctl(id) => (label(id), super::commands::find(id).map(|c| c.id).unwrap_or("")),
     }
 }
@@ -1345,6 +1626,13 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         Hit::Clock if !right => super::calendar::toggle(),
         Hit::Search if !right => super::launcher::toggle(),
         Hit::Ctl("volume" | "brightness") if !right => super::quick::toggle_animated(),
+        Hit::Slide(_) => {}
+        Hit::Extra("event") => super::calendar::toggle(),
+        Hit::Extra(id) => super::quick::toggle_detail(id),
+        Hit::Skip(next) => super::spawn("hull-media-skip", move || {
+            sys::media::send(if next { sys::media::Cmd::Next } else { sys::media::Cmd::Prev });
+            super::quick::refresh_media();
+        }),
         Hit::Ctl(id) if !right => super::quick::run(id),
         Hit::Media if !right => {
             super::spawn("hull-media-toggle", || {

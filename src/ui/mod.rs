@@ -29,6 +29,7 @@ pub mod codes;
 pub mod commands;
 pub mod config;
 pub mod draw;
+pub mod extras;
 pub mod film;
 pub mod focus;
 pub mod gdi;
@@ -187,6 +188,8 @@ pub struct App {
     pub settings: settings::Settings,
     pub dock_reveal: autohide::Reveal,
     pub bar_reveal: autohide::Reveal,
+    /// What the items beside Hull's own tell.
+    pub extras: extras::Extras,
     pub keep_awake: bool,
     pub mru: Vec<HWND>,
     /// Windows Show Desktop minimized, to restore them on the second press.
@@ -292,6 +295,7 @@ pub fn run(opts: Options) {
         settings: settings::Settings::create(),
         dock_reveal: autohide::Reveal::new(),
         bar_reveal: autohide::Reveal::new(),
+        extras: Default::default(),
         keep_awake: false,
         mru: Vec::new(),
         shown_desktop: Vec::new(),
@@ -363,6 +367,7 @@ pub fn run(opts: Options) {
     // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on. Saved entries are the real Hull's: a
     // self-test and a Hull started for pictures leave them alone.
     clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
+    extras::start(opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     shelf::start(opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
     let clip_on = config::get().clipboard_history;
     sys::clip::listen(tb_hwnd, clip_on);
@@ -1056,6 +1061,9 @@ pub fn apply_config(c: &config::Config, first: bool) {
             sys::clip::listen(h, c.clipboard_history);
         }
     }
+    if (c.glass > 0 || c.wallpaper_colours) != config::has_wallpaper() {
+        wallpaper_changed();
+    }
     quick::apply_state(c);
     sys::keys::set_chords(&commands::bindings(c).iter().map(|b| b.0).collect::<Vec<_>>());
     apply_trackpad(c);
@@ -1084,6 +1092,9 @@ pub enum Kept {
     Settings,
     Desktops,
     Tray,
+    /// Which programs use the microphone or the camera.
+    InUse,
+    Wallpaper,
 }
 
 static FOLLOWING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1108,10 +1119,12 @@ fn follow_kept() {
         }
         w.key(Kept::Desktops as usize, sys::desktops::WHERE);
         w.key(Kept::Tray as usize, sys::tray::PROMOTED);
+        w.key(Kept::InUse as usize, sys::in_use::WHERE);
+        w.key(Kept::Wallpaper as usize, sys::wallpaper::WHERE);
         loop {
-            let on = [Kept::Settings, Kept::Desktops, Kept::Tray].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
+            let on = [Kept::Settings, Kept::Desktops, Kept::Tray, Kept::InUse, Kept::Wallpaper].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
             if FOLLOWING.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-                crate::log!("changes Windows tells of: {on:03b} (settings file, desktops, tray)");
+                crate::log!("changes Windows tells of: {on:05b} (settings file, desktops, tray, microphone and camera, wallpaper)");
             }
             if on == 0 {
                 return;
@@ -1126,12 +1139,32 @@ fn follow_kept() {
                     break;
                 }
             }
-            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed)] {
+            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed), (Kept::InUse, extras::look_in_use), (Kept::Wallpaper, wallpaper_changed)] {
                 if ids.contains(&(k as usize)) {
                     ui_call(f);
                 }
             }
         }
+    });
+}
+
+/// The wallpaper is another one, or the settings ask for it for the first time: its colours and its blurred copy are read.
+pub fn wallpaper_changed() {
+    let c = config::get();
+    if c.glass == 0 && !c.wallpaper_colours {
+        // Nothing needs it: nor is it kept.
+        config::set_wallpaper(None);
+        return;
+    }
+    spawn("hull-wallpaper", || {
+        // A slide show writes the setting before the picture is there.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let w = sys::wallpaper::read();
+        ui_call(move || {
+            config::set_wallpaper(w);
+            redraw_all();
+            island::refit();
+        });
     });
 }
 
