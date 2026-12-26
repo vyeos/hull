@@ -25,6 +25,7 @@ pub mod clipboard;
 pub mod ghost;
 pub mod itemdrag;
 pub mod item_menu;
+pub mod codes;
 pub mod commands;
 pub mod config;
 pub mod draw;

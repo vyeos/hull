@@ -1,18 +1,17 @@
 //! Updating Hull from its GitHub releases: which version is the latest, its installer downloaded and checked, and run.
 //!
-//! The only network requests Hull makes, and only when asked to (Settings > System). They say nothing but "Hull". The
+//! Asked only when the user wants it (Settings > System). The requests say nothing but "Hull". The
 //! installer does what `scripts/install.ps1` has it do: it stops Hull, replaces it and starts it again.
 //!
 //! The checksum comes from the same release as the installer, so it proves the download is whole, not who made it; that it
 //! is the project's own release rests on HTTPS to GitHub.
 
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, w};
 
+use super::web;
 use crate::cli::json::J;
 
 const REPO: &str = "vyeos/hull";
@@ -20,6 +19,15 @@ const SETUP: &str = "hull-windows-x64-setup.exe";
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F26EF57E-FAF4-4658-A169-3370183CFA95}_is1";
 /// No release of Hull is anywhere near this big.
 const MOST: usize = 64 << 20;
+
+/// What went wrong, with who was asked.
+fn said(e: web::Error) -> String {
+    match e {
+        web::Error::Status(n) => format!("GitHub answered with error {n}"),
+        web::Error::TooBig => "the download is too big to be Hull".into(),
+        web::Error::Unreachable(c) => format!("GitHub could not be reached ({c:#x})"),
+    }
+}
 
 pub type Version = (u32, u32, u32);
 
@@ -53,7 +61,7 @@ fn install_location() -> Option<String> {
 
 /// The latest released version when it is newer than this Hull.
 pub fn newer() -> Result<Option<Version>, String> {
-    let said = get("api.github.com", &format!("/repos/{REPO}/releases/latest"))?;
+    let said = web::get("api.github.com", &format!("/repos/{REPO}/releases/latest"), MOST).map_err(said)?;
     let latest = tag(&String::from_utf8_lossy(&said)).ok_or("GitHub's answer was not understood")?;
     Ok(Some(latest).filter(|l| Some(*l) > parse(env!("CARGO_PKG_VERSION"))))
 }
@@ -67,9 +75,9 @@ fn tag(json: &str) -> Option<Version> {
 /// Downloads a version's installer and checks it: where it is.
 pub fn fetch(v: Version) -> Result<PathBuf, String> {
     let at = format!("/{REPO}/releases/download/v{}", name(v));
-    let sums = get("github.com", &format!("{at}/SHA256SUMS"))?;
+    let sums = web::get("github.com", &format!("{at}/SHA256SUMS"), MOST).map_err(said)?;
     let want = sum_of(&String::from_utf8_lossy(&sums), SETUP).ok_or("the release has no checksum for its installer")?;
-    let setup = get("github.com", &format!("{at}/{SETUP}"))?;
+    let setup = web::get("github.com", &format!("{at}/{SETUP}"), MOST).map_err(said)?;
     if sha256(&setup)? != want {
         return Err("the download does not match its checksum".into());
     }
@@ -135,57 +143,6 @@ fn sha256(data: &[u8]) -> Result<String, String> {
     let mut out = [0u8; 32];
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }.ok().map_err(|e| e.message())?;
     Ok(out.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Closes what WinHTTP opened.
-struct Handle(*mut c_void);
-
-impl Handle {
-    fn new(h: *mut c_void) -> Result<Handle, String> {
-        if h.is_null() { Err(went_wrong(windows::core::Error::from_thread())) } else { Ok(Handle(h)) }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = WinHttpCloseHandle(self.0);
-        }
-    }
-}
-
-fn went_wrong(e: windows::core::Error) -> String {
-    format!("GitHub could not be reached ({:#x})", e.code().0)
-}
-
-/// GETs `https://host/path`, following redirects (WinHTTP never follows one away from HTTPS). Waits: on a worker thread.
-fn get(host: &str, path: &str) -> Result<Vec<u8>, String> {
-    unsafe {
-        let session = Handle::new(WinHttpOpen(w!("Hull"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
-        WinHttpSetTimeouts(session.0, 15_000, 15_000, 15_000, 30_000).map_err(went_wrong)?;
-        let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
-        let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(went_wrong)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(went_wrong)?;
-        let (mut status, mut n) = (0u32, 4u32);
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as *mut _), &mut n, std::ptr::null_mut()).map_err(went_wrong)?;
-        if status != 200 {
-            return Err(format!("GitHub answered with error {status}"));
-        }
-        let mut body = Vec::new();
-        let mut part = vec![0u8; 64 << 10];
-        loop {
-            let mut got = 0u32;
-            WinHttpReadData(request.0, part.as_mut_ptr() as *mut _, part.len() as u32, &mut got).map_err(went_wrong)?;
-            if got == 0 {
-                return Ok(body);
-            }
-            body.extend_from_slice(&part[..got as usize]);
-            if body.len() > MOST {
-                return Err("the download is too big to be Hull".into());
-            }
-        }
-    }
 }
 
 #[cfg(test)]
