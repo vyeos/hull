@@ -448,10 +448,14 @@ fn steps() -> Vec<Step> {
 fn settings_steps() -> Vec<Step> {
     let mut v = vec![step_(&[], || {
         super::island::on_timer();
-        look(|_| {})();
+        look(|c| {
+            c.right.insert(0, "cpu".into());
+            c.calendars = list(&["https://calendar.example/secret/basic.ics"]);
+            c.weather_place = "Lisbon, Portugal".into();
+        })();
         super::settings::open();
     })];
-    for (id, downs) in [("layout", 3), ("topbar", 2), ("look", 3), ("control", 1), ("notifications", 1), ("shortcuts", 2), ("system", 2)] {
+    for (id, downs) in [("layout", 3), ("topbar", 2), ("look", 3), ("control", 1), ("extras", 2), ("notifications", 1), ("shortcuts", 2), ("system", 2)] {
         for k in 0..downs {
             v.push(step_(&[], move || super::settings::shot(id, k as f32 * 560.0)));
             v.push(step_(&[(Win::Settings, &format!("settings-{id}-{}", k + 1))], || {}));
@@ -460,6 +464,7 @@ fn settings_steps() -> Vec<Step> {
     // As it is when used.
     for (name, page, what, at) in [
         ("item", "dock", "item:bell", 0.0),
+        ("item-size", "dock", "item:cpu", 0.0),
         ("drag", "dock", "drag:bell", 0.0),
         ("focus", "dock", "focus:", 300.0),
         ("info", "dock", "info:", 300.0),

@@ -450,7 +450,6 @@ pub fn set_place(name: &str) {
                     c.weather_place = said.clone();
                     c.weather_at = format!("{:.4},{:.4}", p.at.0, p.at.1);
                 });
-                weather_again();
                 island::hint(icon::CLOUD_SUN, format!("Weather for {said}"));
             }
             Err(e) => island::hint(icon::WARN, e),

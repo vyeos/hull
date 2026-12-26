@@ -1069,6 +1069,19 @@ pub fn apply_config(c: &config::Config, first: bool) {
     thread_local! {
         static CLIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     }
+    // What is asked of somebody else is asked again when it is about something else.
+    thread_local! {
+        static ASKED: std::cell::RefCell<Option<(String, bool, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let asks = (c.weather_at.clone(), c.fahrenheit, c.calendars.clone());
+    if let Some(was) = ASKED.with(|a| a.replace(Some(asks.clone()))) {
+        if (&was.0, was.1) != (&asks.0, asks.1) {
+            extras::weather_again();
+        }
+        if was.2 != asks.2 {
+            extras::calendars_again();
+        }
+    }
     let hears = hears_copies(c);
     if CLIP.with(|l| l.replace(Some(hears))).is_some_and(|was| was != hears) {
         if let Some(h) = with_app(|a| a.taskbar.hwnd) {

@@ -25,7 +25,7 @@ pub fn for_item(item: &str, at: Anchor) {
         e.push(Entry::Sep);
     }
     // The sizes it can have.
-    let sizes = config::sizes_of(id);
+    let sizes = config::sizes_offered(id);
     if sizes.len() > 1 {
         for (i, s) in sizes.iter().enumerate() {
             let (icon, name) = match s {
@@ -82,7 +82,7 @@ pub fn for_item(item: &str, at: Anchor) {
             super::apply_layout_change();
         }
         n if n >= 10 => {
-            if let Some(s) = config::sizes_of(id).get(n as usize - 10) {
+            if let Some(s) = config::sizes_offered(id).get(n as usize - 10) {
                 config::update(|c| c.set_item_size(id, *s));
                 super::apply_layout_change();
             }

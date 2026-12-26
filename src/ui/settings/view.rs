@@ -205,7 +205,7 @@ impl Page<'_> {
             self.add(r, Ctl::Section(i));
             y += 39.0;
         }
-        if h > 380.0 {
+        if h > 420.0 {
             let y = M + h - 40.0;
             c.app_mark(R::new(M + 20.0, y, 20.0, 20.0));
             c.text(&format!("Hull {}", env!("CARGO_PKG_VERSION")), M + 48.0, y, 120.0, 20.0, &Text::new(12.0, theme::muted()));
@@ -514,6 +514,9 @@ impl Page<'_> {
             }
             Kind::Tray(_) => seg_width(&TRAY_OPTS),
             Kind::Pin(_) => button_width("Unpin"),
+            Kind::Size => seg_width(&model::size_names(s.key)),
+            Kind::Text(_) => 230.0,
+            Kind::Calendar(_) => button_width("Remove"),
         };
         let tt = Text::new(13.5, theme::text()).w(500);
         let tw = draw::measure(&s.title, &tt);
@@ -652,6 +655,18 @@ impl Page<'_> {
                 self.segmented(c, r.x, cy, &TRAY_OPTS, sel, |j| Ctl::Tray(i, j));
             }
             Kind::Pin(i) => self.button(c, r, "Unpin", Ctl::Unpin(*i), false),
+            Kind::Size => {
+                let sel = crate::ui::config::sizes_offered(key).iter().position(|x| *x == cfg.item_size(key)).unwrap_or(0);
+                self.segmented(c, r.x, cy, &model::size_names(key), sel, |j| Ctl::ItemSize(key, j));
+            }
+            Kind::Text(empty) => {
+                let typed = self.s.editing.as_ref().filter(|e| e.0 == key).map(|e| e.1.clone());
+                let typing = typed.is_some();
+                self.field_box(c, r, typing, self.hot(Ctl::Field(key)));
+                self.field_text(c, R::new(r.x + 12.0, r.y, r.w - 20.0, r.h), &typed.unwrap_or_else(|| model::field_value(cfg, key)), empty, typing, false);
+                self.add(r, Ctl::Field(key));
+            }
+            Kind::Calendar(i) => self.button(c, r, "Remove", Ctl::Uncalendar(*i), false),
         }
     }
 

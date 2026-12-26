@@ -338,6 +338,12 @@ pub const ITEM_SIZES: [(&str, &[Size]); 32] = [
 const SML: &[Size] = &[Size::Small, Size::Medium, Size::Large];
 const MSL: &[Size] = &[Size::Medium, Size::Small, Size::Large];
 
+/// The sizes an item comes in, the smallest first, as they are offered.
+pub fn sizes_offered(item: &str) -> Vec<Size> {
+    let has = sizes_of(item);
+    [Size::Small, Size::Medium, Size::Large].into_iter().filter(|s| has.contains(s)).collect()
+}
+
 /// The sizes an item can have (none: only one).
 pub fn sizes_of(item: &str) -> &'static [Size] {
     ITEM_SIZES.iter().find(|i| i.0 == item).map(|i| i.1).unwrap_or(&[])
