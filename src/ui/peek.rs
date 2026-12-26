@@ -348,8 +348,8 @@ fn render(a: &mut App) {
         .collect();
     // The app's logo says nothing more in front of each of its own windows.
     let k = wins[0].0 as isize;
-    let small = a.taskbar.icons.get(&k).copied().flatten().map(tasks::Picture::Icon);
-    let icon_ = small.or_else(|| a.taskbar.pics.get(&k).copied().flatten()).filter(|_| one);
+    let small = a.taskbar.icons.get(&k).cloned().flatten();
+    let icon_ = small.or_else(|| a.taskbar.pics.get(&k).cloned().flatten()).filter(|_| one);
     let front = unsafe { GetForegroundWindow() };
     let hover = p.hover;
     let (slide, lift) = tile.toward((1.0 - t) * 6.0);
@@ -366,7 +366,7 @@ fn render(a: &mut App) {
                     c.rrect(cell.x, cell.y, cell.w, cell.h, 10.0, theme::fill_sel().alpha(1.6));
                 }
                 let mut tx = cell.x + if one { 12.0 } else { 10.0 };
-                if let Some(ic) = icon_ {
+                if let Some(ic) = &icon_ {
                     c.picture(ic, tx, cell.y + 9.0, 16.0, 1.0);
                     tx += 24.0;
                 }

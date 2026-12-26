@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -22,7 +22,7 @@ use super::draw::{self, R, Surface, Text, icon, theme};
 use super::config::Edge;
 use super::screens::Anchor;
 use super::{App, config, gdi, with_app};
-use crate::sys::{self, status::Battery, tray};
+use crate::sys::{self, picture::Picture, status::Battery, tray};
 use crate::util;
 
 /// Height in DIPs (on the top or bottom edge).
@@ -166,6 +166,10 @@ pub struct Topbar {
     exes: HashMap<u32, String>,
     promoted: Vec<String>,
     promoted_read: Option<std::time::Instant>,
+    /// The tray's icons as they were when the bar was last told to draw them.
+    pub tray_seen: Vec<(u32, u32, Option<u64>, bool)>,
+    /// When the desktops were.
+    desks_read: Option<std::time::Instant>,
     flyout: Flyout,
     /// A tray icon being dragged: between the bar and the flyout, or to another place among the others.
     drag: Option<TrayDrag>,
@@ -217,6 +221,8 @@ impl Topbar {
             exes: HashMap::new(),
             promoted: Vec::new(),
             promoted_read: None,
+            tray_seen: Vec::new(),
+            desks_read: None,
             flyout: Flyout { dbl: false, hwnd: fh, surf: Surface::new(fh), pres: Presence::new(), hits: Vec::new(), hover: None, anchor: Anchor::default(), icons: Vec::new(), panel: RECT::default(), drop_at: None },
             drag: None,
             tray_drop: None,
@@ -379,7 +385,12 @@ pub fn item_rect(item: &str, s: &RECT) -> Option<(HWND, RECT)> {
 
 /// Re-reads the virtual desktops and the window in front.
 pub fn refresh() {
-    let desks = sys::desktops::read();
+    // Read from the registry when Windows said that they changed, and now and then all the same.
+    let desks = with_app(|a| a.topbar.desks_read.filter(|t| super::following(super::Kept::Desktops) && t.elapsed().as_secs() < 30).map(|_| a.topbar.desks)).flatten();
+    let desks = desks.unwrap_or_else(|| {
+        with_app(|a| a.topbar.desks_read = Some(std::time::Instant::now()));
+        sys::desktops::read()
+    });
     let fg = sys::tasks::front();
     let title = if super::film::on() || sys::tasks::is_task(fg) && util::window_pid(fg) != std::process::id() { app_name(fg) } else { String::new() };
     with_app(|a| {
@@ -393,6 +404,21 @@ pub fn refresh() {
             gdi::invalidate(t.hwnd);
         }
     });
+}
+
+/// Windows' list of desktops changed.
+pub fn desks_changed() {
+    with_app(|a| a.topbar.desks_read = None);
+    refresh();
+}
+
+/// Which tray icons Windows shows on its taskbar changed.
+pub fn promoted_changed() {
+    with_app(|a| {
+        a.topbar.promoted_read = None;
+        a.topbar.tray_seen.clear();
+    });
+    super::taskbar::tray_changed();
 }
 
 /// "Visual Studio Code" rather than "main.rs - hull - Visual Studio Code": the last part of a dashed title, else the title.
@@ -414,7 +440,7 @@ fn app_name(h: HWND) -> String {
 /// into, the ones never placed last.
 fn split_tray(tb: &mut Topbar, cfg: &config::Config) -> (Vec<usize>, Vec<usize>) {
     let all = cfg.tray == "all";
-    if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > 15) {
+    if !all && tb.promoted_read.is_none_or(|t| t.elapsed().as_secs() > if super::following(super::Kept::Tray) { 600 } else { 15 }) {
         tb.promoted = tray::promoted_programs();
         tb.promoted_read = Some(std::time::Instant::now());
     }
@@ -466,8 +492,8 @@ pub fn tray_programs() -> Vec<String> {
     v
 }
 
-fn tray_icon(i: usize) -> Option<HICON> {
-    tray::MODEL.with(|m| m.borrow().icons.get(i).and_then(|t| t.icon))
+fn tray_icon(i: usize) -> Option<Picture> {
+    tray::MODEL.with(|m| m.borrow().icons.get(i).and_then(|t| t.icon.clone()))
 }
 
 /// What the bar's items need, copied out of the app before drawing (the dock draws them too).
@@ -744,7 +770,7 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 let r = cx.slot(tx, TRAY, cc);
                 let (hv, pr) = is(Hit::Tray(idx));
                 button(c, cx, r, hv, pr, false, |c| match tray_icon(idx) {
-                    Some(h) => c.hicon(h, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    Some(p) => c.picture(&p, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 });
                 hits.push((r, Hit::Tray(idx)));
@@ -1229,6 +1255,47 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+/// What the pointer's rest on an item says: its name, and the command it stands for. "" when its picture says it all.
+pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
+    let label = |id: &str| config::BAR_ITEMS.iter().find(|b| b.0 == id).map(|b| b.1.to_string()).unwrap_or_default();
+    match hit {
+        Hit::Desk(i) => (format!("Desktop {}", i + 1), ""),
+        Hit::Tray(i) => (tray_tip(a, i), ""),
+        Hit::More => ("Hidden icons".into(), ""),
+        Hit::Awake => ("Keep awake".into(), "awake"),
+        Hit::Net => (a.taskbar.status.as_ref().and_then(|s| s.network.as_ref()).map(|n| if n.internet { n.name.clone() } else { format!("{}\nNo internet", n.name) }).unwrap_or_else(|| "Not connected".into()), "control"),
+        Hit::Sound => (volume_said(a.taskbar.volume), "control"),
+        Hit::Battery => {
+            let b = a.taskbar.status.as_ref().and_then(|s| s.battery);
+            let said = b.and_then(|b| b.percent.map(|p| format!("Battery {p}%{}", if b.charging { ", charging" } else if b.on_ac { ", plugged in" } else { "" })));
+            (said.unwrap_or_else(|| "Battery".into()), "control")
+        }
+        Hit::Bell => ("Notifications".into(), "notifications"),
+        Hit::Search => ("Search".into(), "search"),
+        Hit::Media => ("Play or pause".into(), "play"),
+        Hit::Clock => ("Calendar".into(), "calendar"),
+        Hit::App => (String::new(), ""),
+        Hit::Ctl("volume") => (volume_said(a.taskbar.volume), "control"),
+        Hit::Ctl(id) => (label(id), super::commands::find(id).map(|c| c.id).unwrap_or("")),
+    }
+}
+
+/// Pure.
+fn volume_said(v: Option<sys::audio::Volume>) -> String {
+    match v {
+        Some(v) if v.muted => "Volume: muted".into(),
+        Some(v) => format!("Volume {:.0}%", v.level * 100.0),
+        None => "No sound output".into(),
+    }
+}
+
+/// A tray icon's own tip, else its program's name.
+fn tray_tip(a: &App, i: usize) -> String {
+    tray::MODEL
+        .with(|m| m.borrow().icons.get(i).map(|t| if t.tip.trim().is_empty() { a.topbar.exes.get(&t.owner).map(|e| e.trim_end_matches(".exe").to_string()).unwrap_or_default() } else { t.tip.clone() }))
+        .unwrap_or_default()
+}
+
 /// A click on an item, wherever it is drawn (the bar, or the dock's ends). `r`: the item in screen pixels.
 pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_dock: bool) {
     // Wi-Fi, sound and battery are one button: what opens is centred on all of it, as when a shortcut opens it.
@@ -1664,7 +1731,7 @@ fn render_flyout(a: &mut App) {
                     c.rrect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, 8.0, theme::fill_hover().alpha(1.4));
                 }
                 match tray_icon(idx) {
-                    Some(hi) => c.hicon(hi, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    Some(p) => c.picture(&p, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 }
                 hits.push((r, idx));
@@ -1703,6 +1770,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_NCHITTEST => draw::panel_hit(hwnd, lparam, FM),
         WM_LBUTTONDOWN => {
+            super::tips::close();
             let (x, y) = util::lparam_point(lparam);
             if let Some((i, _)) = flyout_hit(x, y) {
                 with_app(|a| a.topbar.drag = who_is(i).map(|who| TrayDrag { who, from_bar: false, start: cursor(), active: false }));
@@ -1726,7 +1794,17 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             });
             if changed == Some(true) {
                 gdi::invalidate(hwnd);
+                super::tips::track_leave(hwnd);
+                let what = h.and_then(|i| Some((with_app(|a| tray_tip(a, i))?, tray_rect(i)?)));
+                super::tips::hover(what.map(|(text, r)| super::tips::Tip { text, command: "", at: super::tips::above(r) }));
             }
+            LRESULT(0)
+        }
+        // The pointer left.
+        0x02A3 => {
+            with_app(|a| a.topbar.flyout.hover = None);
+            gdi::invalidate(hwnd);
+            super::tips::hover(None);
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
@@ -1797,6 +1875,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
     let (x, y) = util::lparam_point(lparam);
     match msg {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            super::tips::close();
             let h = hit_at(hwnd, x, y).map(|(h, _)| h);
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
@@ -1851,7 +1930,8 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             });
         }
         WM_MOUSEMOVE => {
-            let hit = hit_at(hwnd, x, y).map(|(h, _)| h);
+            let at = hit_at(hwnd, x, y);
+            let hit = at.map(|(h, _)| h);
             let changed = with_app(|a| {
                 let v = a.topbar.view(hwnd)?;
                 let c = v.hover != hit;
@@ -1861,14 +1941,14 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             .flatten();
             if changed == Some(true) {
                 gdi::invalidate(hwnd);
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut tme);
-                }
+                super::tips::track_leave(hwnd);
+                let what = with_app(|a| at.and_then(|(h, r)| Some((say(a, h), to_screen(a.topbar.view(hwnd)?, r))))).flatten();
+                super::tips::hover(what.map(|((text, command), r)| super::tips::Tip { text, command, at: super::screens::anchor_of(hwnd, r, false) }));
             }
         }
         _ => {
             // WM_MOUSELEAVE
+            super::tips::hover(None);
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
                     v.hover = None;

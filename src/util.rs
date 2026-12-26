@@ -146,3 +146,43 @@ pub fn end_process(code: u32) -> ! {
     }
     std::process::exit(code as i32)
 }
+/// Wakes a thread that waits: what a worker sleeps on instead of for a fixed time.
+pub struct Bell(std::sync::Mutex<bool>, std::sync::Condvar);
+
+impl Bell {
+    pub const fn new() -> Bell {
+        Bell(std::sync::Mutex::new(false), std::sync::Condvar::new())
+    }
+
+    pub fn ring(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.1.notify_one();
+    }
+
+    /// Waits for a ring (one that came while nobody waited counts), at most this long. Returns whether there was one.
+    pub fn wait(&self, most: std::time::Duration) -> bool {
+        let rung = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut rung, _) = self.1.wait_timeout_while(rung, most, |r| !*r).unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *rung)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bell_wakes_and_is_not_missed() {
+        use std::time::{Duration, Instant};
+        static B: Bell = Bell::new();
+        assert!(!B.wait(Duration::from_millis(5)));
+        B.ring();
+        B.ring();
+        assert!(B.wait(Duration::from_secs(20)), "rung before");
+        assert!(!B.wait(Duration::from_millis(5)), "once");
+        let t = Instant::now();
+        let h = std::thread::spawn(|| B.wait(Duration::from_secs(20)));
+        B.ring();
+        assert!(h.join().unwrap() && t.elapsed() < Duration::from_secs(10));
+    }
+}

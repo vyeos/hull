@@ -29,6 +29,7 @@ pub mod commands;
 pub mod config;
 pub mod draw;
 pub mod film;
+pub mod focus;
 pub mod gdi;
 pub mod island;
 pub mod launcher;
@@ -48,6 +49,7 @@ pub mod power_menu;
 pub mod trayhold;
 pub mod traysync;
 pub mod warm;
+pub mod welcome;
 pub mod quick;
 pub mod remote;
 pub mod quick_view;
@@ -58,6 +60,7 @@ pub mod shots;
 pub mod snap_picker;
 pub mod switcher;
 pub mod taskbar;
+pub mod tips;
 pub mod topbar;
 pub mod update;
 
@@ -77,6 +80,8 @@ pub const WM_HULL_MAILBOX: u32 = WM_APP + 3;
 pub const WM_HULL_APPBAR: u32 = WM_APP + 4;
 pub const WM_HULL_VOLUME: u32 = WM_APP + 5;
 pub const WM_HULL_BRIGHTNESS: u32 = WM_APP + 6;
+/// Windows uses another output for sound.
+pub const WM_HULL_OUTPUT: u32 = WM_APP + 9;
 /// A layered window should draw again (see `gdi::invalidate`).
 pub const WM_HULL_REDRAW: u32 = WM_APP + 7;
 /// The screen is ready for the next frame (see `anim`).
@@ -175,6 +180,8 @@ pub struct App {
     pub shelf: shelf::Shelf,
     pub picker: picker::Picker,
     pub ghost: ghost::Ghost,
+    pub tips: tips::Tips,
+    pub welcome: welcome::Welcome,
     /// Most recently activated windows first (from the shell hook).
     pub settings: settings::Settings,
     pub dock_reveal: autohide::Reveal,
@@ -184,6 +191,8 @@ pub struct App {
     /// Windows Show Desktop minimized, to restore them on the second press.
     pub shown_desktop: Vec<HWND>,
     pub index: Vec<sys::apps::Entry>,
+    /// The names of the user's files, one list for each folder they are in.
+    pub files: Vec<std::sync::Arc<sys::find::Files>>,
 }
 
 thread_local! {
@@ -202,7 +211,7 @@ pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Results from worker threads, picked up on the UI thread when `WM_HULL_MAILBOX` arrives.
 pub enum Mail {
-    Index(Vec<sys::apps::Entry>),
+    Index(sys::index::News),
     Quick(quick::Snapshot),
     Toasts(Vec<sys::notify::Toast>),
     Access(sys::notify::Access),
@@ -277,6 +286,8 @@ pub fn run(opts: Options) {
         shelf: shelf::Shelf::create(),
         picker: picker::Picker::create(),
         ghost: ghost::Ghost::create(),
+        tips: tips::Tips::create(),
+        welcome: welcome::Welcome::create(),
         settings: settings::Settings::create(),
         dock_reveal: autohide::Reveal::new(),
         bar_reveal: autohide::Reveal::new(),
@@ -284,6 +295,7 @@ pub fn run(opts: Options) {
         mru: Vec::new(),
         shown_desktop: Vec::new(),
         index: Vec::new(),
+        files: Vec::new(),
     };
     let top_hwnd = app.topbar.hwnd;
     APP.with(|a| *a.borrow_mut() = Some(app));
@@ -336,14 +348,17 @@ pub fn run(opts: Options) {
     }
     let _drag_hook = (opts.edge_snap || shell || opts.hide_taskbar).then(|| install_drag_hook(opts.edge_snap || shell));
     // Volume and brightness changes always reach the taskbar (its status text), and the OSD when asked for.
+    if let Err(e) = sys::audio::follow_output(tb_hwnd, WM_HULL_OUTPUT) {
+        crate::log!("changes of the output: {e}");
+    }
     follow_volume();
     let tbh = tb_hwnd.0 as isize;
-    let followed = sys::brightness::follow(move |b| unsafe {
+    sys::brightness::follow(move |b| unsafe {
         let _ = PostMessageW(Some(HWND(tbh as *mut _)), WM_HULL_BRIGHTNESS, WPARAM(b as usize), LPARAM(0));
     });
-    crate::log!("brightness events: {}", if followed { "on" } else { "not available" });
 
     idle::follow_screen(tb_hwnd);
+    idle::follow_lock(tb_hwnd);
     // Clipboard history: Hull hears each copy, and Win+V is Hull's, while it is on. Saved entries are the real Hull's: a
     // self-test and a Hull started for pictures leave them alone.
     clipboard::start(clipboard::trying_out() || opts.use_config && opts.quit_after.is_none() && !std::env::args().any(|a| a == "--shots"));
@@ -353,12 +368,9 @@ pub fn run(opts: Options) {
     drop::register(tb_hwnd);
 
     // The search index and the notification watcher, off the UI thread.
-    spawn("hull-index", || {
-        let mut all = sys::apps::list_apps();
-        all.extend(sys::apps::list_files(200_000));
-        post_mail(Mail::Index(all));
-    });
+    spawn("hull-index", || sys::index::follow(|n| post_mail(Mail::Index(n))));
     notif::start_watcher();
+    follow_kept();
 
     if let Some(secs) = opts.quit_after {
         unsafe {
@@ -377,6 +389,7 @@ pub fn run(opts: Options) {
     }
     crate::log!("ready");
     warm::start();
+    welcome::start(&opts);
     install_open_settings_message();
     let mut msg = MSG::default();
     unsafe {
@@ -396,20 +409,33 @@ pub fn run(opts: Options) {
 }
 
 thread_local! {
-    /// The volume events of the output used now, and which that is.
-    static VOLUME: RefCell<(String, Option<sys::audio::Subscription>)> = const { RefCell::new((String::new(), None)) };
+    /// Which output is used now, and its volume events.
+    static VOLUME: RefCell<(Option<String>, Option<sys::audio::Subscription>)> = const { RefCell::new((None, None)) };
 }
 
 /// Follows the volume of the output that is used now (again, when another one was chosen or plugged in).
 pub fn follow_volume() {
-    let Some(id) = sys::mixer::default_output() else { return };
-    let new = VOLUME.with(|v| v.borrow().0 != id);
-    if !new {
+    let id = sys::mixer::default_output();
+    // The same one is asked again where following it failed: its device was not ready.
+    if VOLUME.with(|v| v.borrow().1.is_some() && v.borrow().0 == id) {
         return;
     }
+    follow_volume_of(id);
+}
+
+/// Windows uses another output, or the one it used came back: its volume events start anew.
+pub fn output_changed() {
+    let id = sys::mixer::default_output();
+    crate::log!("the output changed: {}", if id.is_some() { "following it" } else { "there is none" });
+    follow_volume_of(id);
+}
+
+fn follow_volume_of(id: Option<String>) {
     let h = HWND(TASKBAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut _);
-    let sub = sys::audio::follow(h, WM_HULL_VOLUME).map_err(|e| crate::log!("volume events: {e}")).ok();
-    let vol = sys::audio::get();
+    // The one before lets go first.
+    drop(VOLUME.with(|v| v.take()));
+    let sub = id.as_ref().and_then(|_| sys::audio::follow(h, WM_HULL_VOLUME).map_err(|e| crate::log!("volume events: {e}")).ok());
+    let vol = id.as_ref().and_then(|_| sys::audio::get());
     VOLUME.with(|v| *v.borrow_mut() = (id, sub));
     with_app(|a| {
         a.taskbar.volume = vol;
@@ -431,6 +457,8 @@ pub fn shutdown() {
     sys::power::keep_awake(false);
     sys::clip_store::flush();
     sys::keys::uninstall();
+    drop(VOLUME.with(|v| v.take()));
+    sys::audio::unfollow_output();
     sys::tray::stop();
     // Every screen's dock and bar gives its strip back.
     let bars: Vec<HWND> = with_app(|a| a.taskbar.views.iter().map(|v| v.hwnd).chain(a.topbar.views.iter().map(|v| v.hwnd)).collect()).unwrap_or_default();
@@ -674,7 +702,7 @@ pub fn fingers_landed() {
 /// Three or four fingers clicked (or tapped) on the trackpad: their panel opens, or closes when it was open.
 pub fn on_fingers(n: usize) {
     let c = config::get();
-    let what = if n == 3 { c.three_click } else { c.four_click };
+    let what = if n == 3 { c.three_click.clone() } else { c.four_click.clone() };
     let was = AT_LANDING.with(|l| l.replace([false; 2]))[(n > 3) as usize];
     crate::log!("trackpad: {n} fingers: {what}{}", if was { " (was open)" } else { "" });
     // Open when the fingers landed and closed by the press itself: that was the closing.
@@ -746,6 +774,7 @@ pub fn show_desktop() {
 /// Closes every pop-up except `keep` (one pop-up at a time, as Windows' flyouts behave).
 pub fn close_popups_except(keep: HWND) {
     let Some((l, q, n, sn, ov, pm, mn)) = with_app(|a| (a.launcher.hwnd, a.quick.hwnd, a.notif.panel, a.snap.hwnd, a.overview.hwnd, a.power.hwnd, a.menu.hwnd)) else { return };
+    tips::close();
     if keep != mn {
         menu::close();
     }
@@ -1046,6 +1075,63 @@ pub fn apply_config(c: &config::Config, first: bool) {
     // Where the pop-ups go may have changed: put away what shows, the next one goes to its new place.
     popup::clear();
     redraw_all();
+}
+
+/// What is kept by Windows or in a file, and can change without Hull.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Settings,
+    Desktops,
+    Tray,
+}
+
+static FOLLOWING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether Windows tells Hull of its changes. If not, it is looked at every so often.
+pub fn following(k: Kept) -> bool {
+    FOLLOWING.load(std::sync::atomic::Ordering::Relaxed) & 1 << k as u32 != 0
+}
+
+/// Sleeps until one of those changes, on a thread of its own, and has it read again.
+fn follow_kept() {
+    use sys::watch::{Of, Watch};
+    // A film has desktops of its own.
+    if film::on() {
+        return;
+    }
+    spawn("hull-watch", || {
+        let mut w = Watch::default();
+        let file = config::path();
+        if let Some(dir) = file.parent() {
+            w.folder(Kept::Settings as usize, dir, Of::Files);
+        }
+        w.key(Kept::Desktops as usize, sys::desktops::WHERE);
+        w.key(Kept::Tray as usize, sys::tray::PROMOTED);
+        loop {
+            let on = [Kept::Settings, Kept::Desktops, Kept::Tray].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
+            if FOLLOWING.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+                crate::log!("changes Windows tells of: {on:03b} (settings file, desktops, tray)");
+            }
+            if on == 0 {
+                return;
+            }
+            let Some(first) = w.wait(None) else { continue };
+            // Until it is quiet: an editor empties the file and then writes it, and several values change together.
+            let mut ids = vec![first.id];
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while let Some(c) = w.wait(Some(std::time::Duration::from_millis(if ids.contains(&0) { 250 } else { 30 }))) {
+                ids.push(c.id);
+                if std::time::Instant::now() > until {
+                    break;
+                }
+            }
+            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed)] {
+                if ids.contains(&(k as usize)) {
+                    ui_call(f);
+                }
+            }
+        }
+    });
 }
 
 /// The settings file changed on disk (edited by hand or by an agent): apply it.

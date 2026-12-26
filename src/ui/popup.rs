@@ -84,7 +84,12 @@ pub fn show(s: Show) {
             (_, Show::Level(_, v)) => p.level.set(v.unwrap_or(0.0)),
             _ => {}
         }
-        let ms = if matches!(s, Show::Level(..)) { 1500 } else { 1400 };
+        let ms = match s {
+            Show::Level(..) => 1500,
+            // What went wrong takes longer to read than what was done.
+            Show::Hint(super::draw::icon::WARN, _) => 2800,
+            _ => 1400,
+        };
         super::island::MODE.store(if matches!(s, Show::Level(..)) { 1 } else { 3 }, std::sync::atomic::Ordering::SeqCst);
         p.show = Some(s);
         present_in(a, Kind::Osd, ms);

@@ -105,7 +105,7 @@ pub fn try_out() -> Vec<String> {
     });
     open_at("look");
     with(|s| s.scroll = 300.0);
-    let font = || get().font;
+    let font = || get().font.clone();
     let list = || with(|s| s.list.as_ref().map(|l| (l.sel, l.scroll))).flatten();
     check("the fonts open, at the one in use", click(Ctl::Fonts("font")) && list().is_some_and(|l| l.0 > 0));
     check("a font by its first letters", {

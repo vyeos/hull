@@ -647,8 +647,8 @@ fn app_row(c: &mut draw::Canvas, v: &View, i: usize, r: R, hits: &mut Vec<(R, Ac
     let ib = R::new(r.x, r.cy() - 12.0, 24.0, 24.0);
     c.with_transform(press_scale(v, mute), ib.cx(), ib.cy(), 0.0, 0.0, |c| {
         use super::icons::Icon;
-        match v.pics.get(i).copied().unwrap_or(Icon::None) {
-            Icon::Ready(p) => c.picture(p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
+        match v.pics.get(i).cloned().unwrap_or(Icon::None) {
+            Icon::Ready(p) => c.picture(&p, ib.x + 1.0, ib.y + 1.0, 22.0, if a.muted { 0.35 } else { 1.0 }),
             Icon::Coming => c.rrect(ib.x, ib.y, ib.w, ib.h, 7.0, theme::fill()),
             Icon::None if a.path.is_empty() => c.icon(icon::WINDOWS, ib.cx(), ib.cy(), 15.0, theme::text_2(), 1.7),
             Icon::None => c.letter_tile(&a.name, ib, 7.0),
@@ -824,6 +824,17 @@ fn switch(c: &mut draw::Canvas, r: R, on: f32, hot: bool) {
     c.rrect(r.x, r.y, r.w, r.h, r.h / 2.0, theme::fill_sel().alpha(if hot { 2.2 } else { 1.6 }).lerp(theme::accent(), on));
     let k = r.h / 2.0 - 3.0;
     c.knob(r.x + 3.0 + k + (r.w - 6.0 - k * 2.0) * on, r.cy(), k, theme::text().lerp(theme::on_accent(), on), None);
+}
+
+/// Where a page's list begins and ends, from the row under it.
+pub fn list_span(foot: R) -> (f32, f32) {
+    (M + PAD + HEAD_H - 4.0, foot.y - 15.0)
+}
+
+/// Around the control the keyboard is on.
+pub fn focus_ring(c: &mut draw::Canvas, r: R) {
+    let r = r.inset(-2.0);
+    c.rrect_line(r.x, r.y, r.w, r.h, 12.0f32.min(r.h / 2.0), theme::text(), 2.0);
 }
 
 /// A detail page. `h`: the panel's height now.

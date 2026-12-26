@@ -290,7 +290,7 @@ fn tray_silent_found(silent: &mut Child, lines: &Arc<Mutex<Vec<String>>>) {
     let ours = found.into_iter().find(|f| f.icon.is_some_and(|(h, _)| util::window_pid(HWND(sys::tray::widen(h) as *mut _)) == pid));
     let ok = ours.is_some_and(|f| {
         let (h, uid) = f.icon.unwrap_or_default();
-        util::with_mta(|| MODEL.with(|m| m.borrow_mut().adopt(h, uid, f.callback, &f.tip, || sys::image::decode(&f.picture, 16).and_then(|i| sys::image::to_icon(&i)))))
+        util::with_mta(|| MODEL.with(|m| m.borrow_mut().adopt(h, uid, f.callback, &f.tip, || sys::image::decode(&f.picture, 16).and_then(|i| sys::image::to_icon(&i)).map(sys::picture::Picture::icon))))
     });
     let picture = place().is_some_and(|i| MODEL.with(|m| m.borrow().icons[i].icon.is_some()));
     check("an icon its program does not send again is found", !sent && ok && picture, format!("{took} ms, {all} missing in all, picture {picture}, sent by itself {sent}"));
@@ -2010,7 +2010,7 @@ fn dock() {
         }
         // The user's dock, kept in sight: its tiles are clicked where they are.
         ask(|| {
-            let c = ui::config::Config { dock_auto_hide: false, ..ui::config::get() };
+            let c = ui::config::Config { dock_auto_hide: false, ..(*ui::config::get()).clone() };
             ui::config::preview(&c);
         });
         std::thread::sleep(Duration::from_millis(3000));

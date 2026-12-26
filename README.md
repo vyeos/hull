@@ -40,8 +40,8 @@ There is also a [portable zip](https://github.com/vyeos/hull/releases/latest/dow
 > Hull is not code-signed yet, so Windows may say it "protected your PC". Choose **More info**, then **Run anyway**.
 > Each release lists its checksums in `SHA256SUMS`, and is built from its tag by [this workflow](.github/workflows/release.yml).
 
-**To leave Hull:** press <kbd>Win</kbd>, type `quit`, and choose **Quit Hull**. Or run `hull stop`. If anything ever stays
-hidden, `hull --restore` brings it back. Uninstall it from Windows' Settings > Apps.
+**To leave Hull:** right-click the start button and choose **Quit Hull**, or press <kbd>Win</kbd> and type `quit`. Or run
+`hull stop`. If anything ever stays hidden, `hull --restore` brings it back. Uninstall it from Windows' Settings > Apps.
 
 ## What you get
 
@@ -56,6 +56,7 @@ Type `?` for the prefixes that narrow it down: `>` commands, `/` files, `@` wind
 
 <kbd>Win</kbd> <kbd>A</kbd>. Wi-Fi and Bluetooth with their lists in place, sound for each app, brightness, what is playing,
 projecting, keyboard layouts and more. Click the pencil and drag things about; drag a control out onto the bar or the dock.
+<kbd>Tab</kbd>, the arrows and <kbd>Enter</kbd> work it without a mouse.
 
 <img src="docs/screenshots/control-centre.webp" width="900" alt="The control centre with toggles, brightness, volume and what is playing">
 
@@ -109,6 +110,7 @@ you want them.
 | <kbd>Win</kbd> <kbd>X</kbd> | Power menu |
 
 All of them, and dozens of commands without keys, can be changed in Settings > Shortcuts.
+Rest on an icon to see its name and its keys.
 
 ## From a terminal
 

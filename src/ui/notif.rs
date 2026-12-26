@@ -126,27 +126,63 @@ impl Notif {
     }
 }
 
-/// Polls Windows' notification list every 3 s while access is allowed.
+static LOOK: crate::util::Bell = crate::util::Bell::new();
+
+/// Windows' list may have changed (its own banner showed, the screen came on, the panel opens): it is read now.
+pub fn look_now() {
+    LOOK.ring();
+}
+
+/// How long until the list is read again. Windows does not say when it changes to a program like Hull, but its banner does:
+/// once one was heard to come with a notification, the regular look is only for those that come without a banner. While the
+/// screen is off nobody sees one, and without access there is only that to look for. Pure.
+fn pause(access: Access, screen_off: bool, heard: bool) -> std::time::Duration {
+    std::time::Duration::from_secs(match (access, screen_off) {
+        (_, true) => 600,
+        (Access::Allowed, _) if heard => 10,
+        (Access::Allowed, _) => 3,
+        _ => 30,
+    })
+}
+
+/// Follows Windows' notification list, and whether Hull may read it (the user can say so in Windows' settings at any time).
 pub fn start_watcher() {
     super::spawn("hull-notify", || {
-        let access = notify::access();
-        post_mail(Mail::Log(format!("notifications: access {:?}", access)));
-        post_mail(Mail::Access(access));
-        if access != Access::Allowed {
-            post_mail(Mail::Toasts(Vec::new()));
-            return;
-        }
+        let mut access = None;
+        let (mut newest, mut rung, mut heard) = (0, false, false);
         loop {
-            if let Ok(list) = notify::list() {
-                post_mail(Mail::Toasts(list));
+            let now = notify::access();
+            if access != Some(now) {
+                access = Some(now);
+                post_mail(Mail::Log(format!("notifications: access {now:?}")));
+                post_mail(Mail::Access(now));
+                if now != Access::Allowed {
+                    post_mail(Mail::Toasts(Vec::new()));
+                }
             }
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut news = false;
+            if now == Access::Allowed {
+                if let Ok(list) = notify::list() {
+                    let last = list.iter().map(|t| t.when).max().unwrap_or(0);
+                    news = last > newest;
+                    heard |= rung && newest > 0 && news;
+                    newest = newest.max(last);
+                    post_mail(Mail::Toasts(list));
+                }
+            }
+            // The banner can be a moment ahead of the list.
+            let again = rung && !news && now == Access::Allowed;
+            rung = LOOK.wait(if again { std::time::Duration::from_secs(1) } else { pause(now, super::idle::screen_off(), heard) });
         }
     });
 }
 
 pub fn on_access(a: Access) {
     with_app(|x| {
+        // What was there before Hull could read it is not news.
+        if a == Access::Allowed {
+            x.notif.first_poll = true;
+        }
         x.notif.access = Some(a);
         gdi::invalidate(x.notif.panel);
     });
@@ -220,6 +256,7 @@ pub fn toggle_panel() {
         close(true);
         return;
     }
+    look_now();
     let hwnd = with_app(|a| a.notif.panel).unwrap_or_default();
     super::close_popups_except(hwnd);
     let at = super::screens::panel_anchor(&["bell"]);
@@ -441,7 +478,8 @@ pub fn what_opens(app_id: &str, app: &str, windows: &[(Option<String>, Option<St
 }
 
 /// A notification clicked (a banner, a corner card or the panel's card): its app comes forward (a window of it, else
-/// it starts) and the notification is dismissed. One that no app can be found for does nothing: returns false.
+/// it starts) and the notification is dismissed. For one that no app can be found for, Hull says so and leaves it: returns
+/// false.
 pub fn open(item: &Item) -> bool {
     let own = super::pins::own_exe();
     let found = with_app(|a| {
@@ -483,6 +521,8 @@ pub fn open(item: &Item) -> bool {
     };
     if ok {
         done(item);
+    } else {
+        super::island::hint(icon::WARN, "This notification does not say which app it is from");
     }
     ok
 }
@@ -749,6 +789,16 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 mod tests {
     use super::*;
     use crate::sys::apps::{Entry, Target};
+
+    #[test]
+    fn the_list_is_read_less_often_when_windows_tells() {
+        let s = |a, off, heard| pause(a, off, heard).as_secs();
+        assert!(s(Access::Allowed, false, false) < s(Access::Allowed, false, true));
+        assert!(s(Access::Allowed, true, false) > 60 && s(Access::Denied, true, false) > 60, "nobody is looking");
+        for a in [Access::Denied, Access::Unspecified, Access::Unavailable] {
+            assert!(s(a, false, true) <= 60, "access given later is noticed");
+        }
+    }
 
     fn entry(name: &str, target: Target) -> Entry {
         Entry { name: name.into(), target, is_app: true, link: None }

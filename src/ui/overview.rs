@@ -188,9 +188,9 @@ fn render(a: &mut App) {
             }
             // Header: icon, title, and a close button on hover.
             let ir = R::new(card.x + 10.0, card.y + 8.0, 18.0, 18.0);
-            match pics.get(&(t.hwnd.0 as isize)).copied().flatten() {
+            match pics.get(&(t.hwnd.0 as isize)).cloned().flatten() {
                 _ if util::class_name(t.hwnd) == "HullSettings" => c.keel(ir, theme::icon()),
-                Some(p) => c.picture(p, ir.x, ir.y, ir.w, 1.0),
+                Some(p) => c.picture(&p, ir.x, ir.y, ir.w, 1.0),
                 None => c.letter_tile(&t.title, ir, 5.0),
             }
             let exe = t.exe.as_deref().map(util::file_name).unwrap_or("");
@@ -209,8 +209,8 @@ fn render(a: &mut App) {
                 // A minimized window has no picture to show: its icon, larger.
                 c.rrect(pr.x, pr.y, pr.w, pr.h, 8.0, theme::fill());
                 let isz = (pr.h * 0.4).min(64.0);
-                match pics.get(&(t.hwnd.0 as isize)).copied().flatten() {
-                    Some(p) => c.picture(p, pr.cx() - isz / 2.0, pr.cy() - isz / 2.0 - 8.0, isz, 0.8),
+                match pics.get(&(t.hwnd.0 as isize)).cloned().flatten() {
+                    Some(p) => c.picture(&p, pr.cx() - isz / 2.0, pr.cy() - isz / 2.0 - 8.0, isz, 0.8),
                     None => c.letter_tile(&t.title, R::new(pr.cx() - isz / 2.0, pr.cy() - isz / 2.0 - 8.0, isz, isz), 10.0),
                 }
                 c.text("Minimized", pr.x, pr.cy() + isz / 2.0, pr.w, 18.0, &Text::new(11.5, theme::muted()).center());

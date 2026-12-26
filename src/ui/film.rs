@@ -248,6 +248,7 @@ fn dress() {
     });
     with_app(|a| {
         a.index = apps;
+        a.files = Vec::new();
         a.taskbar.volume = Some(sys::audio::Volume { level: s.volume, muted: false });
         a.taskbar.brightness = Some(s.brightness);
         let snap = super::quick::Snapshot {
@@ -302,7 +303,7 @@ fn act(line: &str) {
         }
         "theme" => {
             if let Some(l) = super::looks::LOOKS.iter().find(|l| l.id == rest) {
-                let mut c = config::get();
+                let mut c = config::Config::clone(&config::get());
                 super::looks::apply(&mut c, l);
                 config::preview(&c);
             }

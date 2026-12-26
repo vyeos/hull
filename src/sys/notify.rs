@@ -2,7 +2,7 @@
 //!
 //! From RustyFiles' `toasts/mod.rs` (measured on build 26300, unpackaged program): `GetAccessStatus()` and
 //! `GetNotificationsAsync(Toast)` work; the `NotificationChanged` event needs package identity and throws, so the list is
-//! POLLED. Access is the user's choice in Settings > Privacy > Notifications: Hull only reads it and never calls
+//! POLLED (`ui::notif::start_watcher`), and read at once when Windows' own banner shows. Access is the user's choice in Settings > Privacy > Notifications: Hull only reads it and never calls
 //! `RequestAccessAsync` (which shows a prompt).
 //!
 //! Privacy: notification texts are the user's. They are never logged or written anywhere.
@@ -76,7 +76,7 @@ pub fn list() -> windows::core::Result<Vec<Toast>> {
 }
 
 thread_local! {
-    /// Logos by app ID, read once per app (the watcher thread asks every 3 s).
+    /// Logos by app ID, read once per app (the watcher thread asks again and again).
     static LOGOS: std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<super::image::Image>>>> = Default::default();
 }
 

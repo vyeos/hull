@@ -1,7 +1,7 @@
 //! `hull --shots <folder> [part]`: opens each of Hull's windows in turn and saves a picture of that window alone, then quits. For
 //! checking the design without capturing the rest of the screen. Layered windows are saved from the picture Hull drew;
 //! the desktop through PrintWindow. `part` takes one part of the tour only: "layout", "control", "search", "clipboard", "shelf", "picker", "settings",
-//! "themes", "apps", "notes", "view", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
+//! "themes", "apps", "notes", "view", "keys", "rest" (no pictures: at rest for a while, to measure). `film <script>` films them instead (see `film`).
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
@@ -50,6 +50,8 @@ enum Win {
     Calendar,
     Peek,
     Menu,
+    Tip,
+    Welcome,
     /// The top of the screen as it looks: every Hull window there, where it is, over a plain backdrop.
     SceneTop,
     /// The bottom of the screen, the same way.
@@ -70,7 +72,7 @@ fn step_(save: &[(Win, &str)], setup: impl Fn() + 'static) -> Step {
 
 /// The settings as the user has them, with nothing auto-hidden (so every bar is in its place for the picture).
 fn base() -> Config {
-    let mut c = config::get();
+    let mut c = Config::clone(&config::get());
     c.dock_auto_hide = false;
     c.bar_auto_hide = false;
     c
@@ -894,6 +896,43 @@ fn notes_steps() -> Vec<Step> {
     ]
 }
 
+/// What tells the keys and what is worked with them: a tip, the control centre with the keyboard on it, the start button's
+/// menu, the card for a new user.
+fn key_steps() -> Vec<Step> {
+    use super::{power_menu, quick, tips, welcome};
+    let press = |keys: &'static [usize]| {
+        move || {
+            let q = with_app(|a| a.quick.hwnd).unwrap_or_default();
+            for k in keys {
+                unsafe {
+                    let _ = SendMessageW(q, WM_KEYDOWN, Some(windows::Win32::Foundation::WPARAM(*k)), None);
+                }
+            }
+        }
+    };
+    vec![
+        step_(&[(Win::Dock, "keys-dock"), (Win::Top, "keys-bar")], look(|_| {})),
+        step_(&[(Win::Tip, "keys-tip")], || tips::shot("Search", "search")),
+        step_(&[(Win::Tip, "keys-tip-lines")], || tips::shot("Studio\nInternet access", "")),
+        step_(&[], quick::toggle),
+        step_(&[], || quick::shot(None, "", 0)),
+        // Tab, Tab.
+        step_(&[(Win::Quick, "keys-control")], press(&[0x09, 0x09])),
+        // Down three times.
+        step_(&[(Win::Quick, "keys-control-down")], press(&[0x28, 0x28, 0x28])),
+        step_(&[], || quick::shot(Some(quick::Detail::Wifi), "", 0)),
+        step_(&[(Win::Quick, "keys-wifi")], press(&[0x24, 0x28])),
+        step_(&[(Win::Quick, "keys-wifi-back")], press(&[0x1B])),
+        step_(&[(Win::Power, "keys-start-menu"), (Win::Scene, "keys-start-menu-scene")], || {
+            quick::close(false);
+            power_menu::toggle_at_start();
+        }),
+        step_(&[], power_menu::close),
+        step_(&[(Win::Welcome, "keys-welcome")], || welcome::open(vec!["a.exe".into(), "b.exe".into(), "c.exe".into()])),
+        step_(&[(Win::Welcome, "keys-welcome-nothing-pinned")], || welcome::open(vec![])),
+    ]
+}
+
 /// Every theme: its card and the rest of the page, the dock and bar, the control centre, the search.
 fn theme_steps() -> Vec<Step> {
     let mut v = Vec::new();
@@ -966,6 +1005,7 @@ pub fn step() {
                     step_(&[], super::menu::close),
                 ],
                 "notes" => notes_steps(),
+                "keys" => key_steps(),
                 "view" => vec![step_(&[(Win::Overview, "task-view")], super::overview::open), step_(&[], super::overview::close)],
                 "use-clipboard" => vec![step_(&[], super::clipboard::try_out), step_(&[], || {})],
                 "use-settings" => vec![step_(&[], || {
@@ -1001,6 +1041,8 @@ pub fn step() {
                 Win::Calendar => with_app(|a| a.calendar.hwnd).unwrap_or_default(),
                 Win::Peek => with_app(|a| a.peek.hwnd).unwrap_or_default(),
                 Win::Menu => with_app(|a| a.menu.hwnd).unwrap_or_default(),
+                Win::Tip => with_app(|a| a.tips.hwnd).unwrap_or_default(),
+                Win::Welcome => with_app(|a| a.welcome.hwnd).unwrap_or_default(),
                 Win::SceneTop | Win::SceneBottom | Win::Scene => {
                     let wins = with_app(|a| vec![a.taskbar.hwnd, a.peek.hwnd, a.topbar.hwnd, a.island.hwnd, a.osd.hwnd, a.toast.hwnd, a.menu.hwnd, a.notif.panel, a.calendar.hwnd, a.quick.hwnd, a.topbar.flyout_hwnd(), a.ghost.hwnd, a.power.hwnd, a.shelf.hwnd]).unwrap_or_default();
                     save_scene(&wins, win, &out, &name);

@@ -140,7 +140,7 @@ pub fn run(id: &str) -> bool {
         "shelf" => super::shelf::toggle(),
         "color-picker" => super::picker::toggle(),
         "overview" => super::overview::toggle(),
-        "files" => super::opening::start("files", Default::default(), || {
+        "files" => super::opening::start("the file manager", Default::default(), || {
             sys::apps::open_file_manager();
             Ok(())
         }),
@@ -189,7 +189,7 @@ pub fn run(id: &str) -> bool {
         "settings" => super::settings::open(),
         "shortcuts" => super::settings::open_at("shortcuts"),
         "next-theme" => {
-            let mut now = super::config::get();
+            let mut now = super::config::Config::clone(&super::config::get());
             let l = super::looks::next(&now);
             super::looks::apply(&mut now, l);
             super::settings::apply(|c| super::looks::apply(c, l));

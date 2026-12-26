@@ -258,6 +258,8 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, id
     if r.left <= -20_000 {
         return;
     }
+    // Whatever it is, a banner or not to Hull: a notification may have come.
+    crate::ui::notif::look_now();
     let k = crate::ui::gdi::dpi(hwnd).max(96) as f32 / 96.0;
     let mon = monitor_of(hwnd);
     let d = |v: i32| v as f32 / k;

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -220,7 +220,7 @@ pub struct Taskbar {
     /// One per screen with a dock; the main one first.
     pub views: Vec<DockView>,
     /// Small icons (Alt+Tab fallback) and large pictures (the tiles), per window.
-    pub icons: HashMap<isize, Option<HICON>>,
+    pub icons: HashMap<isize, Option<Picture>>,
     pub pics: HashMap<isize, Option<Picture>>,
     pub shellhook_msg: u32,
     pub taskbar_created_msg: u32,
@@ -237,6 +237,8 @@ pub struct Taskbar {
     pub app_ids: HashMap<isize, Option<String>>,
     /// Pinned apps' logos, by pin.
     pub pin_pics: HashMap<String, Option<Picture>>,
+    /// Pins whose logo is on its way.
+    asking_pins: std::collections::HashSet<String>,
     /// Unread notifications per tile (by `tile_key`), shown as a badge.
     pub badges: HashMap<isize, usize>,
     /// The tile whose menu is open (its dock, the tile): drawn lit while it is.
@@ -284,6 +286,7 @@ impl Taskbar {
             ask_again: false,
             app_ids: HashMap::new(),
             pin_pics: HashMap::new(),
+            asking_pins: Default::default(),
             badges: HashMap::new(),
             menu_for: None,
         }
@@ -344,8 +347,6 @@ pub fn start(hwnd: HWND) {
     }
     refresh_tasks();
     super::quick::refresh_async();
-    let v = crate::sys::audio::get();
-    with_app(|a| a.taskbar.volume = v);
 }
 
 pub fn place(hwnd: HWND, shell: bool, first: bool) {
@@ -461,12 +462,21 @@ thread_local! {
     static LAST_FG: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pictures of these windows Hull does not have yet are fetched (Alt+Tab lists some before the dock does).
+pub fn want_pictures(list: &[Task]) {
+    let ask: Vec<_> = with_app(|a| {
+        let tb = &mut a.taskbar;
+        list.iter().map(|t| (t.hwnd.0 as isize, t.exe.clone())).filter(|(k, _)| !tb.pics.contains_key(k) && tb.asking.insert(*k)).collect()
+    })
+    .unwrap_or_default();
+    if !ask.is_empty() {
+        fetch_pictures(ask);
+    }
+}
+
 /// The pictures of windows (the small icon, the large one), fetched on a thread of its own: a window that has just opened is
-/// busy, and answers late. The dock must not wait for it.
+/// busy, and answers late. Nothing must wait for it.
 fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
-    // Icons and bitmaps belong to the process, not to the thread that made them.
-    struct Got(isize, Option<HICON>, Option<Picture>);
-    unsafe impl Send for Got {}
     let _ = std::thread::Builder::new().name("hull-pictures".into()).spawn(move || {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         unsafe {
@@ -474,23 +484,32 @@ fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
         }
         for (k, exe) in of {
             let h = HWND(k as *mut _);
-            let got = Got(k, sys::tasks::small_icon(h, exe.as_deref()), sys::tasks::big_picture(h, exe.as_deref()));
+            let got = (k, sys::tasks::small_icon(h, exe.as_deref()), sys::tasks::big_picture(h, exe.as_deref()));
             super::ui_call(move || {
-                let got = got;
-                let Got(k, icon, pic) = got;
+                let (k, icon, pic) = got;
                 with_app(|a| {
                     a.taskbar.asking.remove(&k);
-                    if a.taskbar.tasks.iter().any(|t| t.hwnd.0 as isize == k) {
+                    let switching = gdi::visible(a.switcher.hwnd) && a.switcher.items.iter().any(|t| t.hwnd.0 as isize == k);
+                    if switching || a.taskbar.tasks.iter().any(|t| t.hwnd.0 as isize == k) {
+                        let some = pic.is_some();
                         a.taskbar.icons.insert(k, icon);
                         let was = a.taskbar.pics.insert(k, pic);
-                        if pic.is_some() || was.is_none() {
+                        if some || was.is_none() {
                             gdi::invalidate(a.taskbar.hwnd);
+                            if switching {
+                                gdi::invalidate(a.switcher.hwnd);
+                            }
                         }
                     }
                 });
             });
         }
     });
+}
+
+/// Whether the dock looks the same with these windows as with those. Pure.
+fn same_tiles(old: &[Task], new: &[Task]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).all(|(o, n)| o.hwnd == n.hwnd && o.minimized == n.minimized)
 }
 
 pub fn refresh_tasks() {
@@ -502,8 +521,8 @@ pub fn refresh_tasks() {
         list.sort_by_key(|t| old.iter().position(|h| *h == t.hwnd).unwrap_or(usize::MAX));
         let pictures = |a: &App| a.taskbar.pics.values().flatten().count();
         let had = pictures(a);
-        // At the start, and in pictures of Hull, the dock shows once it has them.
-        let wait = old.is_empty() || super::film::on() || super::shots::active();
+        // Only pictures of Hull wait for them. (At sign-in the disk is busy, and windows are slow to answer.)
+        let wait = super::film::on() || super::shots::active();
         let again = std::mem::take(&mut a.taskbar.ask_again);
         for t in &list {
             let k = t.hwnd.0 as isize;
@@ -527,9 +546,9 @@ pub fn refresh_tasks() {
         }
         a.mru.retain(|h| alive.contains(&(h.0 as isize)));
         FIRST_TASK.store(list.first().map(|t| t.hwnd.0 as isize).unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
-        // Drawn again only when something the dock shows changed (this runs every second as a fallback).
-        let same = a.taskbar.tasks.len() == list.len()
-            && a.taskbar.tasks.iter().zip(&list).all(|(o, n)| o.hwnd == n.hwnd && o.title == n.title && o.minimized == n.minimized);
+        // Drawn again only when something the dock shows changed (this runs every few seconds as a fallback). Titles are not on
+        // it, and some programs change theirs all the time; menus and previews read them from the list.
+        let same = same_tiles(&a.taskbar.tasks, &list);
         let fg = sys::tasks::front().0 as isize;
         let fg_changed = LAST_FG.with(|l| l.replace(fg) != fg);
         a.taskbar.tasks = list;
@@ -547,16 +566,39 @@ pub fn refresh_tasks() {
     super::check_empty();
 }
 
+/// A pin's logo has come (None: it has none).
+fn pin_picture(pin: String, pic: Option<Picture>) {
+    let wanted = super::config::get().dock_pinned.contains(&pin);
+    with_app(|a| {
+        a.taskbar.asking_pins.remove(&pin);
+        if wanted {
+            a.taskbar.pin_pics.insert(pin, pic);
+            for v in &a.taskbar.views {
+                gdi::invalidate(v.hwnd);
+            }
+        }
+    });
+}
+
 /// The pins changed (Settings, the tile menu, the settings file): their logos, and the dock drawn again.
 pub fn pins_changed() {
-    let pins = super::config::get().dock_pinned;
-    let missing: Vec<String> = with_app(|a| pins.iter().filter(|p| !a.taskbar.pin_pics.contains_key(*p)).cloned().collect()).unwrap_or_default();
-    let got: Vec<(String, Option<Picture>)> = missing.into_iter().map(|p| {
-        let pic = super::pins::picture(&p);
-        (p, pic)
-    }).collect();
+    let pins = super::config::get().dock_pinned.clone();
+    let missing: Vec<String> = with_app(|a| pins.iter().filter(|p| !a.taskbar.pin_pics.contains_key(*p)).filter(|p| a.taskbar.asking_pins.insert((*p).clone())).cloned().collect()).unwrap_or_default();
+    if super::film::on() || super::shots::active() {
+        missing.into_iter().for_each(|p| pin_picture(p.clone(), super::pins::picture(&p)));
+    } else if !missing.is_empty() {
+        let _ = std::thread::Builder::new().name("hull-pictures".into()).spawn(move || {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            for p in missing {
+                let pic = super::pins::picture(&p);
+                super::ui_call(move || pin_picture(p, pic));
+            }
+        });
+    }
     with_app(|a| {
-        a.taskbar.pin_pics.extend(got);
         a.taskbar.pin_pics.retain(|k, _| pins.contains(k));
         for v in &mut a.taskbar.views {
             v.lift.retain(|k, _| *k >= 0);
@@ -570,7 +612,7 @@ pub fn pins_changed() {
 
 /// Counts unread notifications (those in the panel) per app, on the first tile of each app.
 pub fn refresh_badges(a: &mut App) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
     let all = tiles(&a.taskbar, &pins, |_| true);
     // Each tile's program, app ID and name, once.
@@ -626,7 +668,7 @@ pub fn latest_of(h: HWND) -> HWND {
 /// Win+1..9: the nth tile after the start button (a pinned app not running starts). Again and again, it goes through the
 /// app's windows.
 pub fn activate_nth(n: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let hit = with_app(|a| tiles(&a.taskbar, &pins, |_| true).get(n).map(|t| t.hit)).flatten();
     match hit {
         Some(Hit::Task(h)) => {
@@ -645,7 +687,7 @@ pub fn activate_nth(n: usize) {
 /// A click on the `i`th pinned app, which shows no window: its minimized window comes back when the settings hide those
 /// (the one used last), else it starts.
 fn open_pin(i: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let back = with_app(|a| {
         let windows: Vec<HWND> = all_tiles(&a.taskbar, &pins, hidden).into_iter().filter(|t| t.pin == Some(i)).flat_map(|t| t.windows).map(|w| w.hwnd).collect();
         latest(&windows, &a.mru)
@@ -1017,14 +1059,15 @@ fn render_view(a: &mut App, vi: usize) {
                 }
                 let isz = (tile * 0.72).round();
                 let op = if minimized { 0.55 } else { 1.0 };
-                let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).copied());
+                let own = tl.task.as_ref().map(|t| pics.get(&(t.hwnd.0 as isize)).cloned());
                 // On its way: nothing yet, rather than a letter that turns into a picture.
-                let coming = matches!(own, Some(None));
-                let pic = own.flatten().flatten().or_else(|| tl.pin.and_then(|p| cfg.dock_pinned.get(p)).and_then(|k| pin_pics.get(k).copied().flatten()));
+                let pinned = tl.pin.and_then(|p| cfg.dock_pinned.get(p)).map(|k| pin_pics.get(k).cloned());
+                let coming = matches!(own, Some(None)) || own.is_none() && matches!(pinned, Some(None));
+                let pic = own.flatten().flatten().or_else(|| pinned.flatten().flatten());
                 match pic {
                     // Hull Settings: its logo, in the chosen colour.
                     _ if tl.task.as_ref().is_some_and(|t| util::class_name(t.hwnd) == "HullSettings") => c.keel(R::new(r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, isz), theme::icon()),
-                    Some(p) => c.picture(p, r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, op),
+                    Some(p) => c.picture(&p, r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, op),
                     None if coming => {}
                     None => {
                         let name = match (&tl.task, tl.pin.and_then(|p| cfg.dock_pinned.get(p))) {
@@ -1208,7 +1251,7 @@ pub fn shot_click_item(name: &str) {
 
 /// Screenshot mode: unread badges on tiles (index after the start button, count).
 pub fn shot_badges(on: &[(usize, usize)]) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     with_app(|a| {
         let all = tiles(&a.taskbar, &pins, |_| true);
         a.taskbar.badges = on.iter().filter_map(|(i, n)| all.get(*i).map(|t| (tile_key(t.hit), *n))).collect();
@@ -1218,7 +1261,7 @@ pub fn shot_badges(on: &[(usize, usize)]) {
 
 /// Screenshot mode: the windows of the app that has the most, and its tile.
 pub fn shot_windows() -> Option<(Vec<HWND>, super::screens::Anchor)> {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let (dock, t) = with_app(|a| tiles(&a.taskbar, &pins, |_| true).into_iter().rev().max_by_key(|t| t.windows.len()).map(|t| (a.taskbar.hwnd, t))).flatten()?;
     let r = tile_rect(dock, t.hit)?;
     Some((t.windows.iter().map(|w| w.hwnd).collect(), super::screens::anchor_of(dock, r, true)))
@@ -1226,7 +1269,7 @@ pub fn shot_windows() -> Option<(Vec<HWND>, super::screens::Anchor)> {
 
 /// Screenshot mode: the menu of the app that has the most windows.
 pub fn shot_windows_menu() {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let hit = with_app(|a| tiles(&a.taskbar, &pins, |_| true).into_iter().rev().max_by_key(|t| t.windows.len()).map(|t| (a.taskbar.hwnd, t.hit))).flatten();
     if let Some((dock, hit)) = hit {
         tile_menu(dock, hit);
@@ -1235,7 +1278,7 @@ pub fn shot_windows_menu() {
 
 /// Screenshot mode: the menu of the `n`th tile.
 pub fn shot_menu(n: usize) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let Some((dock, hit)) = with_app(|a| tiles(&a.taskbar, &pins, |_| true).get(n).map(|t| (a.taskbar.hwnd, t.hit))).flatten() else { return };
     tile_menu(dock, hit);
 }
@@ -1356,7 +1399,7 @@ fn tile_menu(dock: HWND, hit: Hit) {
     let Some(tile) = tile_rect(dock, hit) else { return };
     super::screens::anchor_at(dock, tile, true);
     let anchor = super::screens::panel_anchor(&[]);
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
     let Some((key, pinned, window, windows, name, logo)) = with_app(|a| {
         let tb = &a.taskbar;
@@ -1371,8 +1414,8 @@ fn tile_menu(dock: HWND, hit: Hit) {
             _ => String::new(),
         };
         let logo = match &tile.task {
-            Some(t) => tb.pics.get(&(t.hwnd.0 as isize)).copied().flatten(),
-            None => key.as_ref().and_then(|k| tb.pin_pics.get(k).copied().flatten()),
+            Some(t) => tb.pics.get(&(t.hwnd.0 as isize)).cloned().flatten(),
+            None => key.as_ref().and_then(|k| tb.pin_pics.get(k).cloned().flatten()),
         };
         Some((key, tile.pin.is_some(), tile.task.clone(), tile.windows.clone(), name, logo))
     })
@@ -1547,9 +1590,9 @@ fn on_tick() {
     if N.load(std::sync::atomic::Ordering::Relaxed) % 60 == 59 {
         super::update::tick();
     }
-    // The file edited by hand (Settings applies its own changes at once): every other second, as asking the disk is the
-    // dearest thing done here while idle.
-    if N.load(std::sync::atomic::Ordering::Relaxed) % 2 == 1 {
+    // The file edited by hand (Settings applies its own changes at once). Windows says when; else every other second, as
+    // asking the disk is the dearest thing done here while idle.
+    if N.load(std::sync::atomic::Ordering::Relaxed) % if super::following(super::Kept::Settings) { 60 } else { 2 } == 1 {
         super::watch_config();
     }
     super::beside_work_area();
@@ -1603,7 +1646,13 @@ fn battery_changed() {
 /// The tray's icons changed: whatever shows them (the bar, the dock, the arrow's panel) draws again.
 pub fn tray_changed() {
     let on_dock = super::config::get().zone_of("tray").is_some_and(|z| z > 2);
+    let seen = tray::MODEL.with(|m| m.borrow().seen());
     with_app(|a| {
+        // Many programs send their tip every second.
+        if a.topbar.tray_seen == seen {
+            return;
+        }
+        a.topbar.tray_seen = seen;
         gdi::invalidate(a.topbar.hwnd);
         if on_dock {
             gdi::invalidate(a.taskbar.hwnd);
@@ -1623,23 +1672,36 @@ fn on_mail() {
             continue;
         }
         match m {
-            Mail::Index(entries) => {
-                crate::log!("search index ready: {} entries", entries.len());
-                with_app(|a| a.index = entries);
+            Mail::Index(news) => {
+                let (first, files) = with_app(|a| {
+                    let first = a.index.is_empty();
+                    if let Some(x) = news.apps {
+                        a.index = x;
+                    }
+                    if let Some(x) = news.files {
+                        a.files = x;
+                    }
+                    (first, a.files.iter().map(|f| f.len()).sum::<usize>())
+                })
+                .unwrap_or_default();
+                crate::log!("search index {}: {} apps, {files} files", if first { "ready" } else { "read again" }, with_app(|a| a.index.len()).unwrap_or(0));
                 super::idle::trim_soon();
-                super::launcher::requery();
+                super::launcher::index_changed(first);
                 // The pictures search shows first are fetched now, not when it opens.
                 with_app(|a| super::launcher::fetch_pictures(a));
                 super::warm::settle();
             }
-            Mail::Quick(snap) => {
+            Mail::Quick(mut snap) => {
                 with_app(|a| {
-                    a.taskbar.brightness = snap.brightness.or(a.taskbar.brightness);
+                    snap.brightness = snap.brightness.or(a.taskbar.brightness);
+                    let new = a.quick.snapshot.as_ref() != Some(&snap) || a.taskbar.status.as_ref() != Some(&snap);
+                    a.taskbar.brightness = snap.brightness;
                     a.quick.snapshot = Some(snap.clone());
                     a.taskbar.status = Some(snap);
-                    gdi::invalidate(a.topbar.hwnd);
-                    gdi::invalidate(a.taskbar.hwnd);
-                    gdi::invalidate(a.quick.hwnd);
+                    // Read twice a minute; hardly ever different.
+                    if new {
+                        super::quick::redraw(a);
+                    }
                 });
                 super::quick::check_airplane();
             }
@@ -1662,7 +1724,7 @@ fn on_mail() {
 /// A tile dropped in front of another (none: at the end). A pinned app's tile moves its pin among the pins; another
 /// window moves among the windows.
 fn move_tile(h: Hit, before: Option<Hit>) {
-    let pins = super::config::get().dock_pinned;
+    let pins = super::config::get().dock_pinned.clone();
     let pin_of_hit = |a: &App, h: Hit| -> Option<usize> {
         match h {
             Hit::Pin(i) => Some(i),
@@ -1716,6 +1778,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
     let (x, y) = util::lparam_point(lparam);
     match msg {
         WM_LBUTTONDOWN => {
+            super::tips::close();
             let hit = hit_at(hwnd, x, y);
             let p = along(x, y);
             with_app(|a| {
@@ -1747,6 +1810,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             gdi::invalidate(hwnd);
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
+            super::tips::close();
             unsafe {
                 let _ = ReleaseCapture();
             }
@@ -1849,6 +1913,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                     _ => None,
                 });
                 track_leave(hwnd);
+                super::tips::hover(hit.and_then(|h| tip(hwnd, h)));
             }
         }
         _ => {
@@ -1860,17 +1925,44 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 }
             });
             super::peek::hover(None);
+            super::tips::hover(None);
             gdi::invalidate(hwnd);
         }
     }
     LRESULT(0)
 }
 
+/// What resting on this says: a pinned app that is not running, the start button, an item at the dock's ends. An open app has
+/// its preview (its name alone where previews are off).
+fn tip(dock: HWND, hit: Hit) -> Option<super::tips::Tip> {
+    let r = tile_rect(dock, hit)?;
+    let c = super::config::get();
+    let (text, command) = with_app(|a| {
+        // Win+1 to Win+9 go by the main dock's order.
+        let nth = || {
+            let n = tiles(&a.taskbar, &c.dock_pinned, |_| true).iter().position(|t| t.is(hit) || t.hit == hit)?;
+            super::commands::find(&format!("app-{}", n + 1)).map(|c| c.id)
+        };
+        Some(match hit {
+            Hit::Search => ("Search".to_string(), "search"),
+            Hit::Shelf => ("Shelf".to_string(), "shelf"),
+            Hit::Item(x) => super::topbar::say(a, x),
+            Hit::Pin(i) => (super::pins::name(c.dock_pinned.get(i)?, &a.index), nth().unwrap_or("")),
+            Hit::Task(_) if c.dock_previews => return None,
+            Hit::Task(h) => {
+                let t = a.taskbar.tasks.iter().find(|t| t.hwnd == h)?;
+                let id = a.taskbar.app_ids.get(&(h.0 as isize)).cloned().flatten();
+                let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &super::pins::own_exe());
+                (key.map(|k| super::pins::name(&k, &a.index)).unwrap_or_else(|| t.title.clone()), nth().unwrap_or(""))
+            }
+        })
+    })
+    .flatten()?;
+    Some(super::tips::Tip { text, command, at: super::screens::anchor_of(dock, r, true) })
+}
+
 fn track_leave(hwnd: HWND) {
-    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-    unsafe {
-        let _ = TrackMouseEvent(&mut tme);
-    }
+    super::tips::track_leave(hwnd);
 }
 
 /// Another screen's dock: it draws with the main one and answers the pointer; everything else is the main one's.
@@ -1977,13 +2069,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let show = with_app(|a| {
                 let changed = a.taskbar.volume != Some(v);
                 a.taskbar.volume = Some(v);
-                gdi::invalidate(a.topbar.hwnd);
-                gdi::invalidate(a.quick.hwnd);
+                if changed {
+                    super::quick::redraw(a);
+                }
                 changed && (a.opts.osd || a.mode == sys::mode::Mode::Shell)
             });
             if show == Some(true) {
                 super::island::level(super::island::Level::Volume, if v.muted { None } else { Some(v.level) });
             }
+            LRESULT(0)
+        }
+        super::WM_HULL_OUTPUT => {
+            super::output_changed();
             LRESULT(0)
         }
         super::WM_HULL_BRIGHTNESS => {
@@ -2010,6 +2107,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        // Unlocked, or this session is on the screen again: keys were let go of unheard.
+        WM_WTSSESSION_CHANGE => {
+            if matches!(wparam.0 as u32, WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) {
+                sys::keys::check_held();
+            }
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
                 battery_changed();
@@ -2026,8 +2130,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         let _ = SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
                     }
                     on_tick();
-                    let c = super::config::get();
-                    let _ = c;
+                    // What came in the dark waits in the panel: a night's worth of banners is no way to be greeted.
+                    with_app(|a| a.notif.first_poll = true);
+                    super::notif::look_now();
                     with_app(super::autohide::configure);
                     super::redraw_all();
                 }
@@ -2122,6 +2227,15 @@ mod gesture_tests {
         assert_eq!(latest(&[w(1), w(2), w(3)], &[w(9), w(3), w(1)]), Some(w(3)));
         assert_eq!(latest(&[w(1), w(2)], &[]), Some(w(1)));
         assert_eq!(latest(&[], &[w(1)]), None);
+    }
+
+    #[test]
+    fn a_new_title_does_not_redraw_the_dock() {
+        let t = |n: usize, title: &str, minimized| Task { hwnd: HWND(n as *mut _), title: title.into(), pid: 1, exe: None, minimized };
+        let was = [t(1, "Song one", false), t(2, "Mail", false)];
+        assert!(same_tiles(&was, &[t(1, "Song two", false), t(2, "Mail (1)", false)]));
+        assert!(!same_tiles(&was, &[t(1, "Song one", true), t(2, "Mail", false)]));
+        assert!(!same_tiles(&was, &was[..1]) && !same_tiles(&was, &[t(2, "Mail", false), t(1, "Song one", false)]));
     }
 
     #[test]
