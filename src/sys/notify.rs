@@ -50,18 +50,18 @@ pub fn list() -> windows::core::Result<Vec<Toast>> {
     let mut out = Vec::new();
     for n in items {
         let id = n.Id().unwrap_or(0);
-        let when = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
+        let when = n.CreationTime().map(|t| t.ticks()).unwrap_or(0);
         let info = n.AppInfo().ok();
-        let app = info.as_ref().and_then(|a| a.DisplayInfo().ok()).and_then(|d| d.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default();
+        let app = info.as_ref().and_then(|a| a.DisplayInfo().ok()).and_then(|d| d.DisplayName().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
         let logo = info.as_ref().and_then(logo_of);
-        let app_id = info.as_ref().and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default();
+        let app_id = info.as_ref().and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
         let mut texts: Vec<String> = Vec::new();
         if let Ok(visual) = n.Notification().and_then(|t| t.Visual()) {
             if let Ok(binding) = visual.GetBinding(&KnownNotificationBindings::ToastGeneric()?) {
                 if let Ok(elems) = binding.GetTextElements() {
                     for e in elems {
                         if let Ok(t) = e.Text() {
-                            texts.push(t.to_string());
+                            texts.push(t.to_string_lossy());
                         }
                     }
                 }
@@ -81,7 +81,7 @@ thread_local! {
 }
 
 fn logo_of(info: &windows::ApplicationModel::AppInfo) -> Option<std::sync::Arc<super::image::Image>> {
-    let key = info.AppUserModelId().map(|s| s.to_string()).unwrap_or_default();
+    let key = info.AppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
     if let Some(l) = LOGOS.with(|m| m.borrow().get(&key).cloned()) {
         return l;
     }

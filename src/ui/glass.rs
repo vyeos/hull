@@ -142,12 +142,12 @@ impl Glass {
         for (s, g) in p.shapes.iter().zip(grounds) {
             // Under the panel's border, not past it.
             let g = Ground { x: g.x + 0.5, y: g.y + 0.5, w: (g.w - 1.0).max(0.0), h: (g.h - 1.0).max(0.0), r: g.r };
-            let size = Vector2 { X: g.w, Y: g.h };
-            s.visual.SetOffset(Vector3 { X: g.x, Y: g.y, Z: 0.0 })?;
+            let size = Vector2 { x: g.w, y: g.h };
+            s.visual.SetOffset(Vector3 { x: g.x, y: g.y, z: 0.0 })?;
             s.visual.SetSize(size)?;
             s.geometry.SetSize(size)?;
             let r = g.r.min(g.w.min(g.h) / 2.0).max(0.0);
-            s.geometry.SetCornerRadius(Vector2 { X: r, Y: r })?;
+            s.geometry.SetCornerRadius(Vector2 { x: r, y: r })?;
         }
         p.drawn = grounds.to_vec();
         Ok(())

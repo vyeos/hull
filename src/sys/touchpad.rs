@@ -347,7 +347,7 @@ fn describe(dev: HANDLE) -> Option<Pad> {
         let (mut along, mut down) = (0.0f32, 0.0f32);
         let pitch = |v: &HIDP_VALUE_CAPS| (v.PhysicalMax - v.PhysicalMin) as f32 / (v.LogicalMax - v.LogicalMin).max(1) as f32;
         for v in &vals[..k as usize] {
-            let u = if v.IsRange { v.Anonymous.Range.UsageMin } else { v.Anonymous.NotRange.Usage };
+            let u = if v.IsRange != 0 { v.Anonymous.Range.UsageMin } else { v.Anonymous.NotRange.Usage };
             if v.UsagePage == 0x01 && u == 0x30 && v.LinkCollection != 0 {
                 fingers.push(v.LinkCollection);
                 width = width.max(v.LogicalMax as f32);

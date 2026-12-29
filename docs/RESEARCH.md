@@ -273,7 +273,7 @@ the safe assumption.
 
 ## Stack
 
-- Rust 2024, `windows` 0.62 (the same version as Volt), `windows-core`, and no UI framework. Every part was first proven
+- Rust 2024, `windows` 0.101, `windows-core`, and no UI framework. Every part was first proven
   with plain Win32 + GDI; the Studio design (11 Dec 2026) then replaced the drawing, not the windows' logic.
 - Drawing (`src/ui/draw.rs`): each Hull window except the desktop is a layered window (`WS_EX_LAYERED`). Direct2D draws
   into a 32-bit premultiplied DIB through an `ID2D1DCRenderTarget`, and `UpdateLayeredWindow` hands the picture to

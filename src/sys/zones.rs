@@ -70,7 +70,7 @@ fn in_world(c: &Calendar, t: i64) -> Option<i64> {
     c.SetMinute((r % 60) as i32).ok()?;
     c.SetSecond(0).ok()?;
     // 100-ns ticks since 1601.
-    Some(c.GetDateTime().ok()?.UniversalTime.div_euclid(600_000_000) - 11_644_473_600 / 60)
+    Some(c.GetDateTime().ok()?.ticks().div_euclid(600_000_000) - 11_644_473_600 / 60)
 }
 
 impl Zones {

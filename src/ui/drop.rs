@@ -22,22 +22,27 @@ const RAISE_MS: u128 = 600;
 
 #[implement(IDropTarget)]
 struct Target {
-    dock: HWND,
+    /// The dock's `HWND`, as a number: the object may hold nothing that belongs to one thread.
+    dock: isize,
+}
+
+// What is dragged over the dock. There is one drag at a time, and OLE calls a target on the thread that registered it.
+thread_local! {
     /// The tile under what is dragged, and since when.
-    over: Cell<Option<(Hit, Instant, bool)>>,
+    static OVER: Cell<Option<(Hit, Instant, bool)>> = const { Cell::new(None) };
     /// Files are dragged (an app can open them), not something else.
-    files: Cell<bool>,
+    static FILES: Cell<bool> = const { Cell::new(false) };
     /// It can wait on the shelf.
-    shelf: Cell<bool>,
+    static SHELF: Cell<bool> = const { Cell::new(false) };
     /// What draws the picture of the dragged thing while it is over the dock.
-    helper: RefCell<Option<IDropTargetHelper>>,
+    static HELPER: RefCell<Option<IDropTargetHelper>> = const { RefCell::new(None) };
 }
 
 /// Makes the dock a place to drop files (call once on the UI thread).
 pub fn register(dock: HWND) {
     unsafe {
         let _ = OleInitialize(None);
-        let t: IDropTarget = Target { dock, over: Cell::new(None), files: Cell::new(false), shelf: Cell::new(false), helper: RefCell::new(None) }.into();
+        let t: IDropTarget = Target { dock: dock.0 as isize }.into();
         match RegisterDragDrop(dock, &t) {
             Ok(()) => crate::log!("dock: files can be dropped on its tiles"),
             Err(e) => crate::log!("dock: file drops not available: {e}"),
@@ -46,20 +51,24 @@ pub fn register(dock: HWND) {
 }
 
 impl Target {
+    fn dock(&self) -> HWND {
+        HWND(self.dock as _)
+    }
+
     /// The app tile (a window's or a pinned app's) or the shelf under the screen point.
     fn tile_at(&self, pt: &POINTL) -> Option<Hit> {
         let mut p = POINT { x: pt.x, y: pt.y };
         unsafe {
-            let _ = ScreenToClient(self.dock, &mut p);
+            let _ = ScreenToClient(self.dock(), &mut p);
         }
-        super::taskbar::drop_at(self.dock, p.x, p.y).filter(|t| *t != Hit::Shelf || self.shelf.get())
+        super::taskbar::drop_at(self.dock(), p.x, p.y).filter(|t| *t != Hit::Shelf || SHELF.get())
     }
 
     /// What a drop on a tile would do, from what the program allows.
     fn effect(&self, tile: Option<Hit>, allowed: DROPEFFECT) -> DROPEFFECT {
         match tile {
             Some(Hit::Shelf) => files::answer(allowed),
-            Some(_) if self.files.get() => DROPEFFECT_COPY,
+            Some(_) if FILES.get() => DROPEFFECT_COPY,
             // A picture or a text is for the window, not for its tile: that comes forward to take it.
             _ => DROPEFFECT_NONE,
         }
@@ -68,7 +77,7 @@ impl Target {
     fn over(&self, pt: &POINTL) -> Option<Hit> {
         let tile = self.tile_at(pt);
         let now = Instant::now();
-        let next = match (self.over.get(), tile) {
+        let next = match (OVER.get(), tile) {
             (Some((h, since, raised)), Some(t)) if h == t => {
                 let raise = !raised && since.elapsed().as_millis() >= RAISE_MS;
                 if let (true, Hit::Task(w)) = (raise, t) {
@@ -79,26 +88,26 @@ impl Target {
             (_, Some(t)) => Some((t, now, false)),
             _ => None,
         };
-        self.over.set(next);
-        super::taskbar::drop_hover(self.dock, tile);
+        OVER.set(next);
+        super::taskbar::drop_hover(self.dock(), tile);
         tile
     }
 
     fn gone(&self) {
-        self.over.set(None);
-        super::taskbar::drop_hover(self.dock, None);
+        OVER.set(None);
+        super::taskbar::drop_hover(self.dock(), None);
     }
 }
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let d = data.as_ref();
-        self.files.set(d.is_some_and(files::has_files));
+        FILES.set(d.is_some_and(files::has_files));
         // What comes from the shelf does not go back on it: let go there, it just stays.
-        self.shelf.set(super::shelf::on() && !super::shelf::dragging_out() && d.is_some_and(files::can_take));
-        self.over.set(None);
+        SHELF.set(super::shelf::on() && !super::shelf::dragging_out() && d.is_some_and(files::can_take));
+        OVER.set(None);
         super::autohide::wake();
-        if self.shelf.get() {
+        if SHELF.get() {
             super::shelf::offer();
         }
         let tile = self.over(pt);
@@ -106,16 +115,16 @@ impl IDropTarget_Impl for Target_Impl {
             *effect = self.effect(tile, *effect);
             let h: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
             if let (Some(h), Some(d)) = (&h, d) {
-                let _ = h.DragEnter(self.dock, d, &POINT { x: pt.x, y: pt.y }, *effect);
+                let _ = h.DragEnter(self.dock(), d, &POINT { x: pt.x, y: pt.y }, *effect);
             }
-            *self.helper.borrow_mut() = h;
+            HELPER.set(h);
         }
         Ok(())
     }
 
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let tile = self.over(pt);
-        let helper = self.helper.borrow().clone();
+        let helper = HELPER.with_borrow(Clone::clone);
         unsafe {
             *effect = self.effect(tile, *effect);
             if let Some(h) = helper {
@@ -127,7 +136,7 @@ impl IDropTarget_Impl for Target_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         self.gone();
-        if let Some(h) = self.helper.take() {
+        if let Some(h) = HELPER.take() {
             unsafe {
                 let _ = h.DragLeave();
             }
@@ -144,7 +153,7 @@ impl IDropTarget_Impl for Target_Impl {
             *effect = DROPEFFECT_NONE;
         }
         let Some(d) = data.as_ref() else { return Ok(()) };
-        if let Some(h) = self.helper.take() {
+        if let Some(h) = HELPER.take() {
             unsafe {
                 let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, would);
             }

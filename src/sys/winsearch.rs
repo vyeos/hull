@@ -29,7 +29,7 @@ fn on_disk(root: &str, ask: &str, most: u32) -> windows::core::Result<Vec<String
     o.SetApplicationSearchFilter(&HSTRING::from(ask))?;
     let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(root))?.join()?;
     let files = folder.CreateFileQueryWithOptions(&o)?.GetFilesAsync(0, most)?.join()?;
-    Ok(files.into_iter().filter_map(|f| f.Path().ok()).map(|p| p.to_string()).collect())
+    Ok(files.into_iter().filter_map(|f| f.Path().ok()).map(|p| p.to_string_lossy()).collect())
 }
 
 /// Files whose names have every word of `q`, at most `most` of them, on every disk inside the PC.

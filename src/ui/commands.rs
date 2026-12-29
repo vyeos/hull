@@ -200,7 +200,7 @@ pub fn run(id: &str) -> bool {
         "quit" => super::quit(),
         "power-menu" => super::power_menu::toggle_at_start(),
         "sleep" => unsafe {
-            let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
+            let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
         },
         id if id.starts_with("app-") => super::taskbar::activate_nth(id[4..].parse::<usize>().unwrap_or(1).saturating_sub(1)),
         // The rest are the control centre's own controls.

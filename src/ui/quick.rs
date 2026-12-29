@@ -1560,7 +1560,7 @@ pub fn act(which: Act) {
         Act::Sleep => {
             close(false);
             unsafe {
-                let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
+                let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
             }
         }
         Act::SignOut | Act::Restart | Act::ShutDown => {

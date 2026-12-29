@@ -81,7 +81,7 @@ pub const SESSION: [(Item, &str, char); 5] =
 
 /// The second panel's rows (no Hibernate where it is off).
 fn session() -> Vec<(Item, &'static str, char)> {
-    let hibernate = unsafe { windows::Win32::System::Power::IsPwrHibernateAllowed() };
+    let hibernate = unsafe { windows::Win32::System::Power::IsPwrHibernateAllowed() } != 0;
     SESSION.into_iter().filter(|i| i.0 != Item::Hibernate || hibernate).collect()
 }
 
@@ -290,7 +290,7 @@ fn run(row: Row) {
         Item::Mobility => tool("mblctr.exe", None, None),
         Item::Sleep | Item::Hibernate => {
             unsafe {
-                let _ = windows::Win32::System::Power::SetSuspendState(item == Item::Hibernate, false, false);
+                let _ = windows::Win32::System::Power::SetSuspendState((item == Item::Hibernate).into(), 0, 0);
             }
             Ok(())
         }

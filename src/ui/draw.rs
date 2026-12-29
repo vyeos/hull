@@ -379,7 +379,7 @@ fn make_res() -> windows::core::Result<Res> {
             },
             None,
         )?;
-        crate::log!("draw: fonts {} / {}", ui, mono);
+        crate::log!("draw: fonts {} / {}", ui.display(), mono.display());
         Ok(Res { d2d, dw, wic, ui: RefCell::new(ui), mono: RefCell::new(mono), own, font_gen: std::cell::Cell::new(FONT_GEN.load(std::sync::atomic::Ordering::Relaxed)), formats: RefCell::new(HashMap::new()), tabular, icons: RefCell::new(HashMap::new()), round })
     }
 }
@@ -516,7 +516,7 @@ fn format(t: &Text) -> Option<IDWriteTextFormat> {
         };
         let f = r
             .dw
-            .CreateTextFormat(&family, home(&r.own, &family.to_string()).as_ref(), DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us"))
+            .CreateTextFormat(&family, home(&r.own, &family.to_string_lossy()).as_ref(), DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("en-us"))
             .ok()?;
         let _ = f.SetTextAlignment(match t.align {
             1 => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -776,7 +776,7 @@ fn build_path(d: &str, filled: bool) -> Option<ID2D1PathGeometry> {
             let mut open = false;
             let mut cmd = 'M';
             let begin = if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW };
-            let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
+            let v = |x: f32, y: f32| Vector2 { x, y };
             loop {
                 let Some(t) = toks.peek().cloned() else { break };
                 if let Tok::Cmd(c) = t {
@@ -1529,12 +1529,12 @@ impl Canvas<'_> {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, c: Color) {
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: r, radiusY: r };
         unsafe { self.rt.FillEllipse(&e, self.paint(c)) }
     }
 
     pub fn circle_line(&mut self, cx: f32, cy: f32, r: f32, c: Color, width: f32) {
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: r, radiusY: r };
         unsafe { self.rt.DrawEllipse(&e, self.paint(c), width, None::<&ID2D1StrokeStyle>) }
     }
 
@@ -1664,7 +1664,7 @@ impl Canvas<'_> {
                 let mut m = Matrix3x2::default();
                 self.rt.GetTransform(&mut m);
                 let k = self.px;
-                self.grounds.push(Ground { x: (x * m.M11 + m.M31) * k, y: (y * m.M22 + m.M32) * k, w: w * m.M11 * k, h: h * m.M22 * k, r: corner(w, h, r) * m.M11 * k });
+                self.grounds.push(Ground { x: (x * m.m11 + m.m31) * k, y: (y * m.m22 + m.m32) * k, w: w * m.m11 * k, h: h * m.m22 * k, r: corner(w, h, r) * m.m11 * k });
             }
         }
     }
@@ -1721,8 +1721,8 @@ impl Canvas<'_> {
             unsafe {
                 let g = res().d2d.CreatePathGeometry()?;
                 let s = g.Open()?;
-                s.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_FILLED);
-                s.AddLines(&p[1..].iter().map(|p| Vector2 { X: p.0, Y: p.1 }).collect::<Vec<_>>());
+                s.BeginFigure(Vector2 { x, y }, D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLines(&p[1..].iter().map(|p| Vector2 { x: p.0, y: p.1 }).collect::<Vec<_>>());
                 s.EndFigure(D2D1_FIGURE_END_CLOSED);
                 s.Close()?;
                 self.brush.SetColor(&c.d2d());
@@ -1744,7 +1744,7 @@ impl Canvas<'_> {
         }
         let Some(l) = layout(s, t, w, h) else { return };
         unsafe {
-            self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &l, self.paint(t.color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            self.rt.DrawTextLayout(Vector2 { x, y }, &l, self.paint(t.color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 
@@ -1772,7 +1772,7 @@ impl Canvas<'_> {
         for r in &b.marks {
             self.mark(R::new(x + r.x, y + r.y, r.w, r.h));
         }
-        unsafe { self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &b.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        unsafe { self.rt.DrawTextLayout(Vector2 { x, y }, &b.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NONE) };
     }
 
     /// An icon from [`icon`], `size` DIPs square, centred on `(cx, cy)`.
@@ -1781,7 +1781,7 @@ impl Canvas<'_> {
         unsafe {
             let mut before = Matrix3x2::default();
             self.rt.GetTransform(&mut before);
-            let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: cx - size / 2.0, M32: cy - size / 2.0 } * before;
+            let m = Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: cx - size / 2.0, m32: cy - size / 2.0 } * before;
             self.rt.SetTransform(&m);
             for (g, filled) in icon_geometry(id) {
                 if filled {
@@ -1845,7 +1845,7 @@ impl Canvas<'_> {
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             if let Ok(l) = r.dw.CreateTextLayout(&wide, &f, w, size * 2.0) {
-                self.rt.DrawTextLayout(Vector2 { X: x, Y: cy - size }, &l, self.paint(col), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                self.rt.DrawTextLayout(Vector2 { x, y: cy - size }, &l, self.paint(col), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
     }
@@ -1930,7 +1930,7 @@ impl Canvas<'_> {
         let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(o, c)| D2D1_GRADIENT_STOP { position: *o, color: c.d2d() }).collect();
         unsafe {
             let coll = self.rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: x0, Y: y0 }, endPoint: Vector2 { X: x1, Y: y1 } };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: x0, y: y0 }, endPoint: Vector2 { x: x1, y: y1 } };
             self.rt.CreateLinearGradientBrush(&props, None, &coll).ok()
         }
     }
@@ -1949,9 +1949,9 @@ impl Canvas<'_> {
             unsafe {
                 let g = res().d2d.CreatePathGeometry()?;
                 let s = g.Open()?;
-                s.BeginFigure(Vector2 { X: cx, Y: cy - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.BeginFigure(Vector2 { x: cx, y: cy - r }, D2D1_FIGURE_BEGIN_HOLLOW);
                 s.AddArc(&D2D1_ARC_SEGMENT {
-                    point: Vector2 { X: cx + r * a.sin(), Y: cy - r * a.cos() },
+                    point: Vector2 { x: cx + r * a.sin(), y: cy - r * a.cos() },
                     size: D2D_SIZE_F { width: r, height: r },
                     rotationAngle: 0.0,
                     sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -1977,8 +1977,8 @@ impl Canvas<'_> {
             unsafe {
                 let g = res().d2d.CreatePathGeometry()?;
                 let s = g.Open()?;
-                s.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_HOLLOW);
-                s.AddLines(&p[1..].iter().map(|p| Vector2 { X: p.0, Y: p.1 }).collect::<Vec<_>>());
+                s.BeginFigure(Vector2 { x, y }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddLines(&p[1..].iter().map(|p| Vector2 { x: p.0, y: p.1 }).collect::<Vec<_>>());
                 s.EndFigure(D2D1_FIGURE_END_OPEN);
                 s.Close()?;
                 self.brush.SetColor(&c.d2d());
@@ -2072,10 +2072,10 @@ impl Canvas<'_> {
                     c.gradient(x, top, x, top + hr, &[(0.0, col.lerp(white, 0.45)), (0.45, col), (1.0, col.lerp(black, 0.4))]),
                 ) {
                     if let Ok(sink) = geo.Open() {
-                        sink.BeginFigure(Vector2 { X: cx - hr, Y: top }, D2D1_FIGURE_BEGIN_FILLED);
-                        sink.AddLine(Vector2 { X: cx + hr, Y: top });
+                        sink.BeginFigure(Vector2 { x: cx - hr, y: top }, D2D1_FIGURE_BEGIN_FILLED);
+                        sink.AddLine(Vector2 { x: cx + hr, y: top });
                         sink.AddArc(&D2D1_ARC_SEGMENT {
-                            point: Vector2 { X: cx - hr, Y: top },
+                            point: Vector2 { x: cx - hr, y: top },
                             size: D2D_SIZE_F { width: hr, height: hr },
                             rotationAngle: 0.0,
                             sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -2151,7 +2151,7 @@ impl Canvas<'_> {
         let (s, c) = deg.to_radians().sin_cos();
         let mut before = Matrix3x2::default();
         unsafe { self.rt.GetTransform(&mut before) };
-        let m = Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: ox - c * ox + s * oy, M32: oy - s * ox - c * oy } * before;
+        let m = Matrix3x2 { m11: c, m12: s, m21: -s, m22: c, m31: ox - c * ox + s * oy, m32: oy - s * ox - c * oy } * before;
         unsafe { self.rt.SetTransform(&m) };
         f(self);
         unsafe { self.rt.SetTransform(&before) };
@@ -2160,7 +2160,7 @@ impl Canvas<'_> {
     pub fn with_transform(&mut self, s: f32, ox: f32, oy: f32, dx: f32, dy: f32, f: impl FnOnce(&mut Canvas)) {
         let mut before = Matrix3x2::default();
         unsafe { self.rt.GetTransform(&mut before) };
-        let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox - ox * s + dx, M32: oy - oy * s + dy } * before;
+        let m = Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: ox - ox * s + dx, m32: oy - oy * s + dy } * before;
         unsafe { self.rt.SetTransform(&m) };
         f(self);
         unsafe { self.rt.SetTransform(&before) };

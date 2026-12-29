@@ -535,7 +535,7 @@ pub fn power(cx: &Cx, a: &[&str]) -> Res {
         }
         Some("sleep") => {
             unsafe {
-                let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
+                let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
             }
             return Ok(());
         }

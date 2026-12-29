@@ -70,7 +70,7 @@ pub struct Network {
 
 pub fn network() -> Option<Network> {
     let p = NetworkInformation::GetInternetConnectionProfile().ok()?;
-    let name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
+    let name = p.ProfileName().map(|s| s.to_string_lossy()).unwrap_or_default();
     let level = p.GetNetworkConnectivityLevel().ok()?;
     let wifi = p.IsWlanConnectionProfile().unwrap_or(false);
     Some(Network { name, internet: level == NetworkConnectivityLevel::InternetAccess, wifi })

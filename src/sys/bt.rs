@@ -62,7 +62,7 @@ fn props() -> windows_collections::IIterable<HSTRING> {
 }
 
 fn read(d: &DeviceInformation) -> Option<Device> {
-    let name = d.Name().ok()?.to_string();
+    let name = d.Name().ok()?.to_string_lossy();
     if name.trim().is_empty() {
         return None;
     }
@@ -73,9 +73,9 @@ fn read(d: &DeviceInformation) -> Option<Device> {
     if let Some(v) = get(PROPS[2]) {
         let _ = v.GetStringArray(&mut cats);
     }
-    let cats: Vec<String> = cats.iter().map(|s| s.to_string()).collect();
+    let cats: Vec<String> = cats.iter().map(|s| s.to_string_lossy()).collect();
     Some(Device {
-        id: d.Id().ok()?.to_string(),
+        id: d.Id().ok()?.to_string_lossy(),
         kind: kind_of(&cats, &name),
         name,
         paired: flag(PROPS[1]),
@@ -191,10 +191,10 @@ pub fn pair(id: &str, ask: impl Fn(String, bool) + Send + Sync + 'static) -> Res
                     if let Ok(mut w) = WAITING.lock() {
                         *w = Some((args.clone(), deferral));
                     }
-                    ask(args.Pin()?.to_string(), false);
+                    ask(args.Pin()?.to_string_lossy(), false);
                 }
                 DevicePairingKinds::DisplayPin => {
-                    ask(args.Pin()?.to_string(), true);
+                    ask(args.Pin()?.to_string_lossy(), true);
                     args.Accept()?;
                 }
                 _ => args.Accept()?,

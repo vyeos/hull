@@ -39,13 +39,13 @@ const TICKS: f64 = 1e7;
 /// Programs tell where they are now and then; between that, it goes on as the clock does.
 fn position(s: &Session, playing: bool) -> Option<(f64, f64)> {
     let t = s.GetTimelineProperties().ok()?;
-    let start = t.StartTime().ok()?.Duration as f64 / TICKS;
-    let len = t.EndTime().ok()?.Duration as f64 / TICKS - start;
-    let told = t.Position().ok()?.Duration as f64 / TICKS - start;
+    let start = t.StartTime().ok()?.duration as f64 / TICKS;
+    let len = t.EndTime().ok()?.duration as f64 / TICKS - start;
+    let told = t.Position().ok()?.duration as f64 / TICKS - start;
     let since = if playing {
         // Since 1601, as every file time.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() + 11_644_473_600.0;
-        (now - t.LastUpdatedTime().ok()?.UniversalTime as f64 / TICKS).max(0.0)
+        (now - t.LastUpdatedTime().ok()?.ticks() as f64 / TICKS).max(0.0)
     } else {
         0.0
     };
@@ -115,11 +115,11 @@ pub fn now() -> Option<Now> {
     let m = Manager::RequestAsync().ok()?.join().ok()?;
     let s = m.GetCurrentSession().ok()?;
     let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-    let title = props.Title().map(|t| t.to_string()).unwrap_or_default();
+    let title = props.Title().map(|t| t.to_string_lossy()).unwrap_or_default();
     if title.is_empty() {
         return None;
     }
-    let artist = props.Artist().map(|t| t.to_string()).unwrap_or_default();
+    let artist = props.Artist().map(|t| t.to_string_lossy()).unwrap_or_default();
     let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|p| p == Status::Playing).unwrap_or(false);
     Some(Now { title, artist, playing, at: position(&s, playing) })
 }
@@ -140,7 +140,7 @@ pub fn send(cmd: Cmd) -> bool {
             Cmd::Next => s.TrySkipNextAsync()?,
             Cmd::Prev => s.TrySkipPreviousAsync()?,
             Cmd::Seek(at) => {
-                let start = s.GetTimelineProperties()?.StartTime()?.Duration;
+                let start = s.GetTimelineProperties()?.StartTime()?.duration;
                 s.TryChangePlaybackPositionAsync(start + (at * TICKS) as i64)?
             }
         };
