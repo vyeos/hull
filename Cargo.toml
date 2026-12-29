@@ -1,6 +1,6 @@
 [package]
 name = "hull"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 default-run = "hull"
 description = "A Windows shell in Rust: dock, top bar, search, control centre, notifications"
