@@ -879,8 +879,9 @@ fn render_view(a: &mut App, vi: usize) {
         Some(Hit::Item(x)) => Some(x),
         _ => None,
     };
-    let (dh, dp) = (item(a.taskbar.views[vi].hover), item(a.taskbar.views[vi].pressed));
-    let mut ictx = super::topbar::item_ctx(a, dh, dp, true);
+    let (dh, dp, monitor) = (item(a.taskbar.views[vi].hover), item(a.taskbar.views[vi].pressed), a.taskbar.views[vi].monitor);
+    let mut ictx = super::topbar::item_ctx(a, dh, dp, true, &monitor);
+    let desks_moving = cfg.zone_of("desktops").is_some_and(|z| z > 2) && a.topbar.desks_moving();
     let target = super::itemdrag::target();
     let shelf = super::shelf::tile(a);
     let tb = &mut a.taskbar;
@@ -969,7 +970,7 @@ fn render_view(a: &mut App, vi: usize) {
         v.mag.to(if on { 1.0 } else { 0.0 }, if on { 140 } else { 220 }, Curve::Out);
     }
     let mag = v.mag.value();
-    let mut moving = reveal_moving || !v.mag.done();
+    let mut moving = reveal_moving || desks_moving || !v.mag.done();
     // The pointer stays where it last was while magnification eases out.
     if let Some(x) = v.mouse_x {
         v.last_x = x;
@@ -1742,6 +1743,7 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
             });
             super::opening::look(None);
             super::topbar::refresh();
+            super::topbar::look_for_workspaces();
             super::fullscreen_check();
             // The window in front may have been minimized, or come back: its tile goes or returns now, not at the next
             // fallback refresh.
@@ -1754,6 +1756,7 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
         HSHELL_WINDOWCREATED => {
             refresh_tasks_soon();
             super::opening::look(None);
+            super::topbar::look_for_workspaces();
         }
         HSHELL_FLASH => {
             refresh_tasks_soon();
@@ -2291,6 +2294,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         super::WM_HULL_TRAY => {
             tray_changed();
+            // A new icon: a program started. GlazeWM has one, and says it no other way.
+            thread_local! {
+                static ICONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+            }
+            let icons = tray::MODEL.with(|m| m.borrow().icons.len());
+            if ICONS.replace(icons) < icons {
+                super::topbar::look_for_workspaces();
+            }
             // Balloons programs asked for become Hull banners.
             let balloons: Vec<tray::Balloon> = tray::MODEL.with(|m| std::mem::take(&mut m.borrow_mut().balloons));
             for b in balloons {

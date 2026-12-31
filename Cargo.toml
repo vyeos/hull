@@ -25,6 +25,8 @@ windows = { version = "0.101", features = [
     "Win32_NetworkManagement_IpHelper",
     # Updates: asking GitHub, and the checksum of what comes.
     "Win32_Networking_WinHttp",
+    # Asking komorebi for its workspaces.
+    "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
     # Starting at sign-in: a task, and whose it is.
     "Win32_System_TaskScheduler",

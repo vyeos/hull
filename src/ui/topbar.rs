@@ -23,6 +23,7 @@ use super::config::{BarForm, Edge, Size};
 use super::extras::{self, Tell};
 use super::screens::Anchor;
 use super::{App, config, gdi, with_app};
+use crate::sys::workspaces::{self, Go, Screen, Space};
 use crate::sys::{self, picture::Picture, status::Battery, tray};
 use crate::util;
 
@@ -114,7 +115,8 @@ pub fn height() -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
-    Desk(usize),
+    /// A workspace: its screen's place (`Topbar::spaces`) and its key.
+    Desk(usize, u64),
     Tray(usize),
     More,
     Awake,
@@ -152,7 +154,7 @@ fn ctl_id(name: &str) -> Option<&'static str> {
 /// The item a hit belongs to (what is dragged when it is pressed and moved).
 pub fn item_of(hit: Hit) -> Option<&'static str> {
     Some(match hit {
-        Hit::Desk(_) => "desktops",
+        Hit::Desk(..) => "desktops",
         Hit::Clock => {
             if config::get().zone_of("clock").is_some() { "clock" } else { "island" }
         }
@@ -262,8 +264,12 @@ pub struct Topbar {
     pub views: Vec<BarView>,
     /// How many of them were drawn since they slid away (None: they are out). None makes them be drawn again.
     pub away: Option<usize>,
+    /// Windows' desktops: how many, and which one shows.
     pub desks: (usize, usize),
-    desk_x: Tween,
+    /// What the desktops item shows, a screen each.
+    pub spaces: Vec<Screen>,
+    /// Where the highlight is among what shows, on each of those screens.
+    desk_x: Vec<Tween>,
     /// The tray arrow: 0 pointing down (closed), 1 up (open).
     arrow: Tween,
     pub title: String,
@@ -308,6 +314,33 @@ struct Flyout {
 }
 
 impl Topbar {
+    /// Takes what the desktops item is to show; the highlight goes there. Whether anything changed.
+    fn show_spaces(&mut self, spaces: Vec<Screen>, cfg: &config::Config) -> bool {
+        // Which of what shows is the one in view, on each screen.
+        let at = |s: &Screen| workspaces::shown(&s.spaces, cfg.spaces_empty, 0).iter().position(|i| s.spaces[*i].here).unwrap_or(0) as f32;
+        let mut moved = self.spaces != spaces;
+        self.desk_x.resize_with(spaces.len(), || Tween::new(0.0));
+        for (i, (x, s)) in self.desk_x.iter_mut().zip(&spaces).enumerate() {
+            let to = at(s);
+            let was = self.spaces.get(i);
+            if x.target() == to && was.is_some_and(|was| was.at == s.at) {
+                continue;
+            }
+            moved = true;
+            match was {
+                Some(was) if workspaces::slides(was, s) => x.to(to, 260, Curve::InOut),
+                _ => *x = Tween::new(to),
+            }
+        }
+        self.spaces = spaces;
+        moved
+    }
+
+    /// The highlight of the desktops item is on its way.
+    pub fn desks_moving(&self) -> bool {
+        self.desk_x.iter().any(|x| !x.done())
+    }
+
     pub fn create() -> Topbar {
         let class = gdi::register_class("HullTopbar", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
@@ -321,7 +354,8 @@ impl Topbar {
             views: vec![BarView::new(hwnd, gdi::screen())],
             away: None,
             desks: (1, 0),
-            desk_x: Tween::new(0.0),
+            spaces: workspaces::windows(1, 0),
+            desk_x: vec![Tween::new(0.0)],
             arrow: Tween::new(0.0),
             title: String::new(),
             exes: HashMap::new(),
@@ -526,19 +560,28 @@ pub fn refresh() {
         with_app(|a| a.topbar.desks_read = Some(std::time::Instant::now()));
         sys::desktops::read()
     });
+    let cfg = config::get();
+    let spaces = workspaces::read(&cfg.spaces_from).unwrap_or_else(|| workspaces::windows(desks.0, desks.1));
     let fg = sys::tasks::front();
     let title = if super::film::on() || sys::tasks::is_task(fg) && util::window_pid(fg) != std::process::id() { app_name(fg) } else { String::new() };
     with_app(|a| {
         let t = &mut a.topbar;
-        if t.desks != desks || t.title != title {
-            if t.desks.1 != desks.1 {
-                t.desk_x.to(desks.1 as f32, 260, Curve::InOut);
-            }
-            t.desks = desks;
+        t.desks = desks;
+        let moved = t.show_spaces(spaces, &cfg);
+        if moved || t.title != title {
             t.title = title;
             gdi::invalidate(t.hwnd);
         }
+        if moved && cfg.zone_of("desktops").is_some_and(|z| z > 2) {
+            gdi::invalidate(a.taskbar.hwnd);
+        }
     });
+}
+
+/// Looks for a tiling program whose workspaces are to show, if the desktops item is anywhere.
+pub fn look_for_workspaces() {
+    let cfg = config::get();
+    workspaces::nudge(if cfg.zone_of("desktops").is_some() { &cfg.spaces_from } else { "windows" });
 }
 
 /// Windows' list of desktops changed.
@@ -635,7 +678,9 @@ fn tray_icon(i: usize) -> Option<Picture> {
 pub struct Ctx {
     hover: Option<Hit>,
     pressed: Option<Hit>,
-    desks: (usize, usize),
+    /// The screen's workspaces: its place in the list, they, and where the highlight is among those that show.
+    screen: usize,
+    spaces: Vec<Space>,
     dx: f32,
     title: String,
     on_bar: Vec<usize>,
@@ -721,6 +766,16 @@ impl Ctx {
         !self.vertical() && self.size("clock") == Size::Medium
     }
 
+    /// The workspaces that show: their places, their names as written, and where each begins and how long it is.
+    fn desks(&self) -> (Vec<usize>, Vec<String>, Vec<(f32, f32)>) {
+        let shown = workspaces::shown(&self.spaces, self.cfg.spaces_empty, self.squeeze);
+        // A side edge has no room for words.
+        let word = |n: &String| if self.vertical() && n.chars().count() > 2 { n.chars().take(1).collect() } else { n.clone() };
+        let names: Vec<String> = shown.iter().map(|i| word(&self.spaces[*i].name)).collect();
+        let cells = cells(&names, self.vertical(), |n| draw::measure(n, &desk_t(true, theme::text())));
+        (shown, names, cells)
+    }
+
     /// The length of an item that is one icon.
     fn one(&self) -> f32 {
         if self.on_dock { self.half * 2.0 } else { 30.0 }
@@ -733,7 +788,35 @@ impl Ctx {
 }
 
 const GAP: f32 = 4.0;
+/// A workspace's number, and the most a long name gets.
 const CELL: f32 = 24.0;
+const CELL_MOST: f32 = 96.0;
+
+/// Where each workspace begins along the item and how long it is: a number has a `CELL`, a name what it needs. Pure.
+fn cells(names: &[String], vertical: bool, measure: impl Fn(&str) -> f32) -> Vec<(f32, f32)> {
+    let mut at = 0.0;
+    names
+        .iter()
+        .map(|n| {
+            let long = if vertical || n.chars().count() < 2 { CELL } else { (measure(n) + 12.0).clamp(CELL, CELL_MOST) };
+            at += long;
+            (at - long, long)
+        })
+        .collect()
+}
+
+/// The highlight on its way between two workspaces: where it begins and how long it is. Pure.
+fn between(cells: &[(f32, f32)], at: f32) -> (f32, f32) {
+    let Some(last) = cells.len().checked_sub(1) else { return (0.0, 0.0) };
+    let at = at.clamp(0.0, last as f32);
+    let (a, b) = (cells[at as usize], cells[(at as usize + 1).min(last)]);
+    let part = at.fract();
+    (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part)
+}
+
+fn desk_t(on: bool, col: draw::Color) -> Text {
+    Text::new(12.0, col).w(if on { 600 } else { 500 }).num().center()
+}
 /// Between two pills (Islands style) or two groups.
 const RUN_GAP: f32 = 8.0;
 
@@ -996,7 +1079,7 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
     // One that is a picture and a word.
     let worded = |id: &str| if v || cx.size(id) == Size::Small { cx.one() } else { 30.0 + draw::measure(&ctl_word(id, cx), &word_t()).min(LONG) + 10.0 };
     match item {
-        "desktops" => CELL * cx.desks.0.clamp(1, 9) as f32 + 4.0,
+        "desktops" => cx.desks().2.last().map_or(0.0, |(at, long)| at + long + 4.0),
         // Long text has no room on a side edge.
         "app" if !cx.title.is_empty() && !v => draw::measure(&cx.title, &Text::new(12.5, theme::text_2()).w(500)).min(280.0) + 16.0,
         "island" if cx.island.is_empty() => 0.0,
@@ -1087,21 +1170,23 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
     let slot = cx.slot(x, w, cc);
     match item {
         "desktops" => {
-            let n = cx.desks.0.clamp(1, 9);
+            let (shown, names, cells) = cx.desks();
             // As far from its pill's sides as from its end.
             let t = if IN_PILL.with(|p| p.get()) { cx.half * 2.0 - 4.0 } else { (cx.half * 2.0).min(24.0) };
             let dr = if v { R::new(cc - t / 2.0, x, t, w) } else { R::new(x, cc - t / 2.0, w, t) };
             c.rrect(dr.x, dr.y, dr.w, dr.h, t / 2.0, theme::fill());
-            let cell = |i: f32| if v { R::new(dr.x, dr.y + 2.0 + i * CELL, dr.w, CELL) } else { R::new(dr.x + 2.0 + i * CELL, dr.y, CELL, dr.h) };
-            let here = cell(cx.dx);
-            let here = if v { R::new(here.x + 2.0, here.y, t - 4.0, CELL) } else { R::new(here.x, here.y + 2.0, CELL, t - 4.0) };
-            c.rrect(here.x, here.y, here.w, here.h, t / 2.0 - 2.0, theme::fill_sel().alpha(1.4));
-            for i in 0..n {
-                let r = cell(i as f32);
-                let on = i == cx.desks.1;
-                let col = if on { theme::text() } else if cx.hover == Some(Hit::Desk(i)) { theme::text_2() } else { theme::muted() };
-                c.text(&(i + 1).to_string(), r.x, r.y, r.w, r.h, &Text::new(12.0, col).w(if on { 600 } else { 500 }).num().center());
-                hits.push((r, Hit::Desk(i)));
+            let cell = |(at, long): (f32, f32)| if v { R::new(dr.x, dr.y + 2.0 + at, dr.w, long) } else { R::new(dr.x + 2.0 + at, dr.y, long, dr.h) };
+            if shown.iter().any(|i| cx.spaces[*i].here) {
+                let here = cell(between(&cells, cx.dx));
+                let here = if v { R::new(here.x + 2.0, here.y, t - 4.0, here.h) } else { R::new(here.x, here.y + 2.0, here.w, t - 4.0) };
+                c.rrect(here.x, here.y, here.w, here.h, t / 2.0 - 2.0, theme::fill_sel().alpha(1.4));
+            }
+            for ((i, name), at) in shown.into_iter().zip(&names).zip(cells) {
+                let r = cell(at);
+                let (on, hit) = (cx.spaces[i].here, Hit::Desk(cx.screen, cx.spaces[i].key()));
+                let col = if on { theme::text() } else if cx.hover == Some(hit) { theme::text_2() } else { theme::muted() };
+                c.text(name, r.x, r.y, r.w, r.h, &desk_t(on, col));
+                hits.push((r, hit));
             }
         }
         "app" => {
@@ -1360,7 +1445,7 @@ fn render(a: &mut App) {
 
 /// What the items need to draw, read from the app; `hover` and `pressed` are the pointer's on the bar (or dock) drawing
 /// them. Also sorts the tray icons between the bar and its flyout.
-pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: bool) -> Ctx {
+pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: bool, monitor: &RECT) -> Ctx {
     let cfg = config::get();
     let clock = {
         let t = super::film::local_time();
@@ -1372,11 +1457,13 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
     let more = !in_flyout.is_empty();
     a.topbar.flyout.icons = in_flyout;
     let tb = &a.topbar;
+    let screen = workspaces::on_screen(&tb.spaces, (monitor.left, monitor.top));
     Ctx {
         hover,
         pressed,
-        desks: tb.desks,
-        dx: tb.desk_x.value(),
+        screen: screen.unwrap_or(0),
+        spaces: screen.map(|i| tb.spaces[i].spaces.clone()).unwrap_or_default(),
+        dx: screen.and_then(|i| tb.desk_x.get(i)).map_or(0.0, Tween::value),
         title: tb.title.clone(),
         on_bar,
         more,
@@ -1457,12 +1544,12 @@ fn render_view(a: &mut App, vi: usize) {
             a.topbar.arrow.to(want, 340, anim::Curve::Settle);
         }
     }
-    let (hv, pr) = (a.topbar.views[vi].hover, a.topbar.views[vi].pressed);
-    let mut ctx = item_ctx(a, hv, pr, false);
+    let (hv, pr, monitor) = (a.topbar.views[vi].hover, a.topbar.views[vi].pressed, a.topbar.views[vi].monitor);
+    let mut ctx = item_ctx(a, hv, pr, false, &monitor);
     let target = super::itemdrag::target();
     let dragging = super::itemdrag::moving().is_some() || a.topbar.dragging();
     let tb = &a.topbar;
-    let moving = !tb.desk_x.done() || !tb.arrow.done() || reveal_moving;
+    let moving = tb.desks_moving() || !tb.arrow.done() || reveal_moving;
     let edge = cfg.bar_edge;
     let vert = edge.vertical();
     let tb = &mut a.topbar;
@@ -1816,7 +1903,12 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
 pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
     let label = |id: &str| config::BAR_ITEMS.iter().find(|b| b.0 == id).map(|b| b.1.to_string()).unwrap_or_default();
     match hit {
-        Hit::Desk(i) => (format!("Desktop {}", i + 1), ""),
+        Hit::Desk(s, k) => match workspaces::find(&a.topbar.spaces, s, k) {
+            Some(Space { go: Go::Desktop(i), .. }) => (format!("Desktop {}", i + 1), ""),
+            Some(s) if s.name.chars().all(|c| c.is_ascii_digit()) => (format!("Workspace {}", s.name), ""),
+            Some(s) => (s.name.clone(), ""),
+            None => Default::default(),
+        },
         Hit::Tray(i) => (tray_tip(a, i), ""),
         Hit::More => ("Hidden icons".into(), ""),
         Hit::Awake => ("Keep awake".into(), "awake"),
@@ -1880,14 +1972,22 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         Edge::Right => (r.left, cy),
     };
     match hit {
-        Hit::Desk(i) => {
-            let cur = with_app(|a| a.topbar.desks.1).unwrap_or(0);
-            sys::desktops::switch(i as i32 - cur as i32);
-            with_app(|a| {
-                a.topbar.desks.1 = i;
-                a.topbar.desk_x.to(i as f32, 260, Curve::InOut);
-                gdi::invalidate(a.topbar.hwnd);
-            });
+        Hit::Desk(s, k) => {
+            match with_app(|a| workspaces::go_of(&a.topbar.spaces, s, k)).flatten() {
+                Some(Go::Desktop(i)) => {
+                    let cur = with_app(|a| a.topbar.desks.1).unwrap_or(0);
+                    sys::desktops::switch(i as i32 - cur as i32);
+                    with_app(|a| {
+                        a.topbar.desks.1 = i;
+                        let spaces = workspaces::windows(a.topbar.desks.0, i);
+                        a.topbar.show_spaces(spaces, &config::get());
+                        gdi::invalidate(a.topbar.hwnd);
+                    });
+                }
+                // The highlight goes there when the program says that it went.
+                Some(to) => workspaces::go(to),
+                None => {}
+            }
         }
         Hit::Tray(i) => {
             let what = if double { tray::Click::Double } else if right { tray::Click::Right } else { tray::Click::Left };
@@ -2706,6 +2806,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn workspaces_have_the_room_their_names_need() {
+        let wide = |s: &str| s.chars().count() as f32 * 7.0;
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(cells(&s(&["1", "2"]), false, wide), [(0.0, 24.0), (24.0, 24.0)], "a number: as wide as ever");
+        assert_eq!(cells(&s(&["10", "scratchpad", &"x".repeat(80)]), false, wide), [(0.0, 26.0), (26.0, 82.0), (108.0, 96.0)]);
+        assert_eq!(cells(&s(&["web"]), true, wide), [(0.0, 24.0)], "a side edge has no room for words");
+        assert!(cells(&[], false, wide).is_empty());
+    }
+
+    #[test]
+    fn the_highlight_goes_from_one_to_the_next() {
+        assert_eq!(between(&[(0.0, 24.0), (24.0, 82.0)], 0.5), (12.0, 53.0));
+        assert_eq!(between(&[(0.0, 24.0), (24.0, 82.0)], 1.0), (24.0, 82.0));
+        assert_eq!(between(&[(0.0, 24.0)], 3.0), (0.0, 24.0), "the list became shorter");
+        assert_eq!(between(&[], 0.0), (0.0, 0.0));
     }
 
     #[test]

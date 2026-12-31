@@ -347,6 +347,18 @@ the safe assumption.
   (`sys::desktops::carry`). Meanwhile it carries a window property, by which the guard and `hull --restore` find it should
   Hull end. A window shown on all desktops is not hidden: `GetWindowDesktopId` names a desktop for it that is not in
   `VirtualDesktopIDs`.
+- komorebi's workspaces (tried with 0.1.41 on two screens): a line of JSON to its Unix socket,
+  `%LOCALAPPDATA%\komorebi\komorebi.sock`. `AddSubscriberPipe` with the name of a pipe of Hull's has it write
+  `{"event":…,"state":…}` there, one line for each change and one at once; `FocusMonitorWorkspaceNumber` goes to a
+  workspace. It opens the pipe to read and write, so the pipe must be there first and be a two-way one. It writes while
+  the rest of it waits: a pipe nobody reads would stop windows from being arranged. It forgets a pipe that was closed.
+  While paused it takes no request. A `size` there is left, top, width and height. That it starts shows as a change in
+  that folder: the socket is made anew.
+- GlazeWM's workspaces (read in its source, tried only against a stand-in): a WebSocket on `127.0.0.1:6123`. `sub --events …`
+  has it say when something happened, `query monitors` answers what there is, `command focus --workspace=<name>` goes to
+  one. It takes a message apart at white space, so a workspace with a space in its name is gone to by its id:
+  `command focus --container-id=<id>`, then `command wm-redraw`, as the first alone leaves the windows as they were.
+  It says nothing while nothing happens, so Hull takes WinHTTP's time limit for receiving off once it is connected.
 - Now playing: `GlobalSystemMediaTransportControlsSessionManager` on a worker, polled once a second while the control
   centre is open.
 - One UI thread owns every window, the shell hook and the keyboard hook, and runs the message loop. Slow work (search index,

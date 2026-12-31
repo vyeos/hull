@@ -1,5 +1,8 @@
 //! Just enough JSON to write `--json` output, and to read back what the running Hull says about itself.
 
+/// Nothing Hull reads goes deeper; something that does could use up a thread's stack.
+const DEEPEST: usize = 128;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum J {
     Null,
@@ -40,7 +43,7 @@ impl J {
     pub fn parse(s: &str) -> Option<J> {
         let c: Vec<char> = s.chars().collect();
         let mut i = 0;
-        let v = value(&c, &mut i)?;
+        let v = value(&c, &mut i, 0)?;
         skip(&c, &mut i);
         (i == c.len()).then_some(v)
     }
@@ -89,7 +92,11 @@ fn text(c: &[char], i: &mut usize) -> Option<String> {
     }
 }
 
-fn value(c: &[char], i: &mut usize) -> Option<J> {
+/// `deep`: how many lists and objects it is in.
+fn value(c: &[char], i: &mut usize, deep: usize) -> Option<J> {
+    if deep > DEEPEST {
+        return None;
+    }
     skip(c, i);
     match c.get(*i)? {
         '"' => text(c, i).map(J::S),
@@ -113,10 +120,10 @@ fn value(c: &[char], i: &mut usize) -> Option<J> {
                             return None;
                         }
                         *i += 1;
-                        o.push((k, value(c, i)?));
+                        o.push((k, value(c, i, deep + 1)?));
                     }
                     _ if obj => return None,
-                    _ => a.push(value(c, i)?),
+                    _ => a.push(value(c, i, deep + 1)?),
                 }
             }
         }
@@ -190,5 +197,16 @@ mod tests {
         for bad in ["{", "[1", "{1:2}", "nope", "\"a", "1 2"] {
             assert_eq!(J::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn too_deep_is_not_read() {
+        let deep = |n: usize| "[".repeat(n) + &"]".repeat(n);
+        assert!(J::parse(&deep(100)).is_some());
+        // Read all the way down it would take the whole program with it.
+        assert_eq!(J::parse(&deep(10_000)), None);
+        assert_eq!(J::parse(&"{\"a\":".repeat(10_000)), None);
+        // Many beside each other are not deep.
+        assert!(J::parse(&format!("[{}[]]", "[],".repeat(1000))).is_some());
     }
 }

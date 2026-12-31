@@ -1172,6 +1172,11 @@ pub fn apply_config(c: &config::Config, first: bool) {
         place_bars();
     }
     taskbar::load_start_image(c);
+    topbar::look_for_workspaces();
+    if !first {
+        // Whose workspaces show, and which, may have changed.
+        topbar::refresh();
+    }
     // Clipboard history switched on or off. Off, nothing new is kept; what was kept stays until it is deleted.
     thread_local! {
         static CLIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -1233,6 +1238,8 @@ pub enum Kept {
     Wallpaper,
     /// Dark or light, and whether things may be see-through.
     Look,
+    /// komorebi started, or ended.
+    Workspaces,
 }
 
 static FOLLOWING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1260,10 +1267,12 @@ fn follow_kept() {
         w.key(Kept::InUse as usize, sys::in_use::WHERE);
         w.key(Kept::Wallpaper as usize, sys::wallpaper::WHERE);
         w.key(Kept::Look as usize, sys::status::LOOK);
+        // Not there before it ran for the first time: then a window that comes to the front has it looked for.
+        w.folder(Kept::Workspaces as usize, &sys::workspaces::komorebi::home(), Of::Here);
         loop {
-            let on = [Kept::Settings, Kept::Desktops, Kept::Tray, Kept::InUse, Kept::Wallpaper, Kept::Look].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
+            let on = [Kept::Settings, Kept::Desktops, Kept::Tray, Kept::InUse, Kept::Wallpaper, Kept::Look, Kept::Workspaces].into_iter().filter(|k| w.has(*k as usize)).fold(0, |v, k| v | 1 << k as u32);
             if FOLLOWING.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-                crate::log!("changes Windows tells of: {on:06b} (settings file, desktops, tray, microphone and camera, wallpaper, Windows' look)");
+                crate::log!("changes Windows tells of: {on:07b} (from the right: settings file, desktops, tray, microphone and camera, wallpaper, Windows' look, komorebi)");
             }
             if on == 0 {
                 return;
@@ -1278,7 +1287,7 @@ fn follow_kept() {
                     break;
                 }
             }
-            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed), (Kept::InUse, sys::in_use::registry_changed), (Kept::Wallpaper, wallpaper_changed), (Kept::Look, see_through)] {
+            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed), (Kept::InUse, sys::in_use::registry_changed), (Kept::Wallpaper, wallpaper_changed), (Kept::Look, see_through), (Kept::Workspaces, topbar::look_for_workspaces)] {
                 if ids.contains(&(k as usize)) {
                     ui_call(f);
                 }

@@ -17,6 +17,7 @@ pub mod image;
 pub mod in_use;
 pub mod index;
 pub mod desktops;
+pub mod workspaces;
 pub mod keys;
 pub mod limits;
 pub mod load;

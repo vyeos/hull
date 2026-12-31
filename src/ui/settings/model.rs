@@ -246,6 +246,7 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "dock_all_monitors" => c.dock_all_monitors,
         "bar_all_monitors" => c.bar_all_monitors,
         "bar_reserve" => c.bar_reserve,
+        "spaces_empty" => c.spaces_empty,
         "reduce_motion" => c.reduce_motion,
         "takeover" => c.takeover,
         "sign_in" => sign_in,
@@ -278,6 +279,7 @@ pub fn flip(c: &mut Config, key: &str) {
         "dock_all_monitors" => &mut c.dock_all_monitors,
         "bar_all_monitors" => &mut c.bar_all_monitors,
         "bar_reserve" => &mut c.bar_reserve,
+        "spaces_empty" => &mut c.spaces_empty,
         "reduce_motion" => &mut c.reduce_motion,
         "takeover" => &mut c.takeover,
         "dnd" => &mut c.dnd,
@@ -321,6 +323,7 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
         "dock_shelf" => &["When needed", "Always", "Off"],
         "start_button" => &["Windows", "Search", "Hull", "Picture", "None"],
         "tray" => &["Windows' choice", "All"],
+        "spaces_from" => &["Automatic", "Windows", "komorebi", "GlazeWM"],
         "text_size" => &["90%", "100%", "110%", "120%"],
         "clipboard_items" => &["50", "100", "200", "500", "1000"],
         "picker_format" => &["Hex", "RGBA", "OKLCH", "HSL"],
@@ -383,6 +386,7 @@ pub fn seg_value(c: &Config, key: &str) -> usize {
         "picker_right" => of(&c.picker_right, &PICK_RIGHT, 0),
         "start_button" => of(&c.start_button, &START, 0),
         "tray" => (c.tray == "all") as usize,
+        "spaces_from" => config::SPACES_FROM.iter().position(|f| f.0 == c.spaces_from).unwrap_or(0),
         "text_size" => nearest(c.text_size, &SIZES),
         "search_web" => config::ENGINES.iter().position(|e| e.0 == c.search_web).map(|i| i + 1).unwrap_or(0),
         "search_pos" => of(&c.search_position, &SEARCH_POS, 0),
@@ -419,6 +423,7 @@ pub fn set_seg(c: &mut Config, key: &str, i: usize) {
         "picker_right" => c.picker_right = PICK_RIGHT[i.min(2)].into(),
         "start_button" => c.start_button = START[i.min(4)].into(),
         "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
+        "spaces_from" => c.spaces_from = config::SPACES_FROM[i.min(3)].0.into(),
         "text_size" => c.text_size = SIZES[i.min(3)],
         "search_web" => c.search_web = if i == 0 { "off" } else { config::ENGINES[(i - 1).min(3)].0 }.into(),
         "search_pos" => c.search_position = SEARCH_POS[i.min(1)].into(),
@@ -638,6 +643,7 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
     if c.zone_of("tray").is_some_and(|z| z > 2) {
         v.extend(tray_rows(st));
     }
+    v.extend(spaces_rows(c, true));
     v
 }
 
@@ -656,6 +662,19 @@ fn bar_rows(c: &Config, st: &State) -> Vec<Row> {
     v.push(toggle("bar_all_monitors", "On every screen", "A bar on each screen. The island and the pop-ups stay on the main one.", "monitor display multiple"));
     if c.zone_of("tray").is_some_and(|z| z <= 2) {
         v.extend(tray_rows(st));
+    }
+    v.extend(spaces_rows(c, false));
+    v
+}
+
+/// What the desktops item shows, where that item is: with the dock's settings or the top bar's.
+fn spaces_rows(c: &Config, dock: bool) -> Vec<Row> {
+    if c.zone_of("desktops").is_none_or(|z| (z > 2) != dock) {
+        return Vec::new();
+    }
+    let mut v = vec![Row::Head("Workspaces"), seg("spaces_from", "Workspaces from", "Automatic: komorebi's or GlazeWM's while one of them runs, else Windows' desktops.", "komorebi glazewm tiling window manager virtual desktops")];
+    if c.spaces_from != "windows" {
+        v.push(toggle("spaces_empty", "Show empty workspaces", "Off: only those with a window, and the one you are on.", "komorebi glazewm tiling hide"));
     }
     v
 }
@@ -935,8 +954,8 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 79] = [
-        "limit_emails", "dock_attention", "wallpaper_colours", "glass", "search_everywhere", "search_web", "search_pos", "search_pin_size", "fahrenheit", "remind", "island_timer", "island_event", "island_in-use", "island_media", "island_codes", "island_shots", "island_agents",
+    const SETTINGS: [&str; 81] = [
+        "spaces_from", "spaces_empty", "limit_emails", "dock_attention", "wallpaper_colours", "glass", "search_everywhere", "search_web", "search_pos", "search_pin_size", "fahrenheit", "remind", "island_timer", "island_event", "island_in-use", "island_media", "island_codes", "island_shots", "island_agents",
         "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
         "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_shelf", "dock_shelf_keep", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_size", "bar_all_monitors", "dnd", "note_pos",
         "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "picker_format", "picker_left", "picker_right", "updates", "sign_in", "cli_path",
@@ -1060,6 +1079,19 @@ mod tests {
         assert!(!waits(&claude, &[a("claude-0123abcd.json", "Ana@b.example")]));
         assert!(!waits(&p(Tool::Codex, true, "", Link::Ours), &[a("codex", "")]) && waits(&p(Tool::Codex, false, "", Link::Ours), &[a("codex", "")]));
         assert!(!waits(&p(Tool::Claude, true, "", Link::Can), &[]), "not connected");
+    }
+
+    #[test]
+    fn workspaces_are_asked_for_where_the_item_is() {
+        let has = |c: &Config, dock: bool, id: &str| spaces_rows(c, dock).iter().any(|r| matches!(r, Row::Set(s) if s.key == id));
+        let mut c = Config::default();
+        assert!(has(&c, false, "spaces_from") && has(&c, false, "spaces_empty") && !has(&c, true, "spaces_from"));
+        c.spaces_from = "windows".into();
+        assert!(has(&c, false, "spaces_from") && !has(&c, false, "spaces_empty"), "it does nothing there");
+        c.set_zone("desktops", Some(4));
+        assert!(!has(&c, false, "spaces_from") && has(&c, true, "spaces_from"));
+        c.set_zone("desktops", None);
+        assert!(!has(&c, false, "spaces_from") && !has(&c, true, "spaces_from"));
     }
 
     #[test]

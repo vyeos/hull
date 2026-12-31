@@ -123,6 +123,11 @@ pub struct Config {
     /// The order tray icons were dragged into, on the bar and behind the arrow alike: programs that are not running keep
     /// their place. The ones not here come after, as they came.
     pub tray_order: Vec<String>,
+    // [workspaces]
+    /// Whose workspaces the desktops item shows: one of `SPACES_FROM`.
+    pub spaces_from: String,
+    /// The ones without a window too.
+    pub spaces_empty: bool,
     // [popups]
     /// Volume, brightness and confirmations: "top" (just below the bar) or "bottom" (just above the dock).
     pub osd_pos: String,
@@ -270,6 +275,9 @@ pub const GESTURES: [(&str, &str); 15] = [
     ("volume-up", "Volume up"),
     ("volume-down", "Volume down"),
 ];
+
+/// Whose workspaces the desktops item shows: id, label. "auto": a tiling program's while it runs, else Windows' desktops.
+pub const SPACES_FROM: [(&str, &str); 4] = [("auto", "Automatic"), ("windows", "Windows"), ("komorebi", "komorebi"), ("glazewm", "GlazeWM")];
 
 /// Everything the top bar and the dock can show. The last ones are the control centre's controls, dragged out of it.
 pub const BAR_ITEMS: [(&str, &str); 39] = [
@@ -598,6 +606,8 @@ impl Default for Config {
             tray_show: Vec::new(),
             tray_hide: Vec::new(),
             tray_order: Vec::new(),
+            spaces_from: "auto".into(),
+            spaces_empty: false,
             osd_pos: "top".into(),
             note_pos: "top".into(),
             dnd: false,
@@ -701,6 +711,8 @@ pub fn reset_page(c: &mut Config, page: &str) -> bool {
             c.tray_show = d.tray_show;
             c.tray_hide = d.tray_hide;
             c.tray_order = d.tray_order;
+            c.spaces_from = d.spaces_from;
+            c.spaces_empty = d.spaces_empty;
             c.item_sizes = d.item_sizes;
         }
         "control" => c.controls = d.controls,
@@ -938,6 +950,8 @@ impl Config {
         o += &format!("left = {}\ncenter = {}\nright = {}\n", z(&self.left), z(&self.center), z(&self.right));
         o += &format!("tray = {}   # windows (Windows' choice), all\n", q(&self.tray));
         o += &format!("tray_show = {}   # programs always on the bar, e.g. [\"discord.exe\"]\ntray_hide = {}   # programs always behind the arrow\ntray_order = {}   # the order they were dragged into\n", l(&self.tray_show), l(&self.tray_hide), l(&self.tray_order));
+        o += "\n[workspaces]\n";
+        o += &format!("from = {}   # {}\nempty = {}   # true: the ones without a window too\n", q(&self.spaces_from), SPACES_FROM.map(|s| s.0).join(", "), b(self.spaces_empty));
         o += "\n[popups]\n";
         o += &format!("osd = {}   # volume, brightness, confirmations: top (below the bar), bottom (above the dock)\n", q(&self.osd_pos));
         o += &format!("notifications = {}   # top (the middle, below the bar), top-right, bottom-right\n", q(&self.note_pos));
@@ -1145,6 +1159,8 @@ impl Config {
                 ("topbar", "tray_show") => c.tray_show = arr().into_iter().map(|x| x.to_lowercase()).collect(),
                 ("topbar", "tray_order") => c.tray_order = arr().into_iter().map(|x| x.to_lowercase()).collect(),
                 ("topbar", "tray_hide") => c.tray_hide = arr().into_iter().map(|x| x.to_lowercase()).collect(),
+                ("workspaces", "from") if SPACES_FROM.iter().any(|f| f.0 == s) => c.spaces_from = s,
+                ("workspaces", "empty") => c.spaces_empty = flag(),
                 ("takeover", "enabled") => c.takeover = flag(),
                 ("takeover", "alt_tab") => c.take_alt_tab = flag(),
                 ("takeover", "win_keys") => c.take_win_keys = flag(),
@@ -1508,6 +1524,7 @@ mod tests {
         (c.weather_place, c.weather_at, c.fahrenheit) = ("São Paulo".into(), "-23.5500,-46.6300".into(), true);
         (c.calendars, c.remind) = (vec!["https://a.example/b.ics".into(), r"C:\x\y.ics".into()], 0);
         (c.limit_emails, c.limit_folders, c.limits_off) = (true, vec![r"C:\x\.codex-work".into()], vec!["codex".into()]);
+        (c.spaces_from, c.spaces_empty) = ("glazewm".into(), true);
         assert_eq!(Config::parse(&c.to_toml()), c);
     }
 
@@ -1519,6 +1536,17 @@ mod tests {
         assert_eq!(c.background, 0x141417, "a short hex is ignored");
         assert_eq!(c.right, vec!["bell".to_string(), "status".to_string()]);
         assert!(c.takeover && !c.take_alt_tab, "a part off keeps the rest");
+    }
+
+    #[test]
+    fn workspaces_come_from_a_known_place() {
+        let d = Config::parse("");
+        assert_eq!((d.spaces_from.as_str(), d.spaces_empty), ("auto", false));
+        assert_eq!(Config::parse("[workspaces]\nfrom = \"i3\"\n").spaces_from, "auto", "an unknown one is ignored");
+        let mut c = Config::parse("[workspaces]\nfrom = \"komorebi\"\nempty = true\n");
+        assert_eq!((c.spaces_from.as_str(), c.spaces_empty), ("komorebi", true));
+        reset_page(&mut c, "items");
+        assert_eq!(c, d);
     }
 
     #[test]

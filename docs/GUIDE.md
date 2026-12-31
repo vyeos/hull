@@ -11,7 +11,7 @@ layered window, so corners are rounded, shadows are soft and clicks pass through
 
 | Part | What it is |
 |---|---|
-| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
+| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there; while komorebi or GlazeWM runs it shows their workspaces), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
 | Island | A black pill at the top centre: date and time, and what goes on beside them. Click it for the calendar. Volume, brightness, short confirmations ("Wi-Fi off") and notifications come in pop-ups below it, never over it |
 | Dock | Floating strip at the bottom: a start button (Windows' four panes, a search glass, or your own picture) that opens the search palette, then one tile per app with its icon (Store apps and Settings included), however many windows it has; a bar marks the app in front, two dots an app with several windows, tiles lift on hover. Small, medium or large; always shown or auto-hidden |
 | Search palette | Apps, files and Hull commands (lock, sleep, restart, shut down, sign out, settings, dark mode, Wi-Fi, Bluetooth, focus, sound output, eject, screenshot to text...) in one box; what ends an app or everything open wants Enter twice. It unfolds from its search line, results arrive one after the other and trade places as you type, and the light flows to the chosen one; you can type from the first moment |
@@ -95,6 +95,10 @@ tray_order = []          # the order tray icons were dragged into
 
 [items]
 sizes = ["cpu:l", "bell:s"]  # items in another size than they come in (s, m, l)
+
+[workspaces]
+from = "auto"            # what the desktops item shows: auto | windows | komorebi | glazewm
+empty = false            # true: a tiling program's workspaces without a window too
 
 [island]
 shows = ["timer", "event", "in-use", "codes", "shots", "agents"]  # and "media"
@@ -733,6 +737,13 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
   control centre's toggles) go on the bar or the dock (see "Where things go"). Drag them along the bar or the dock to order them, from one to the other, or well away (half
   an inch or more) to take them off. Settings > Layout does the same in a picture. On the dock the clock shows
   the time over the date. The wheel over a volume or brightness item turns it.
+- **Workspaces of a tiling window manager**: while [komorebi](https://github.com/LGUG2Z/komorebi) or
+  [GlazeWM](https://github.com/glzr-io/glazewm) runs, the desktops item shows its workspaces instead of Windows' desktops,
+  by the names they have there, in Hull's look. A click goes to one. Each screen's bar shows the workspaces of its own
+  screen: those with a window and the one in view, or all of them ("Show empty workspaces"). When the program ends,
+  Windows' desktops are back; when it starts, its workspaces come within a few seconds. Settings > Layout > Workspaces
+  chooses one of the two, or always Windows' desktops. With both running, Automatic takes komorebi. Swipes and Task View
+  still go by Windows' desktops. (GlazeWM: tried only against a stand-in that speaks as it does.)
 - **The control centre's controls**: the pencil at its foot (or Settings > Control centre > Arrange) lets you
   arrange them. Hidden controls wait in a panel of their own beside the control centre: drag one across to show it, or
   back to hide it, or click its "+" or "−". Drag within the control centre to order them. The panel opens on whichever side
