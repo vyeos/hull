@@ -348,7 +348,7 @@ pub fn seg_options(key: &str) -> &'static [&'static str] {
         "picker_format" => &["Hex", "RGBA", "OKLCH", "HSL"],
         "picker_left" => &["Copy", "Copy and show all", "Show all"],
         "picker_right" => &["Show all", "Copy", "Cancel"],
-        "search_web" => &["Off", "Google", "DuckDuckGo", "Bing", "Brave"],
+        "search_web" => &["Off", "Google", "DuckDuckGo", "Bing", "Brave", "Qwant"],
         "search_pos" => &["Centre", "Follow icon"],
         "fahrenheit" => &["°C", "°F"],
         "remind" => &["Never", "5 min", "10 min", "15 min", "30 min"],
@@ -442,7 +442,7 @@ pub fn set_seg(c: &mut Config, key: &str, i: usize) {
         "start_button" => c.start_button = START[i.min(4)].into(),
         "tray" => c.tray = if i == 1 { "all" } else { "windows" }.into(),
         "text_size" => c.text_size = SIZES[i.min(3)],
-        "search_web" => c.search_web = if i == 0 { "off" } else { config::ENGINES[(i - 1).min(3)].0 }.into(),
+        "search_web" => c.search_web = if i == 0 { "off" } else { config::ENGINES[(i - 1).min(config::ENGINES.len() - 1)].0 }.into(),
         "search_pos" => c.search_position = SEARCH_POS[i.min(1)].into(),
         "search_pin_size" => c.search_pinned_size = DOCK_SIZE[i.min(2)].into(),
         "fahrenheit" => c.fahrenheit = i == 1,
@@ -805,7 +805,7 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             let mut v = vec![
                 Row::Head("Search"),
                 toggle("search_everywhere", "Files on every disk", "Beside your own folders, everything Windows keeps an index of. More places are added in Windows' own settings, under Searching Windows.", "search find files drives index"),
-                seg("search_web", "Search the web with", "The last row of a search opens your browser with it. Nothing is sent before you choose it.", "search engine google duckduckgo bing brave internet"),
+                seg("search_web", "Search the web with", "The last row of a search opens your browser with it. Nothing is sent before you choose it.", "search engine google duckduckgo bing brave qwant internet"),
                 seg("search_pos", "Opens", "Where the search opens. Centre: in the middle of the screen. Follow icon: beside the search icon, or the start button when there is none, wherever you put it.", "search position place where centre center middle icon start button menu dock bar"),
                 seg("search_pin_size", "Pinned app size", "How big the apps pinned to the search are. To pin one, right-click it in the search.", "search pinned pin apps tiles icons size small large"),
                 Row::Head("Clipboard"),
@@ -1011,6 +1011,18 @@ mod tests {
             assert!(!changed(&c, What::Setting(k)), "{k} put back");
         }
         assert_eq!(c, d, "nothing is left over");
+    }
+
+    #[test]
+    fn qwant_can_be_chosen_to_search_the_web() {
+        let mut c = Config::default();
+        let i = seg_options("search_web").iter().position(|o| *o == "Qwant").expect("Qwant in the settings");
+        set_seg(&mut c, "search_web", i);
+        assert_eq!(c.search_web, "qwant");
+        assert_eq!(seg_value(&c, "search_web"), i);
+        assert_eq!(Config::parse(&c.to_toml()).search_web, "qwant", "kept in the file");
+        let to = config::ENGINES.iter().find(|e| e.0 == c.search_web).map(|e| e.2);
+        assert_eq!(to, Some("https://www.qwant.com/?q="));
     }
 
     #[test]

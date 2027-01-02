@@ -107,7 +107,7 @@ shows = ["timer", "event", "in-use", "codes", "shots", "agents"]  # and "media"
 [search]
 position = "center"      # where it opens: center (the middle of the screen) | icon (at the icon that opens it)
 everywhere = true        # files on every disk Windows keeps an index of
-web = "google"           # google | duckduckgo | bing | brave | off
+web = "google"           # google | duckduckgo | bing | brave | qwant | off
 pinned = []              # apps before all others while nothing is typed: right-click one in the search
 pinned_size = "medium"   # small | medium | large
 

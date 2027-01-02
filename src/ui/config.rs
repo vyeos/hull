@@ -397,11 +397,12 @@ pub const ISLAND_SHOWS: [(&str, &str, &str); 7] = [
 ];
 
 /// Search engines: id, name, and the address the words go behind.
-pub const ENGINES: [(&str, &str, &str); 4] = [
+pub const ENGINES: [(&str, &str, &str); 5] = [
     ("google", "Google", "https://www.google.com/search?q="),
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
     ("bing", "Bing", "https://www.bing.com/search?q="),
     ("brave", "Brave", "https://search.brave.com/search?q="),
+    ("qwant", "Qwant", "https://www.qwant.com/?q="),
 ];
 
 /// The control centre's button has the id "status" inside Hull and the name "control" in the settings file and on the
