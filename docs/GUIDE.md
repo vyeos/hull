@@ -388,6 +388,9 @@ and the first one is chosen, so Win and then Enter starts it. The arrows go thro
 to put it elsewhere among them; a right click unpins it. Settings > Search and tools > Pinned app size makes them smaller or
 larger.
 
+A list longer than the panel scrolls with the wheel, and by its bar at the right: drag it, or click the strip it runs in and
+it comes to the pointer.
+
 Apps, and every file and folder in your own folder (`C:\Users\you`), with Documents, Pictures and so on where they are
 somewhere else. Left out is what nobody looks for:
 

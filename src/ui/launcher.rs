@@ -54,6 +54,8 @@ const FOOT: f32 = 40.0;
 /// From the panel's sides to the rows, and the room between the rows and the keys under them.
 const EDGE: f32 = 12.0;
 const GAP: f32 = 6.0;
+/// How wide the strip at the list's side is that takes the pointer for the bar.
+const BAR_STRIP: f32 = 14.0;
 /// From the sides of a pinned app's place to the tile itself; from its picture to its name; and how high the name is.
 const TILE_IN: f32 = 3.0;
 const TILE_GAP: f32 = 5.0;
@@ -250,6 +252,13 @@ pub struct Launcher {
     /// Where the box's text is (as it was drawn), for the pointer; and whether the pointer is held down in it.
     field: R,
     dragging: bool,
+    /// The bar that says where in the list it is: the strip at the list's side that takes the pointer for it, as it was
+    /// drawn, and how long the whole list is. None while all of the list shows.
+    bar: Option<(R, f32)>,
+    /// The bar is held: how far into it, from its beginning.
+    bar_held: Option<f32>,
+    /// The pointer is over the strip: the bar is wider, to be taken.
+    bar_hot: bool,
     /// What was found: first the pinned apps, of which there are `tiles`.
     results: Vec<Item>,
     tiles: Vec<Tile>,
@@ -303,6 +312,9 @@ impl Launcher {
             line: Line::default(),
             field: R::default(),
             dragging: false,
+            bar: None,
+            bar_held: None,
+            bar_hot: false,
             results: Vec::new(),
             tiles: Vec::new(),
             grid: Grid::of("medium"),
@@ -370,6 +382,19 @@ impl Launcher {
 /// Upside down (`up`), what is `h` high at `y` is as far from the panel's lower end as it is from its top else. Pure.
 fn turned(up: bool, y: f32, h: f32) -> f32 {
     if up { M * 2.0 + SETTLES + MOST_H - y - h } else { y }
+}
+
+/// The bar that says where in a list it is: how far down its track it begins and how long it is, for a list `long` of
+/// which `shown` shows, scrolled by `sc`. Never too short to be taken. Pure.
+fn bar_of(long: f32, shown: f32, sc: f32) -> (f32, f32) {
+    let len = (shown * shown / long.max(1.0)).max(24.0).min(shown);
+    ((shown - len) * (sc / (long - shown).max(1.0)).clamp(0.0, 1.0), len)
+}
+
+/// How far the list is scrolled when its bar begins `at` down the track: what `bar_of` says, the other way round. Pure.
+fn scrolled_to(long: f32, shown: f32, at: f32) -> f32 {
+    let room = shown - bar_of(long, shown, 0.0).1;
+    if room <= 0.0 { 0.0 } else { (at / room).clamp(0.0, 1.0) * (long - shown).max(0.0) }
 }
 
 /// All of it pure.
@@ -555,7 +580,7 @@ pub fn close() {
         l.open = false;
         unsafe {
             let _ = KillTimer(Some(l.hwnd), TIMER_CARET);
-            if std::mem::take(&mut l.dragging) | l.held.take().is_some() {
+            if std::mem::take(&mut l.dragging) | l.held.take().is_some() | l.bar_held.take().is_some() {
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
             }
         }
@@ -1389,6 +1414,8 @@ fn paint(a: &mut App, part: Option<R>) {
     let rich = matches!(l.results.get(sel), Some(Item::Clip(e, _)) if e.body.is_rich());
     let entry = matches!(l.results.get(sel), Some(Item::Entry(_)));
     let mut rows = Vec::new();
+    let bar = (long > shown && list.h > 0.0).then(|| (R::new(panel.right() - BAR_STRIP, list.y, BAR_STRIP, list.h), long));
+    let bar_hot = l.bar_hot || l.bar_held.is_some();
     let picture_ = |c: &mut draw::Canvas| {
         c.panel(panel.x, panel.y, panel.w, panel.h, corner);
         // The box: its sign and its text stand over those of the rows.
@@ -1605,9 +1632,10 @@ fn paint(a: &mut App, part: Option<R>) {
         });
         // Where in the list: a thin bar, only while there is more than fits.
         if long > shown {
-            let th = (list.h * list.h / long).max(24.0);
-            let ty = begin + (list.h - th) * (sc / (long - list.h)).clamp(0.0, 1.0);
-            c.rrect(panel.right() - 7.5, turned(ty, th) + 2.0, 3.0, th - 4.0, 1.5, theme::fill_hover().alpha(2.0 * under * k.clamp(0.0, 1.0)));
+            let (at, th) = bar_of(long, list.h, sc);
+            // Wider and clearer under the pointer and while it is held: it can be dragged.
+            let (wide, strong) = if bar_hot { (6.0, 3.6) } else { (3.0, 2.0) };
+            c.rrect(panel.right() - 6.0 - wide / 2.0, turned(begin + at, th) + 2.0, wide, th - 4.0, wide / 2.0, theme::fill_hover().alpha(strong * under * k.clamp(0.0, 1.0)));
         }
 
         // Footer: the keys.
@@ -1631,6 +1659,7 @@ fn paint(a: &mut App, part: Option<R>) {
     if l.open {
         l.rows = rows;
         l.field = field;
+        l.bar = bar;
     }
     // It drops the last bit into its place.
     let (dx, dy) = (l.surf.px(l.slide.0 * (1.0 - k)), l.surf.px(l.slide.1 * (1.0 - k)));
@@ -1740,6 +1769,25 @@ mod tests {
 #[cfg(test)]
 mod more_tests {
     use super::*;
+
+    #[test]
+    fn the_bar_and_the_list_go_together() {
+        // A list of 1000 of which 320 shows: the bar is a third of its track, at its beginning, and at its end once all is
+        // scrolled.
+        let (long, shown) = (1000.0, 320.0);
+        assert_eq!(bar_of(long, shown, 0.0), (0.0, 102.4));
+        let (at, len) = bar_of(long, shown, long - shown);
+        assert!((at + len - shown).abs() < 0.01);
+        // Dragged to a place, the list is scrolled to where the bar would be drawn there; past an end it stays at the end.
+        for sc in [0.0, 100.0, 340.0, 680.0] {
+            assert!((scrolled_to(long, shown, bar_of(long, shown, sc).0) - sc).abs() < 0.01, "{sc}");
+        }
+        assert_eq!(scrolled_to(long, shown, -50.0), 0.0);
+        assert_eq!(scrolled_to(long, shown, 900.0), long - shown);
+        // A very long list: the bar is still long enough to take.
+        assert_eq!(bar_of(40_000.0, shown, 0.0).1, 24.0);
+        assert!((scrolled_to(40_000.0, shown, shown - 24.0) - (40_000.0 - shown)).abs() < 0.01);
+    }
 
     #[test]
     fn addresses_are_told_from_files() {
@@ -1891,6 +1939,17 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 l.dragging = in_box && msg == WM_LBUTTONDOWN;
                 l.spent = false;
                 let at = l.surf.dip(x, y);
+                // The bar, or the strip it runs in: held where it is taken, or it comes to the pointer with its middle.
+                if let Some((track, long)) = l.bar.filter(|b| l.open && !in_box && b.0.contains(at.0, at.1)) {
+                    let down = if l.up { track.bottom() - at.1 } else { at.1 - track.y };
+                    let (begins, len) = bar_of(long, track.h, l.scroll.value());
+                    let grip = if (begins..begins + len).contains(&down) { down - begins } else { len / 2.0 };
+                    l.scroll.to(scrolled_to(long, track.h, down - grip), 110, Curve::Out);
+                    l.bar_held = Some(grip);
+                    l.held = None;
+                    gdi::invalidate(hwnd);
+                    return true;
+                }
                 let ((px, py), tiles) = (l.in_list(at), l.tiles.len());
                 l.held = l.rows.iter().find(|r| r.1 < tiles && r.0.contains(at.0, at.1)).filter(|_| l.open && !in_box).map(|r| {
                     let (cx, cy) = l.grid.at(r.1);
@@ -1911,6 +1970,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             with_app(|a| {
                 let l = &mut a.launcher;
                 l.dragging = false;
+                if l.bar_held.take().is_some() {
+                    gdi::invalidate(hwnd);
+                }
                 if l.held.take().is_some() {
                     l.settle();
                     gdi::invalidate(hwnd);
@@ -1934,6 +1996,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        0x02A3 => {
+            // WM_MOUSELEAVE: the bar is thin again.
+            if with_app(|a| std::mem::take(&mut a.launcher.bar_hot)) == Some(true) {
+                gdi::invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = util::lparam_point(lparam);
             if with_app(|a| a.launcher.dragging) == Some(true) {
@@ -1943,6 +2012,24 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let holds = with_app(|a| {
                 let l = &mut a.launcher;
                 let (dx, dy) = l.surf.dip(x, y);
+                // The bar goes with the pointer, and the list with the bar.
+                if let (Some(grip), Some((track, long))) = (l.bar_held, l.bar) {
+                    let down = if l.up { track.bottom() - dy } else { dy - track.y };
+                    l.scroll.set(scrolled_to(long, track.h, down - grip));
+                    gdi::invalidate(hwnd);
+                    return true;
+                }
+                let hot = l.open && l.bar.is_some_and(|b| b.0.contains(dx, dy));
+                if std::mem::replace(&mut l.bar_hot, hot) != hot {
+                    gdi::invalidate(hwnd);
+                    if hot {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+                        let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                        unsafe {
+                            let _ = TrackMouseEvent(&mut t);
+                        }
+                    }
+                }
                 drag_tile(l, dx, dy);
                 l.held.is_some()
             });
@@ -1972,6 +2059,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 unsafe {
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
                 }
+                return LRESULT(0);
+            }
+            if with_app(|a| a.launcher.bar_held.take().is_some()) == Some(true) {
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+                gdi::invalidate(hwnd);
                 return LRESULT(0);
             }
             if with_app(|a| std::mem::take(&mut a.launcher.spent)) == Some(true) {
