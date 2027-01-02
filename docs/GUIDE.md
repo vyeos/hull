@@ -746,7 +746,9 @@ after the pointer does. One that comes up under a pointer at rest leaves by itse
   pin. Files dropped on a pinned app that is not running open in it.
 - **Right-click a tile** for Hull's menu, drawn above the tile, which stays lit while the menu is open. It has the app's
   name and logo, then New window (or Open), Pin to dock / Unpin from dock, Show in folder, Minimize (or Restore), Close
-  window, and Close all windows when there are several. Arrows, Enter and Esc work.
+  window, and Close all windows when there are several. With **End task** on in Windows (Settings > System > For
+  developers) the menu has it too: like Windows' own, it ends the app at once, and what is not saved is lost. Arrows, Enter
+  and Esc work.
 - **Badges**: a dot on an app's first tile says it has unread notifications (those waiting in the panel). A notification
   is matched to its app by app ID, then by program, then by name.
 

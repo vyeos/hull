@@ -341,13 +341,41 @@ pub fn program_of(hwnd: HWND) -> Option<(u32, String)> {
     (p.1 != 0).then(|| util::process_path(p.1).map(|path| (p.1, path))).flatten()
 }
 
+/// Explorer is Windows' desktop too, and Hull is not to end itself: of those, only the window closes.
+fn only_closes(pid: u32, path: &str) -> bool {
+    pid == std::process::id() || util::file_name(path).eq_ignore_ascii_case("explorer.exe")
+}
+
+/// Whether Windows' own "End task" in the taskbar's menu is on (Settings > System > For developers).
+pub fn end_task_on() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let (mut v, mut n) = (0u32, 4u32);
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings");
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("TaskbarEndTask"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n)) };
+    r.is_ok() && v == 1
+}
+
+/// Which windows to force quit so that each program behind them ends once, and every window that is only closed does close.
+/// Of each window: its process, and whether it is only closed.
+fn one_per_program(of: &[(u32, bool)]) -> Vec<usize> {
+    (0..of.len()).filter(|&i| of[i].1 || !of[..i].contains(&of[i])).collect()
+}
+
+/// Ends the programs behind an app's windows (see `force_quit`). The error is for the user.
+pub fn end_all(windows: &[HWND]) -> Result<(), String> {
+    // Read before anything ends: a window of an ended program no longer says whose it was.
+    let of: Vec<_> = windows.iter().map(|&h| program_of(h).map_or((0, true), |(pid, path)| (pid, only_closes(pid, &path)))).collect();
+    one_per_program(&of).into_iter().map(|i| force_quit(windows[i])).fold(Ok(()), Result::and)
+}
+
 /// Ends the program behind a window at once; what it has not saved is lost. Explorer is Windows' desktop too: only the window
 /// closes. The error is for the user.
 pub fn force_quit(hwnd: HWND) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     let (pid, path) = program_of(hwnd).ok_or("Windows does not say which app that is")?;
-    if pid == std::process::id() || util::file_name(&path).eq_ignore_ascii_case("explorer.exe") {
+    if only_closes(pid, &path) {
         close(hwnd);
         return Ok(());
     }
@@ -435,6 +463,13 @@ mod tests {
         let windows = std::env::var("SystemRoot").unwrap();
         assert!(has_icon(&format!("{windows}\\explorer.exe")));
         assert!(!has_icon(&format!("{windows}\\System32\\svchost.exe")));
+    }
+
+    #[test]
+    fn each_program_behind_a_tile_is_ended_once() {
+        // Of each window: its process, and whether it is only closed (Explorer's, Hull's own).
+        assert_eq!(one_per_program(&[(7, false), (7, false), (9, false)]), [0, 2]);
+        assert_eq!(one_per_program(&[(4, true), (4, true)]), [0, 1], "every window that is only closed");
     }
 
     #[test]

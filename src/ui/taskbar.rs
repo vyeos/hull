@@ -1715,6 +1715,26 @@ fn on_click(hwnd: HWND, x: i32, y: i32, right: bool) {
     }
 }
 
+const MIN: u32 = 5;
+const CLOSE: u32 = 6;
+const CLOSE_ALL: u32 = 7;
+const END_TASK: u32 = 8;
+
+/// What a tile's menu does with the app's `n` open windows; `minimized` is about the only one.
+fn window_entries(n: usize, minimized: bool, end_task: bool) -> Vec<super::menu::Entry> {
+    use super::menu::Entry;
+    let mut e = if n > 1 {
+        vec![Entry::item(CLOSE_ALL, icon::CLOSE, format!("Close all {n} windows"))]
+    } else {
+        let (i, label) = if minimized { (icon::RESTORE, "Restore") } else { (icon::MINIMIZE, "Minimize") };
+        vec![Entry::item(MIN, i, label), Entry::item(CLOSE, icon::CLOSE, "Close window")]
+    };
+    if end_task {
+        e.push(Entry::item(END_TASK, icon::WARN, "End task"));
+    }
+    e
+}
+
 /// A tile's menu, in Hull's look, above the tile (lit while it is open): the app's name and logo, then what can be done
 /// with it.
 fn tile_menu(dock: HWND, hit: Hit) {
@@ -1723,9 +1743,6 @@ fn tile_menu(dock: HWND, hit: Hit) {
     const PIN: u32 = 2;
     const UNPIN: u32 = 3;
     const FOLDER: u32 = 4;
-    const MIN: u32 = 5;
-    const CLOSE: u32 = 6;
-    const CLOSE_ALL: u32 = 7;
     /// Its windows, from here.
     const WINDOW: u32 = 100;
     /// The most of them the menu lists.
@@ -1793,12 +1810,7 @@ fn tile_menu(dock: HWND, hit: Hit) {
         if !e.is_empty() {
             e.push(Entry::Sep);
         }
-        if n > 1 {
-            e.push(Entry::item(CLOSE_ALL, icon::CLOSE, format!("Close all {n} windows")));
-        } else {
-            e.push(Entry::item(MIN, if w.minimized { icon::RESTORE } else { icon::MINIMIZE }, if w.minimized { "Restore" } else { "Minimize" }));
-            e.push(Entry::item(CLOSE, icon::CLOSE, "Close window"));
-        }
+        e.extend(window_entries(n, w.minimized, sys::tasks::end_task_on()));
     }
     if e.is_empty() {
         return;
@@ -1847,6 +1859,12 @@ fn tile_menu(dock: HWND, hit: Hit) {
         CLOSE_ALL => {
             for w in &windows {
                 sys::tasks::close(w.hwnd);
+            }
+        }
+        END_TASK => {
+            let hwnds: Vec<_> = windows.iter().map(|w| w.hwnd).collect();
+            if let Err(why) = sys::tasks::end_all(&hwnds) {
+                super::island::hint(icon::WARN, why);
             }
         }
         id if id >= WINDOW => {
@@ -2722,6 +2740,23 @@ pub fn draw_now() {
 #[cfg(test)]
 mod gesture_tests {
     use super::*;
+
+    #[test]
+    fn end_task_is_offered_when_windows_has_it_on() {
+        use super::super::menu::Entry;
+        let labels = |n, end_task| {
+            let e = window_entries(n, false, end_task).into_iter();
+            e.map(|e| match e {
+                Entry::Item { label, .. } => label,
+                Entry::Sep => "-".into(),
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(1, false), ["Minimize", "Close window"]);
+        assert_eq!(labels(1, true), ["Minimize", "Close window", "End task"]);
+        assert_eq!(labels(3, false), ["Close all 3 windows"]);
+        assert_eq!(labels(3, true), ["Close all 3 windows", "End task"]);
+    }
 
     #[test]
     fn magnification_peaks_under_the_pointer_and_fades() {
