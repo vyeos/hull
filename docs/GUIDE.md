@@ -744,6 +744,10 @@ after the pointer does. One that comes up under a pointer at rest leaves by itse
 - **Pinned apps** (`[dock] pinned`) come first on the dock, in their own order. An open window of a pinned app sits in
   its place; a pinned app with no window shows as a tile that starts it (no dot under it). Drag a pinned tile to move the
   pin. Files dropped on a pinned app that is not running open in it.
+- **What Windows itself has pinned** is brought over from Settings. Layout > Pinned apps > From Windows' taskbar pins the
+  taskbar's apps to the dock, and Search and tools > Pin from Windows' Start pins the Start menu's apps to the search.
+  Either adds, after what is pinned there, the ones that are not yet, in Windows' order. `hull probe pins` and
+  `hull probe start-pins` list them.
 - **Right-click a tile** for Hull's menu, drawn above the tile, which stays lit while the menu is open. It has the app's
   name and logo, then New window (or Open), Pin to dock / Unpin from dock, Show in folder, Minimize (or Restore), Close
   window, and Close all windows when there are several. Arrows, Enter and Esc work.

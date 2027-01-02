@@ -31,6 +31,13 @@ pub fn run(part: &str, args: &[String]) {
         "tray" => tray(args),
         "update" => update(),
         "limits" => limits(),
+        "start-pins" => {
+            // What Windows' own Start menu has pinned, in its order, as the search would pin it.
+            match sys::startpins::read(&sys::apps::list_apps()) {
+                Some(found) => found.iter().for_each(|p| println!("{p}")),
+                None => println!("Windows did not tell what its Start menu has pinned"),
+            }
+        }
         "pins" => {
             // What Windows' own taskbar has pinned, in its order, as Hull would pin it.
             for p in sys::taskpins::read(&sys::apps::list_apps()) {

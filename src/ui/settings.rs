@@ -820,6 +820,7 @@ fn act(c: Ctl) {
         Ctl::Button("win_keys_on") => apply(|c| c.take_win_keys = true),
         Ctl::Button("choose_image") => choose_image(),
         Ctl::Button("taskbar_pins") => taskbar_pins(),
+        Ctl::Button("start_pins") => start_pins(),
         Ctl::Button("restart") => restart(&["settings"]),
         Ctl::Button("quit") => super::quit(),
         Ctl::Button("welcome") => super::welcome::show(),
@@ -1215,6 +1216,26 @@ fn taskbar_pins() {
             let n = new.len();
             if n > 0 {
                 apply(|c| c.dock_pinned.extend(new));
+            }
+            super::island::hint(icon::CHECK, super::pins::said_of_added(n));
+        });
+    });
+}
+
+/// Pins to the search what Windows' own Start menu has pinned and the search has not, after what is there, and says how
+/// many. Asked away from the window: Windows is asked for the list, and the shell for what the shortcuts start. One step
+/// for Undo.
+fn start_pins() {
+    super::spawn("hull-start-pins", || {
+        let found = crate::sys::startpins::read(&crate::sys::apps::list_apps());
+        super::ui_call(move || {
+            let Some(found) = found else {
+                return super::island::hint(icon::WARN, "Windows did not tell its Start's pins");
+            };
+            let new = super::pins::not_yet(&config::get().search_pinned, found);
+            let n = new.len();
+            if n > 0 {
+                apply(|c| c.search_pinned.extend(new));
             }
             super::island::hint(icon::CHECK, super::pins::said_of_added(n));
         });

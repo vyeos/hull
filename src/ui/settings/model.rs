@@ -808,6 +808,7 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
                 seg("search_web", "Search the web with", "The last row of a search opens your browser with it. Nothing is sent before you choose it.", "search engine google duckduckgo bing brave internet"),
                 seg("search_pos", "Opens", "Where the search opens. Centre: in the middle of the screen. Follow icon: beside the search icon, or the start button when there is none, wherever you put it.", "search position place where centre center middle icon start button menu dock bar"),
                 seg("search_pin_size", "Pinned app size", "How big the apps pinned to the search are. To pin one, right-click it in the search.", "search pinned pin apps tiles icons size small large"),
+                set(Kind::Button("Add"), "start_pins", "Pin from Windows' Start", "Pins the apps that are pinned to Windows' own Start menu to the search, in its order. Those already pinned there stay where they are.", "import start menu pinned bring over windows copy search"),
                 Row::Head("Clipboard"),
                 toggle("clipboard_history", "Clipboard history", "Win+V lists the texts and pictures you copied. They are saved on this PC, encrypted for your Windows account, so they are still there after a restart. What password managers mark private is skipped. Off: nothing new is kept.", "copy paste save"),
             ];

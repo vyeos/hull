@@ -39,6 +39,7 @@ pub mod sign_in;
 pub mod snap;
 pub mod startup;
 pub mod status;
+pub mod startpins;
 pub mod taskpins;
 pub mod tasks;
 pub mod thumbs;
