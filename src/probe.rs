@@ -22,6 +22,7 @@ pub fn run(part: &str, args: &[String]) {
             if let Some(n) = now {
                 println!("playing: {}", n.playing);
                 println!("thumbnail: {:?}", sys::media::thumbnail(160).map(|i| (i.w, i.h)));
+                sys::media_go::report();
             }
         }
         "startup" => startup(),

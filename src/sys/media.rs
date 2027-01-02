@@ -124,6 +124,15 @@ pub fn now() -> Option<Now> {
     Some(Now { title, artist, playing, at: position(&s, playing) })
 }
 
+/// Which program plays (its Windows app ID) and the title it names, to go to it.
+pub fn source() -> Option<(String, String)> {
+    let m = Manager::RequestAsync().ok()?.join().ok()?;
+    let s = m.GetCurrentSession().ok()?;
+    let id = s.SourceAppUserModelId().ok()?.to_string_lossy();
+    let title = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?.Title().map(|t| t.to_string_lossy()).unwrap_or_default();
+    Some((id, title))
+}
+
 /// The current session's thumbnail (album art, a video's frame), decoded to fit `max` pixels.
 pub fn thumbnail(max: u32) -> Option<std::sync::Arc<super::image::Image>> {
     let m = Manager::RequestAsync().ok()?.join().ok()?;

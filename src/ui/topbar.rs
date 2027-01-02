@@ -133,6 +133,8 @@ pub enum Hit {
     Ctl(&'static str),
     /// The track before or after, beside what is playing.
     Skip(bool),
+    /// The name of what is playing: to where it plays.
+    MediaGo,
     /// The slider of a large volume or brightness item.
     Slide(&'static str),
     /// Something the island shows beside the clock (see `config::ISLAND_SHOWS`).
@@ -169,7 +171,7 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
         Hit::Shelf => "shelf",
         Hit::App => "app",
         Hit::Ctl(id) | Hit::Slide(id) | Hit::Extra(id) => id,
-        Hit::Skip(_) => "media",
+        Hit::Skip(_) | Hit::MediaGo => "media",
         Hit::Live(_) => "island",
         Hit::Tray(_) => return None,
     })
@@ -828,6 +830,25 @@ fn bat_text() -> Text {
     Text::new(12.0, theme::text_2()).w(500).num()
 }
 
+/// Where a press on the item of what plays lands, the first that fits.
+fn media_hits(slot: R, size: Size, vertical: bool) -> Vec<(R, Hit)> {
+    // With no name showing there is one thing to do.
+    if vertical || size == Size::Small {
+        return vec![(slot, Hit::Media)];
+    }
+    let mut hits = Vec::new();
+    if size == Size::Large {
+        hits.extend([false, true].into_iter().enumerate().map(|(i, next)| (R::new(slot.right() - 56.0 + i as f32 * 26.0, slot.y, 26.0, slot.h), Hit::Skip(next))));
+    }
+    // The picture of play or pause, then the name, which ends where the arrows begin: each part lights on its own.
+    let arrows = if size == Size::Large { 56.0 } else { 0.0 };
+    hits.push((R::new(slot.x, slot.y, MEDIA_PLAY, slot.h), Hit::Media));
+    hits.push((R::new(slot.x + MEDIA_PLAY, slot.y, slot.w - MEDIA_PLAY - arrows, slot.h), Hit::MediaGo));
+    hits
+}
+
+const MEDIA_PLAY: f32 = 28.0;
+
 fn media_text() -> Text {
     Text::new(12.0, theme::text_2()).w(500)
 }
@@ -1115,8 +1136,8 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
             Some(m) if !m.title.is_empty() && v => cx.one(),
             Some(m) if !m.title.is_empty() => match cx.size("media") {
                 Size::Small => cx.one(),
-                Size::Large => 30.0 + draw::measure(&media_word(m), &media_text()).min(260.0) + 12.0 + 52.0,
-                _ => 30.0 + draw::measure(&m.title, &media_text()).min(180.0) + 12.0,
+                Size::Large => 36.0 + draw::measure(&media_word(m), &media_text()).min(260.0) + 16.0 + 52.0,
+                _ => 36.0 + draw::measure(&m.title, &media_text()).min(180.0) + 12.0,
             },
             _ => 0.0,
         },
@@ -1266,27 +1287,40 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
         }
         "media" => {
             let Some(m) = &cx.media else { return };
-            let (hv, pr) = is(Hit::Media);
-            button(c, cx, slot, hv, pr, false, |c| {
-                let size = if v { Size::Small } else { cx.size("media") };
+            let size = if v { Size::Small } else { cx.size("media") };
+            let parts = media_hits(slot, size, v);
+            // With one thing to press the whole item lights, as the others do; with more, only the part under the pointer.
+            let one = (parts.len() == 1).then(|| parts[0].1);
+            button(c, cx, slot, one.is_some() && cx.hover == one, one.is_some() && cx.pressed == one, false, |c| {
+                // Play or pause and the name are two buttons, and look it before the pointer comes; the arrows light under it.
+                for (r, h) in parts.iter().filter(|_| one.is_none()) {
+                    let g = R::new(r.x + 2.0, r.y + 4.0, r.w - 4.0, r.h - 8.0);
+                    let rad = if cx.on_dock { cx.dock_round().min(g.h / 2.0) } else { (g.h.min(g.w) / 2.0).min(13.0) };
+                    if cx.pressed == Some(*h) {
+                        c.rrect(g.x, g.y, g.w, g.h, rad, theme::fill_sel().alpha(1.5));
+                    } else if cx.hover == Some(*h) {
+                        c.rrect(g.x, g.y, g.w, g.h, rad, theme::fill_hover().alpha(1.4));
+                    } else if matches!(h, Hit::Media | Hit::MediaGo) {
+                        c.rrect(g.x, g.y, g.w, g.h, rad, theme::fill());
+                    }
+                }
+                let lit = |h: Hit| if one.is_none() && cx.hover == Some(h) { theme::text() } else { theme::text_2() };
                 let ix = if size == Size::Small { slot.cx() } else { slot.x + 15.0 };
-                c.icon(if m.playing { icon::PAUSE } else { icon::PLAY }, ix, slot.cy(), 13.0, theme::text_2(), 1.8);
+                c.icon(if m.playing { icon::PAUSE } else { icon::PLAY }, ix, slot.cy(), 13.0, lit(Hit::Media), 1.8);
                 match size {
                     Size::Small => {}
                     Size::Large => {
-                        c.text(&media_word(m), slot.x + 30.0, slot.y, slot.w - 38.0 - 52.0, slot.h, &media_text());
-                        for (i, (next, ic)) in [(false, icon::PREV), (true, icon::NEXT)].into_iter().enumerate() {
-                            let b = R::new(slot.right() - 56.0 + i as f32 * 26.0, slot.y, 26.0, slot.h);
-                            let hot = cx.hover == Some(Hit::Skip(next));
-                            c.icon(ic, b.cx(), b.cy(), 11.0, if hot { theme::text() } else { theme::muted() }, 1.8);
-                            // Before the whole of it: the first that fits is the one pressed.
-                            hits.push((b, Hit::Skip(next)));
+                        c.text(&media_word(m), slot.x + 36.0, slot.y, slot.w - 48.0 - 52.0, slot.h, &media_text().color(lit(Hit::MediaGo)));
+                        for (r, h) in &parts {
+                            let Hit::Skip(next) = *h else { continue };
+                            let hot = cx.hover == Some(*h);
+                            c.icon(if next { icon::NEXT } else { icon::PREV }, r.cx(), r.cy(), 11.0, if hot { theme::text() } else { theme::muted() }, 1.8);
                         }
                     }
-                    _ => c.text(&m.title, slot.x + 30.0, slot.y, slot.w - 38.0, slot.h, &media_text()),
+                    _ => c.text(&m.title, slot.x + 36.0, slot.y, slot.w - 44.0, slot.h, &media_text().color(lit(Hit::MediaGo))),
                 }
             });
-            hits.push((slot, Hit::Media));
+            hits.extend(parts);
         }
         "tray" => {
             if cx.tray_drop.is_some() {
@@ -2015,6 +2049,7 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::Search | Hit::Start => ("Search".into(), "search"),
         Hit::Shelf => ("Shelf".into(), "shelf"),
         Hit::Media => ("Play or pause".into(), "play"),
+        Hit::MediaGo => ("Show where it plays".into(), ""),
         Hit::Clock => ("Calendar".into(), "calendar"),
         Hit::App => (String::new(), ""),
         Hit::Ctl("volume") | Hit::Slide("volume") => (volume_said(a.taskbar.volume, a.taskbar.output.as_deref()), "control"),
@@ -2106,6 +2141,7 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
                 sys::media::send(sys::media::Cmd::Toggle);
             });
         }
+        Hit::MediaGo if !right => super::spawn("hull-media-go", sys::media_go::go),
         _ => {}
     }
 }
@@ -2882,6 +2918,35 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_what_plays_pauses_on_its_picture_and_goes_there_on_its_name() {
+        let slot = R::new(100.0, 0.0, 200.0, 30.0);
+        let at = |size, vertical, x: f32| media_hits(slot, size, vertical).into_iter().find(|(r, _)| r.contains(x, 15.0)).map(|(_, h)| h);
+        assert_eq!(at(Size::Medium, false, 110.0), Some(Hit::Media));
+        assert_eq!(at(Size::Medium, false, 135.0), Some(Hit::MediaGo));
+        assert_eq!(at(Size::Medium, false, 299.0), Some(Hit::MediaGo));
+        // The large one keeps its two arrows at the end.
+        assert_eq!(at(Size::Large, false, 250.0), Some(Hit::Skip(false)));
+        assert_eq!(at(Size::Large, false, 280.0), Some(Hit::Skip(true)));
+        assert_eq!(at(Size::Large, false, 200.0), Some(Hit::MediaGo));
+        // With no name showing, the whole of it is still play and pause.
+        assert_eq!(at(Size::Small, false, 290.0), Some(Hit::Media));
+        assert_eq!(at(Size::Small, true, 110.0), Some(Hit::Media));
+    }
+
+    #[test]
+    fn each_part_of_what_plays_lights_on_its_own() {
+        let slot = R::new(100.0, 0.0, 200.0, 30.0);
+        for size in [Size::Small, Size::Medium, Size::Large] {
+            let parts = media_hits(slot, size, false);
+            for (i, (a, x)) in parts.iter().enumerate() {
+                for (b, y) in &parts[i + 1..] {
+                    assert!(a.right() <= b.x || b.right() <= a.x, "{size:?}: {x:?} lies under {y:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_shape_and_size_has_even_margins() {

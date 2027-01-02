@@ -23,6 +23,7 @@ pub mod keys;
 pub mod limits;
 pub mod load;
 pub mod media;
+pub mod media_go;
 pub mod mixer;
 pub mod mode;
 pub mod monitors;

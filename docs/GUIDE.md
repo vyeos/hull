@@ -11,7 +11,7 @@ layered window, so corners are rounded, shadows are soft and clicks pass through
 
 | Part | What it is |
 |---|---|
-| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there; it lights up at once), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
+| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, [now playing](#what-is-playing), tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there; it lights up at once), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
 | Island | A black pill at the top centre: date and time, and what goes on beside them. Click it for the calendar. Volume, brightness, short confirmations ("Wi-Fi off") and notifications come in pop-ups below it, never over it |
 | Dock | Floating strip at the bottom: a start button (Windows' four panes, a search glass, or your own picture) that opens the search palette, then one tile per app with its icon (Store apps and Settings included), however many windows it has; a bar marks the app in front, two dots an app with several windows, tiles lift on hover. Small, medium or large; always shown or auto-hidden |
 | Search palette | Apps, files and Hull commands (lock, sleep, restart, shut down, sign out, settings, dark mode, Wi-Fi, Bluetooth, focus, sound output, eject, screenshot to text...) in one box; what ends an app or everything open wants Enter twice. It unfolds from its search line, results arrive one after the other and trade places as you type, and the light flows to the chosen one; you can type from the first moment |
@@ -296,6 +296,13 @@ Nothing is read or asked for an item that is nowhere. Each opens its own page, b
 
 **Calendars** are only read, from an `.ics` file or an https address (Google Calendar: Settings, your calendar, "Secret address
 in iCal format"; Outlook and iCloud have the same). Repeating events and time zones are understood.
+
+## What is playing
+
+The item of what plays, on the bar or the dock, is two buttons: one with the picture of play or pause, and one with the name,
+which goes to where it plays. Hull brings up the window of the app Windows names for it, and in a browser chooses the tab with
+that title. In the small size, and at a side of the screen, there is no name, so the whole item plays and pauses. A window on
+another virtual desktop is not found, nor is a program that hides in the tray (a Store app is opened again, which brings it up).
 
 ## The island
 
