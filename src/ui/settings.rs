@@ -1009,6 +1009,13 @@ fn resize_to(z: Sizing) {
 
 // ---------------------------------------------------------------------------------------------------------------- typing
 
+/// What Ctrl+C (the character 0x03) or Ctrl+X (0x18) takes from a field holding `value`: the text for the clipboard, and
+/// whether it leaves the field. `whole`: all of it is selected, the only selection these fields have.
+fn taken(ch: u32, value: &str, whole: bool) -> Option<(&str, bool)> {
+    let cut = ch == 0x18;
+    (!value.is_empty() && (whole || !cut)).then_some((value, cut))
+}
+
 /// Starts typing into a field, all of it selected.
 fn edit_start(key: &'static str, v: String) {
     with(|s| {
@@ -1819,6 +1826,16 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     }
                     with(|s| (s.editing, s.list) = (None, None));
                 }
+                // Ctrl+C and Ctrl+X.
+                0x03 | 0x18 => {
+                    if let Some((v, whole)) = with(|s| s.editing.as_ref().map(|e| (e.1.clone(), s.whole))).flatten()
+                        && let Some((text, cut)) = taken(ch, &v, whole)
+                        && crate::sys::clip::write(hwnd, text)
+                        && cut
+                    {
+                        edit(|_| {});
+                    }
+                }
                 0x16 => {
                     // Ctrl+V: the clipboard's first line.
                     if let Some(t) = crate::sys::apps::clipboard_text() {
@@ -1859,6 +1876,17 @@ pub fn draw_now() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_gives_its_value_to_the_clipboard() {
+        const COPY: u32 = 0x03;
+        const CUT: u32 = 0x18;
+        assert_eq!(taken(COPY, "#7c8cff", true), Some(("#7c8cff", false)));
+        assert_eq!(taken(COPY, "#7c8cff", false), Some(("#7c8cff", false)), "no part of it can be chosen: all of it");
+        assert_eq!(taken(CUT, "#7c8cff", true), Some(("#7c8cff", true)));
+        assert_eq!(taken(CUT, "#7c8cff", false), None, "only what is selected is cut");
+        assert_eq!(taken(COPY, "", true), None, "the clipboard is left alone");
+    }
 
     #[test]
     fn items_move_along_with_the_keys() {
