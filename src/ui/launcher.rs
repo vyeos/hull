@@ -1620,7 +1620,8 @@ fn paint(a: &mut App, part: Option<R>) {
             _ => &[("↑↓", "Move"), ("↵", "Open"), ("Esc", "Close"), ("?", "Prefixes")],
         };
         c.push_clip(R::new(panel.x, turned(begin, h - INPUT_H), panel.w, h - INPUT_H));
-        c.veiled(under, |c| keys_row(c, panel.x + EDGE + 8.0, fy, keys));
+        // In the middle of the panel.
+        c.veiled(under, |c| keys_row(c, panel.x + ((panel.w - keys_wide(keys)) / 2.0).max(EDGE + 8.0), fy, keys));
         c.pop_clip();
     };
     if let Some(p) = part {
@@ -1645,6 +1646,12 @@ fn paint(a: &mut App, part: Option<R>) {
 
 fn key_width(k: &str) -> f32 {
     (draw::measure(k, &Text::new(11.0, theme::muted()).mono()) + 10.0).max(20.0)
+}
+
+/// How wide `keys_row` draws these.
+fn keys_wide(keys: &[(&str, &str)]) -> f32 {
+    let t = Text::new(11.5, theme::muted());
+    keys.iter().map(|(k, label)| key_width(k) + 7.0 + draw::measure(label, &t) + 16.0).sum::<f32>() - 16.0
 }
 
 /// What the keys do, in the last line of a panel (here and in the clipboard history), `FOOT` high from `y` on.
